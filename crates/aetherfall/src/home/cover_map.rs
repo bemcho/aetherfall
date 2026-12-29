@@ -875,30 +875,66 @@ async fn read_map(
 ) -> Result<Read, CoverError> {
     // Timed here: a battle holds the system that takes the map, not this task.
     let started = Instant::now();
-    let mut cache = folder.and_then(|folder| cache::Entry::new(folder, &scenery, &turning));
-    if let Some(read) = cache.as_ref().and_then(|entry| entry.load(started)) {
+    let mut cache = folder.and_then(|folder| cache::Cache::new(folder, &scenery, &turning));
+    if let Some(read) = cache
+        .as_ref()
+        .and_then(|entries| entries.finished.load(started))
+    {
         info!("Home camera map cache: restored heights and ground");
         return Ok(read);
     }
+
+    let before_crowns = cache
+        .as_ref()
+        .and_then(|entries| entries.before_crowns.as_ref());
+    let mut read = if let Some(read) = before_crowns.and_then(|entry| entry.load(started)) {
+        info!("Home camera map cache: restored parts and ground before applying crowns");
+        read
+    } else {
+        let read = read_parts(&server, &scenery.parts, &turning, &mut cache).await?;
+        if let Some(entry) = cache
+            .as_ref()
+            .and_then(|entries| entries.before_crowns.as_ref())
+        {
+            entry.save(&read);
+        }
+        read
+    };
+    read.map = read.map.finish(&scenery.crowns)?;
+    if let Some(entries) = cache {
+        entries.finished.save(&read);
+    }
+    read.seconds = started.elapsed().as_secs_f32();
+    Ok(read)
+}
+
+/// Build the unsmoothed grid. A file that no longer matches its launch digest
+/// disqualifies both entries, even if the remaining models are still valid.
+async fn read_parts(
+    server: &AssetServer,
+    parts: &[PartFile],
+    turning: &TurningParts,
+    cache: &mut Option<cache::Cache>,
+) -> Result<Read, CoverError> {
     let mut faces = Vec::new();
     let mut map = HeightMap::default();
     let mut city_foot_m = f32::MAX;
     let mut triangles = 0;
     let mut island = None;
-    for part in &scenery.parts {
+    for part in parts {
         faces.clear();
-        let bytes = read_file(&server, &part.path).await?;
+        let bytes = read_file(server, &part.path).await?;
         // A file replaced after the release check must never populate the old key.
         if cache.is_some() && !cache::matches_file(part, &bytes) {
-            cache = None;
+            *cache = None;
         }
         let malformed = || CoverError::Malformed {
             file: part.path.to_string(),
         };
-        let glb = add_faces(&bytes, part.placed, &turning, &mut faces).ok_or_else(malformed)?;
+        let glb = add_faces(&bytes, part.placed, turning, &mut faces).ok_or_else(malformed)?;
         if is_island(&part.path) {
             let island_faces =
-                ground::island_faces(&glb, part.placed, &turning).ok_or_else(malformed)?;
+                ground::island_faces(&glb, part.placed, turning).ok_or_else(malformed)?;
             island = Some((island_faces, part.placed.translation.y));
         }
         triangles += faces.len();
@@ -909,19 +945,13 @@ async fn read_map(
         faces.capacity()
     );
     drop(faces);
-    let map = map.finish(&scenery.crowns)?;
     let ground = island
         .and_then(|(island_faces, origin_m)| Ground::of(&island_faces, origin_m, city_foot_m));
-    if let (Some(entry), Some(ground)) = (cache, &ground)
-        && let Err(error) = entry.store(&map, ground, triangles)
-    {
-        debug!("Home camera map cache: could not store the map: {error}");
-    }
     Ok(Read {
         map,
         ground,
         triangles,
-        seconds: started.elapsed().as_secs_f32(),
+        seconds: 0.0,
     })
 }
 
@@ -1010,9 +1040,11 @@ fn start_reading(
     mut cover: ResMut<CoverMap>,
     server: Option<Res<AssetServer>>,
     turning: Res<TurningParts>,
+    city: super::CityWait,
 ) {
-    // While the gardens fit what they put in the parts' place, the last map holds.
-    let waits = cover.gardens_arriving && cover.standing.is_some();
+    // Switching layouts can temporarily expose the original modules before
+    // replacements exist. Keep the last map until planting or refusal settles.
+    let waits = cover.standing.is_some() && (cover.gardens_arriving || city.first_picture_held());
     if waits || cover.reading.is_some() || cover.settled() {
         return;
     }
@@ -1657,6 +1689,22 @@ mod tests {
         TurningParts::about(&[])
     }
 
+    fn assert_same_grids(expected: &Read, actual: &Read) {
+        assert_eq!(expected.ground, actual.ground);
+        assert_eq!(expected.triangles, actual.triangles);
+        assert_eq!(expected.map.first, actual.map.first);
+        assert_eq!(expected.map.size, actual.map.size);
+        assert_eq!(expected.map.heights.len(), actual.map.heights.len());
+        assert!(
+            expected
+                .map
+                .heights
+                .iter()
+                .zip(&actual.map.heights)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
     #[test]
     fn a_checked_scene_can_reopen_both_grids_without_decoding_the_model_again() {
         use bevy::asset::io::{AssetSourceBuilder, memory::MemoryAssetReader};
@@ -1702,20 +1750,33 @@ mod tests {
         assert!(fresh.ground.is_some());
         assert_eq!(fresh.triangles, 2);
         assert_eq!(scenery.crowns.len(), 1);
+        let mut changed = scenery.clone();
+        // Move the tree beyond the old grid and lower it. Reusing the finished
+        // map would retain both its old crown and the slope leading up to it.
+        changed.crowns[0].middle[0] -= 80.0;
+        changed.crowns[0].middle[1] -= 2.0;
+        let reference = block_on(read_map(
+            server.clone(),
+            Arc::new(changed.clone()),
+            nothing_turns(),
+            None,
+        ))
+        .unwrap();
+        assert_ne!(fresh.map.first, reference.map.first);
         files.root.remove_asset(path.path()).unwrap();
         files.root.remove_asset(grove.path()).unwrap();
-        // The first loader already validated the release. A hit needs no second file read.
-        let restored = read(&scenery, nothing_turns()).unwrap();
-        assert_eq!(fresh.ground, restored.ground);
-        assert_eq!(fresh.triangles, restored.triangles);
-        assert_eq!(fresh.map.first, restored.map.first);
-        assert_eq!(fresh.map.size, restored.map.size);
-        assert_eq!(fresh.map.heights, restored.map.heights);
+        // A corrupt intermediate grid cannot spoil a finished hit or supply
+        // a different planting when there are no models to rebuild it from.
+        let parts = scratch.0.join("camera-garden-parts.bin");
+        let saved = std::fs::read(&parts).unwrap();
+        std::fs::write(&parts, b"interrupted").unwrap();
+        assert_same_grids(&fresh, &read(&scenery, nothing_turns()).unwrap());
+        assert!(read(&changed, nothing_turns()).is_err());
+        std::fs::write(&parts, saved).unwrap();
+        let replanted = read(&changed, nothing_turns()).expect("reuse the unchanged parts");
+        assert_same_grids(&reference, &replanted);
+        assert_same_grids(&fresh, &read(&scenery, nothing_turns()).unwrap());
 
-        let saved_crown = scenery.crowns[0];
-        scenery.crowns[0].middle[1] += 1.0;
-        assert!(read(&scenery, nothing_turns()).is_err());
-        scenery.crowns[0] = saved_crown;
         assert!(read(&scenery, TurningParts::about(&[("wheel", Vec3::Z)])).is_err());
         scenery.parts[0].placed.translation.x += 1.0;
         assert!(read(&scenery, nothing_turns()).is_err());
@@ -2309,6 +2370,25 @@ mod tests {
     }
 
     #[test]
+    fn changing_plant_budgets_waits_for_the_new_layout_before_reading_the_city() {
+        use crate::home::art::city::stand_in::hold_first_picture;
+
+        let mut gardens = Gardens::planted();
+        gardens.show();
+        gardens.assert_reads(REPLACED, 1);
+        gardens.app.world_mut().resource_mut::<CoverMap>().standing = small_island().standing;
+        // Switching between Auto and Ultra briefly shows the original modules
+        // before any replacement exists. The last fitted map can still hold the eye.
+        hold_first_picture(&mut gardens.app, true);
+        gardens.uproot();
+        assert_eq!(gardens.reading(), None, "read the temporary city");
+        assert_eq!(gardens.reading(), None);
+        // Off or a refusal ends the hold and now the originals really are needed.
+        hold_first_picture(&mut gardens.app, false);
+        gardens.assert_reads(ORIGINALS, 0);
+    }
+
+    #[test]
     fn while_the_gardens_fit_the_last_map_holds_and_it_stays_until_the_next_one_stands() {
         let mut gardens = Gardens::planted();
         let last = CoverMap::of_boxes(&[([0.0, 0.0, 0.0], [4.0, 8.0, 4.0])]).standing;
@@ -2490,7 +2570,9 @@ mod tests {
         let (faces, origin) = island.unwrap();
         let ground = Ground::of(&faces, origin, foot).unwrap();
         let scratch = crate::tests::Scratch::new("cover-cache-installed");
-        let entry = cache::Entry::new(scratch.0.clone(), &scene, &turning).unwrap();
+        let entry = cache::Cache::new(scratch.0.clone(), &scene, &turning)
+            .unwrap()
+            .finished;
         entry.store(&streamed, &ground, all.len()).unwrap();
         let cached = entry.load(Instant::now()).unwrap();
         assert_eq!(cached.triangles, all.len());

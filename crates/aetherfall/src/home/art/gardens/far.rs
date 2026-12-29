@@ -7,7 +7,8 @@
 //!
 //! A file holds many shapes, and Bevy reads a whole file again for each part that is asked for
 //! before the file is in. So the files are asked for first, while the city loads, and their meshes
-//! once every file has answered.
+//! once every file has answered. Reduced layouts first load the multi-mesh files into
+//! main memory. Only the surviving groups go to the renderer.
 //!
 //! A shape wears the gardens' own material without wind, texture or weights: one material for all
 //! plain shapes, and one for each glowing species, lit by the night like its plants. It throws no
@@ -16,15 +17,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{
-    asset::{AssetPath, LoadState},
+    asset::{AssetPath, LoadState, RenderAssetUsages},
     camera::{primitives::Aabb, visibility::NoAutoAabb},
-    gltf::{Gltf, GltfAssetLabel},
+    gltf::{Gltf, GltfAssetLabel, GltfLoaderSettings},
     light::{NotShadowCaster, TransmittedShadowReceiver},
     prelude::*,
 };
 
 use super::{
-    GardenChoice,
+    GardenChoice, StartupGraphics,
     layout::{FarShape, GardenRelease},
     planting::{GardenDecoration, GardenSpecies, PLANT_REFLECTANCE, ULTRA_SHADES_LEAF_BACKS},
     tiers::far_shape_range,
@@ -55,7 +56,7 @@ impl FarPaint {
 /// The far shapes' files, their meshes in the release's order, and their materials.
 #[derive(Resource, Default)]
 pub(super) struct FarGreen {
-    /// Held as long as the meshes, which are read from them once.
+    /// Hold the file only until its selected primitives have strong handles.
     files: BTreeMap<String, Handle<Gltf>>,
     meshes: Vec<Handle<Mesh>>,
     paints: BTreeMap<FarPaint, Handle<GardenMaterial>>,
@@ -65,13 +66,22 @@ pub(super) struct FarGreen {
 impl FarGreen {
     /// Whether the files of `release` have yet to be asked for.
     pub(super) fn is_unread(&self, release: &GardenRelease) -> bool {
-        self.files.is_empty() && !release.far_shapes().is_empty()
+        self.files.is_empty() && self.meshes.is_empty() && !release.far_shapes().is_empty()
     }
 
     pub(super) fn read_the_files(&mut self, release: &GardenRelease, server: &AssetServer) {
         for shape in release.far_shapes() {
             if !self.files.contains_key(&shape.file) {
-                let file = server.load(path_of(shape));
+                let file = if release.profile == StartupGraphics::Full {
+                    server.load(path_of(shape))
+                } else {
+                    server
+                        .load_builder()
+                        .with_settings(|settings: &mut GltfLoaderSettings| {
+                            settings.load_meshes = RenderAssetUsages::MAIN_WORLD;
+                        })
+                        .load(path_of(shape))
+                };
                 self.files.insert(shape.file.clone(), file);
             }
         }
@@ -99,6 +109,7 @@ impl FarGreen {
         choice: GardenChoice,
         clock: &Handle<Image>,
         server: &AssetServer,
+        meshes: &mut Assets<Mesh>,
         materials: &mut Assets<GardenMaterial>,
     ) {
         if !choice.draws_far_shapes() {
@@ -108,6 +119,18 @@ impl FarGreen {
         let shapes = release.far_shapes();
         if self.meshes.is_empty() {
             self.meshes = shapes.iter().map(|shape| mesh_of(shape, server)).collect();
+            if release.profile != StartupGraphics::Full {
+                // Bevy publishes the labeled meshes before the file. A tracked edit
+                // now lets extraction upload just these meshes. Failed labels still
+                // take the usual refusal path when fitting the gardens.
+                for handle in &self.meshes {
+                    if let Some(mut mesh) = meshes.get_mut(handle) {
+                        mesh.asset_usage.insert(RenderAssetUsages::RENDER_WORLD);
+                    }
+                }
+            }
+            // The glTF root would keep every other primitive in the file alive.
+            self.files.clear();
         }
         self.leaf_light = if choice == GardenChoice::Ultra {
             release.far_leaf_light()

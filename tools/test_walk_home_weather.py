@@ -795,6 +795,34 @@ class DeclaredWalks:
 WALKS = DeclaredWalks()
 
 
+class FarGoldenLight(unittest.TestCase):
+    def test_clouds_below_the_island_cannot_mask_or_imitate_city_lighting(self):
+        checks = {}
+        exec(sourced("weather_checks_py"), checks)
+        for scale in [1, 2]:
+            def view(lit, clouds):
+                # R13 at 1198 m shows a band of open sky below the central plaza.
+                image = Image.new("RGB", (1280 * scale, 720 * scale), (80,) * 3)
+                sky = (0, 400 * scale, 1280 * scale, 720 * scale)
+                image.paste((190 if clouds else 50,) * 3, sky)
+                if lit:
+                    image.paste((105,) * 3, (0, 0, 1280 * scale, 400 * scale))
+                return {"far": image}
+
+            for golden in (True, False):
+                with self.subTest(scale=scale, golden=golden):
+                    checks["failures"].clear()
+                    pictures = {
+                        "off": view(False, False), "golden": view(True, False),
+                        "high": view(False, True), "high-golden": view(golden, True),
+                    }
+                    checks["check_golden_light"](pictures, "off", "golden", "high", "high-golden")
+                    if golden:
+                        self.assertEqual(checks["failures"], [])
+                    else:
+                        self.assertIn("high-golden: far shows no golden light", checks["failures"][0])
+
+
 class Launches(unittest.TestCase):
     """The walk against the fake walker."""
 

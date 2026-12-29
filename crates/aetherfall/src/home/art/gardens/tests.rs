@@ -562,10 +562,10 @@ fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
 #[test]
 fn the_gardens_row_offers_off_low_high_and_ultra_and_marks_the_default() {
     let text = HomeText::builtin().expect("the home text");
-    let row = gardens_row(&text, GardenChoice::DEFAULT);
+    let row = gardens_row(&text);
     assert_eq!(row.key, "gardens");
     assert_eq!(row.label, "Gardens");
-    assert_eq!(row.default, GardenChoice::DEFAULT.word());
+    assert_eq!(row.default, "auto");
     let choices: Vec<(&str, &str)> = row
         .choices
         .iter()
@@ -574,6 +574,7 @@ fn the_gardens_row_offers_off_low_high_and_ultra_and_marks_the_default() {
     assert_eq!(
         choices,
         [
+            ("auto", text.line("gardens.quality.auto")),
             ("off", text.line("gardens.quality.off")),
             ("low", text.line("gardens.quality.low")),
             ("high", text.line("gardens.quality.high")),
@@ -583,6 +584,7 @@ fn the_gardens_row_offers_off_low_high_and_ultra_and_marks_the_default() {
 
     for (value, choice) in [
         (None, GardenChoice::DEFAULT),
+        (Some("auto"), GardenChoice::DEFAULT),
         (Some("off"), GardenChoice::Off),
         (Some("low"), GardenChoice::Low),
         (Some("high"), GardenChoice::High),
@@ -669,9 +671,9 @@ fn the_gardens_choice_persists_and_replants_at_the_new_quality() {
 fn a_small_budget_changes_the_gardens_default_without_storing_a_choice() {
     let text = HomeText::builtin().expect("the home text");
     for (profile, expected) in [
-        (StartupGraphics::Minimum, GardenChoice::Low),
-        (StartupGraphics::Compact, GardenChoice::High),
-        (StartupGraphics::Balanced, GardenChoice::High),
+        (StartupGraphics::Minimum, GardenChoice::High),
+        (StartupGraphics::Compact, GardenChoice::Ultra),
+        (StartupGraphics::Balanced, GardenChoice::Ultra),
         (StartupGraphics::High, GardenChoice::Ultra),
         (StartupGraphics::Full, GardenChoice::Ultra),
     ] {
@@ -685,10 +687,7 @@ fn a_small_budget_changes_the_gardens_default_without_storing_a_choice() {
             },
         );
         assert_eq!(row(&app), expected);
-        assert_eq!(
-            gardens_row(&text, GardenChoice::unchosen(profile)).default,
-            expected.word()
-        );
+        assert_eq!(gardens_row(&text).default, "auto");
         let tips = app.world().resource::<OpeningLines>();
         let warning = matches!(profile, StartupGraphics::Minimum | StartupGraphics::Compact)
             .then(|| text.line("gardens.ultra_memory"));
@@ -702,6 +701,93 @@ fn a_small_budget_changes_the_gardens_default_without_storing_a_choice() {
         );
         choose_gardens(&mut app, "off");
         assert_eq!(row(&app), GardenChoice::Off);
+    }
+}
+
+#[test]
+fn compact_auto_limits_only_the_default_and_can_be_reselected_after_ultra() {
+    let scratch = Scratch::new("gardens-compact-auto");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_two_close_release(&folder);
+    let mut app = gardens_app_with(&scratch, folder, NO_GARDENS_ROW, |app| {
+        app.insert_resource(StartupGraphics::Compact);
+    });
+    for (setting, expected) in [
+        (None, vec!["cypress"]),
+        (Some("ultra"), vec!["cypress", "dandelion"]),
+        (Some("auto"), vec!["cypress"]),
+        (Some("high"), vec![]),
+    ] {
+        if let Some(value) = setting {
+            set_gardens(&mut app, value);
+        }
+        settle_the_check(&mut app);
+        dress_the_gardens(&mut app);
+        assert!(garden_root_shown(&mut app), "{setting:?}");
+        assert_eq!(close_meshes_held(&app), expected, "{setting:?}");
+        assert_eq!(plants(&mut app).len(), 8 + 2 * expected.len());
+    }
+}
+
+#[test]
+fn minimum_auto_keeps_detail_on_trees_and_uses_one_mesh_for_dandelions() {
+    let scratch = Scratch::new("gardens-minimum-auto");
+    let mut app = planted_app_with(&scratch, "auto", |app| {
+        app.insert_resource(StartupGraphics::Minimum);
+    });
+    assert_eq!(plants(&mut app).len(), 6);
+    let species = &app.world().resource::<GardenSpecies>().0;
+    assert!(species.contains_key(&(Tier::Detail, "cypress".into())));
+    assert!(!species.contains_key(&(Tier::Detail, "dandelion".into())));
+    set_gardens(&mut app, "high");
+    settle_the_check(&mut app);
+    dress_the_gardens(&mut app);
+    assert_eq!(plants(&mut app).len(), 8);
+}
+
+#[test]
+fn reduced_auto_keeps_earth_but_never_draws_the_plants_baked_into_its_distance_mesh() {
+    use StartupGraphics::*;
+    let earth = "bed-earth-p2p0";
+    for profile in [Minimum, Compact, Balanced, High, Full] {
+        let scratch = Scratch::new("gardens-baked-crowns");
+        let folder = fixture_release(&scratch);
+        let layout = fixtures::layout().to_string().replace("dandelion", earth);
+        fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
+        for tier in Tier::EVERY_PLANT {
+            std::fs::rename(
+                folder.join(species_file(tier, "dandelion")),
+                folder.join(species_file(tier, earth)),
+            )
+            .unwrap();
+        }
+        fixtures::seal(&folder);
+        let mut app = gardens_app_with(&scratch, folder, NO_GARDENS_ROW, |app| {
+            app.insert_resource(profile);
+        });
+        settle_the_check(&mut app);
+        dress_the_gardens(&mut app);
+        let held = &app.world().resource::<GardenSpecies>().0;
+        assert!(
+            held.contains_key(&(Tier::Detail, earth.to_owned())),
+            "{profile}"
+        );
+        assert_eq!(
+            held.contains_key(&(Tier::Distance, earth.to_owned())),
+            profile == Full
+        );
+        let drawn = plants(&mut app);
+        for id in ["sky-1", "sky-3"] {
+            assert!(drawn.iter().any(|p| p.name == format!("{id} detail")));
+            assert_eq!(
+                drawn.iter().any(|p| p.name == format!("{id} distance")),
+                profile == Full
+            );
+        }
+        set_gardens(&mut app, "low");
+        settle_the_check(&mut app);
+        dress_the_gardens(&mut app);
+        assert!(plants(&mut app).iter().any(|p| p.name == "sky-1 distance"));
     }
 }
 

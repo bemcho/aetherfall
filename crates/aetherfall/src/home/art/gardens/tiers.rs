@@ -118,7 +118,7 @@ impl ViewLines {
     }
 }
 
-/// The finest mesh a plant has at Ultra.
+/// The finest mesh and any restriction on the base tiers of a plant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Finest {
     Close,
@@ -127,6 +127,10 @@ pub(super) enum Finest {
     /// A close mesh that gives way sooner, at [`CLOSE_ONLY_NEAR_PX`], and in time (`changing.rs`).
     CloseOnlyNear,
     Detail,
+    /// One continuous surface, with no fade into baked vegetation.
+    DetailOnly,
+    /// Minimum keeps a single mesh for less prominent species.
+    Distance,
 }
 
 /// The meshes a plant has at Ultra nearer than its detail mesh.
@@ -200,16 +204,25 @@ pub(super) fn tier_ranges(
 ) -> Vec<(Tier, VisibilityRange)> {
     match choice {
         GardenChoice::Off => Vec::new(),
-        GardenChoice::Low => vec![(
-            Tier::Distance,
-            from_the_camera_to(cull_band(class.distance_at(STUDY_LINES, LOW_CULL_PX))),
-        )],
+        GardenChoice::Low => distance_only(class),
+        GardenChoice::High if near.finest == Finest::Distance => distance_only(class),
+        GardenChoice::High if near.finest == Finest::DetailOnly => {
+            single_level(Tier::Detail, class.distance_at(STUDY_LINES, CULL_PX))
+        }
         GardenChoice::High => two_levels(
             class.distance_at(STUDY_LINES, DETAIL_PX),
             class.distance_at(STUDY_LINES, CULL_PX),
         ),
         GardenChoice::Ultra => ultra_ranges(lines, near, class),
     }
+}
+
+fn distance_only(class: SizeClass) -> Vec<(Tier, VisibilityRange)> {
+    single_level(Tier::Distance, class.distance_at(STUDY_LINES, LOW_CULL_PX))
+}
+
+fn single_level(tier: Tier, cull: f32) -> Vec<(Tier, VisibilityRange)> {
+    vec![(tier, from_the_camera_to(cull_band(cull)))]
 }
 
 /// The detail mesh from the camera to the `switch` distance and the distance mesh from there to the
@@ -238,6 +251,8 @@ fn ultra_ranges(
         band(close, SWITCH_MARGIN)
     };
     let close_gives_way = match near.finest {
+        Finest::Distance => return distance_only(class),
+        Finest::DetailOnly => return single_level(Tier::Detail, cull),
         Finest::Detail => return two_levels(clear_of_the_close_views(at(DETAIL_PX)), cull),
         Finest::Close => quickly(at(CLOSE_PX)),
         Finest::CloseForLonger => quickly(at(CLOSE_FOR_LONGER_PX)),

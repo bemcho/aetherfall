@@ -9,7 +9,8 @@
 #                off and on (F6), Clouds Ultra, TAA and Render scale 1.5x by keys in Settings, then the
 #                battle and back (F9). After each a picture of the fall, to look at.
 #  zoom          The water moves, and the walk films it. The settings file holds the unknown value
-#                "wild", which counts as On. Two pictures 1 s apart from 93 m, then notch by notch to
+#                "wild" on 4 GB. Check the Off fallback and turn the fall On through Settings.
+#                Two pictures 1 s apart from 93 m, then notch by notch to
 #                the 5 m limit with stops at 75, 21, 17 and 5 m.
 #  without-maps  Reduce Motion. A city without water/fall: no row (no-row, to look at), and the fall
 #                the city always had (today) from the camera of `rows`.
@@ -64,9 +65,10 @@ waterfall_settings() {
     local rows=('display.mode = windowed' "display.size = $WATERFALL_SIZE" 'game.gardens = off'
         'game.clouds = off' 'game.gfx_aa = smaa' 'game.gfx_scale = 1' 'game.gfx_home_look = off')
     case $1 in
-        rows | without-maps) rows+=('game.steam = off') ;;
-        changes) rows+=('game.steam = high') ;;
-        zoom) rows+=('game.steam = off' 'game.real_waterfall = wild') ;;
+        rows) rows+=('game.steam = off' 'game.real_waterfall = on') ;;
+        without-maps) rows+=('game.steam = off') ;;
+        changes) rows+=('game.steam = high' 'game.real_waterfall = on') ;;
+        zoom) rows+=('game.steam = off' 'game.gfx_memory = 4' 'game.real_waterfall = wild') ;;
         *) fail "no case named $1" ;;
     esac
     walk_settings "${rows[@]}"
@@ -89,7 +91,7 @@ waterfall_wait() {
 # gave up on it. The walker reads the log only forward, so it waits twice for either.
 waterfall_wait_for_the_city() {
     local city='Home: new city ready'
-    if [[ $1 == without-maps ]]; then
+    if [[ $1 == without-maps || $1 == zoom ]]; then
         waterfall_wait "$city" 300
         return
     fi
@@ -223,6 +225,10 @@ waterfall_notches() {
 }
 
 waterfall_zoom_steps() {
+    waterfall_open_the_row
+    waterfall_switch_to On
+    waterfall_wait 'Home waterfall: stands'
+    waterfall_close_settings
     waterfall_fly
     printf ' scroll:3 %s shot:at93-a sleep:1 shot:at93-b' "$WATERFALL_SETTLE"
     waterfall_notches 1
