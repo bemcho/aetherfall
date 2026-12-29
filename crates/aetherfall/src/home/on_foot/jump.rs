@@ -200,6 +200,10 @@ impl Jump {
     pub(super) fn flown_s(&self) -> f32 {
         self.flown_s
     }
+
+    pub(super) fn descent_m(&self, ground: Vec3, rules: &WalkRules) -> f32 {
+        rules.scale.real(self.peak_y - ground.y)
+    }
 }
 
 /// Only two walkable, level rims within the footprint can carry the body.

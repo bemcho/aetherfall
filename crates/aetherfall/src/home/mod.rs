@@ -287,6 +287,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     people_shadow::add(app);
     script::add_home_script(app, flags);
     nature::add_nature(app, flags);
+    on_foot::footsteps::add(app, flags.no_sound);
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
