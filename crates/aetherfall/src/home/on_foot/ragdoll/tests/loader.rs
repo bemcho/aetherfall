@@ -31,6 +31,7 @@ mod contact;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     Tidewarden,
+    CityAdult,
     Missing,
     WrongRig,
 }
@@ -75,7 +76,10 @@ fn loaded(source: Source) -> (App, Handle<Gltf>) {
     app.add_plugins((
         MinimalPlugins,
         TransformPlugin,
-        AssetPlugin::default(),
+        AssetPlugin {
+            file_path: format!("{}/../../assets", env!("CARGO_MANIFEST_DIR")),
+            ..default()
+        },
         WorldSerializationPlugin,
         MeshPlugin,
         AnimationPlugin,
@@ -89,6 +93,10 @@ fn loaded(source: Source) -> (App, Handle<Gltf>) {
         1. / 60.,
     )));
     figure::add(&mut app);
+    app.world_mut().remove_resource::<figure::WalkerSkin>();
+    if source == Source::CityAdult {
+        app.insert_resource(figure::WalkerSkin("f03".into()));
+    }
     add(&mut app);
     let figure = app
         .world_mut()
@@ -107,6 +115,8 @@ fn loaded(source: Source) -> (App, Handle<Gltf>) {
     // Matching the spawned mesh below proves which of the two sources won.
     let path = if source == Source::Tidewarden {
         "walk-trial://Tidewarden-Bevy.glb"
+    } else if source == Source::CityAdult {
+        "models/residents/f03.glb"
     } else {
         "figures://m04-moves.glb"
     };
@@ -332,7 +342,12 @@ fn both_live_figures_recover_on_uneven_stone_after_the_player_releases() {
 #[test]
 #[ignore = "uses the private KTX2 figure and the installed m04 fallback"]
 fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
-    for source in [Source::Tidewarden, Source::Missing, Source::WrongRig] {
+    for source in [
+        Source::Tidewarden,
+        Source::Missing,
+        Source::WrongRig,
+        Source::CityAdult,
+    ] {
         let primary = source == Source::Tidewarden;
         let (mut app, file) = loaded(source);
         let world = app.world_mut();
@@ -342,6 +357,14 @@ fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
             .expect("physics bound to the displayed actor");
         assert_eq!(skin.roadside, primary);
         assert_eq!(skin.nodes.len(), if primary { 19 } else { 16 });
+        assert!(
+            world.resource::<OnFoot>().walker.has_climb,
+            "{source:?} has no hand climb"
+        );
+        assert_eq!(
+            world.get::<super::super::motion::Motion>(actor).is_some(),
+            matches!(source, Source::Tidewarden | Source::CityAdult)
+        );
         assert_eq!(world.query::<&figure::Gait>().iter(world).count(), 1);
         let live = world
             .query_filtered::<&Mesh3d, With<figure::FigureSkin>>()
@@ -413,10 +436,10 @@ fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
         assert_eq!(world.query::<&Skin>().iter(world).count(), 1);
         println!(
             "{source:?} -> {} loaded, physical pose and recovery, three textures",
-            if primary {
-                "Tidewarden"
-            } else {
-                "m04 fallback"
+            match source {
+                Source::Tidewarden => "Tidewarden",
+                Source::CityAdult => "f03",
+                Source::Missing | Source::WrongRig => "m04 fallback",
             }
         );
         world.remove_resource::<OnFoot>();

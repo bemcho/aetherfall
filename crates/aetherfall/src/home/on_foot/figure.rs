@@ -66,6 +66,10 @@ pub(super) fn register_tidewarden(app: &mut App) {
 }
 
 pub(super) fn add(app: &mut App) {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    if let Ok(code) = std::env::var("AETHERFALL_WALKER") {
+        app.insert_resource(WalkerSkin(code));
+    }
     app.add_systems(
         PostUpdate,
         hide_in_first_person
@@ -163,6 +167,12 @@ impl Figure {
         }
     }
 }
+
+/// Optional registered adult code. A choice only takes effect on entry,
+/// leaving the currently bound player and all street walkers untouched.
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+#[derive(Resource)]
+pub(super) struct WalkerSkin(pub String);
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 struct Resident {
@@ -290,13 +300,19 @@ fn tidewarden_folder() -> Option<std::path::PathBuf> {
         .filter(|dir| dir.join("Tidewarden-Bevy.glb").is_file())
 }
 
-fn request(mut commands: Commands, server: Res<AssetServer>, walk: Res<OnFoot>) {
+fn request(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    walk: Res<OnFoot>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))] selected: Option<
+        Res<WalkerSkin>,
+    >,
+) {
     if walk.is_added() {
         let figure = Figure::Moves;
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        let figure = std::env::var("AETHERFALL_WALKER")
-            .ok()
-            .map(|code| resident(&code).unwrap_or(Figure::Moves))
+        let figure = selected
+            .map(|code| resident(&code.0).unwrap_or(Figure::Moves))
             .unwrap_or_else(|| {
                 if tidewarden_folder().is_some() {
                     Figure::Tidewarden
