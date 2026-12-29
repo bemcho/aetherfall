@@ -21,6 +21,7 @@ use bevy::{
     camera::{primitives::Aabb, visibility::NoAutoAabb},
     gltf::{Gltf, GltfAssetLabel, GltfLoaderSettings},
     light::{NotShadowCaster, TransmittedShadowReceiver},
+    mesh::{AttributeQuantization, MeshAttributeCompressionFlags, MeshCompressionArgs},
     prelude::*,
 };
 
@@ -69,18 +70,28 @@ impl FarGreen {
         self.files.is_empty() && self.meshes.is_empty() && !release.far_shapes().is_empty()
     }
 
-    pub(super) fn read_the_files(&mut self, release: &GardenRelease, server: &AssetServer) {
+    pub(super) fn read_the_files(
+        &mut self,
+        release: &GardenRelease,
+        graphics: StartupGraphics,
+        server: &AssetServer,
+    ) {
         for shape in release.far_shapes() {
             if !self.files.contains_key(&shape.file) {
-                let file = if release.profile == StartupGraphics::Full {
-                    server.load(path_of(shape))
-                } else {
+                let file = if release.profile != StartupGraphics::Full {
                     server
                         .load_builder()
                         .with_settings(|settings: &mut GltfLoaderSettings| {
                             settings.load_meshes = RenderAssetUsages::MAIN_WORLD;
                         })
                         .load(path_of(shape))
+                } else if graphics <= StartupGraphics::Compact {
+                    server
+                        .load_builder()
+                        .with_settings(pack_far_groups)
+                        .load(path_of(shape))
+                } else {
+                    server.load(path_of(shape))
                 };
                 self.files.insert(shape.file.clone(), file);
             }
@@ -224,6 +235,19 @@ impl FarGreen {
             }
         }
     }
+}
+
+/// A full planting on a small card uploads every group. R13 stores their colours as
+/// normalized u16. Packing positions within each distant group and encoding normals
+/// gives a 20-byte vertex, so these buffers can leave without growing the city's
+/// 40-byte vertex slab. Reduced layouts upload only their selected groups instead.
+fn pack_far_groups(settings: &mut GltfLoaderSettings) {
+    settings.mesh_compression = Some(MeshCompressionArgs {
+        compress_indices: true,
+        quantize_attributes: (&[(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Unorm16)]).into(),
+        compress_attributes: MeshAttributeCompressionFlags::COMPRESS_POSITION
+            | MeshAttributeCompressionFlags::COMPRESS_NORMAL,
+    });
 }
 
 fn path_of(shape: &FarShape) -> AssetPath<'static> {
