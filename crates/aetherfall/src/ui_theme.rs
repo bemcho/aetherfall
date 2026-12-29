@@ -1862,7 +1862,7 @@ mod tests {
         } else {
             let rows = &parts[..parts.len() - 2];
             let action_gap = apply.min.y - rect_on_screen(app, *rows.last().unwrap()).max.y;
-            if tab == "Display" && size.y < SMALL_SCREEN.y {
+            if matches!(tab, "Display" | "Audio") && size.y < SMALL_SCREEN.y {
                 assert!(
                     (22.0..ACTION_HEIGHT_PX).contains(&action_gap),
                     "{action_gap}"
@@ -1872,14 +1872,21 @@ mod tests {
             }
             rows
         };
-        assert_column_gaps(app, rows, gap);
+        let compact_audio = tab == "Audio" && size.y <= SMALL_SCREEN.y;
+        if tab == "Audio" {
+            assert_eq!(rows.len(), 5);
+            assert_eq!(settings_button(app, "Footsteps"), body);
+        }
+        assert_column_gaps(app, rows, if compact_audio { 5. } else { gap });
         assert_eq!(
             rect_on_screen(app, rows[0]).min.y - tab_line.max.y,
             2.0 * gap
         );
         // The small window holds three fixed rows at full height. A tab with more has lower ones.
         let fixed_rows = parts.len() > 2;
-        let value_height = if size.y <= SMALL_SCREEN.y && fixed_rows && rows.len() > 3 {
+        let value_height = if compact_audio {
+            26.
+        } else if size.y <= SMALL_SCREEN.y && fixed_rows && rows.len() > 3 {
             30.
         } else {
             38.
@@ -2290,6 +2297,16 @@ mod tests {
     }
 
     #[test]
+    fn the_fifth_audio_row_fits_at_the_smallest_display_height() {
+        let scratch = Scratch::new("five-audio-rows");
+        let size = UVec2::new(720, 380);
+        let (mut app, _) = settings_layout(&scratch, size);
+        let display = assert_page(&mut app, "Display", size, 16., 8.);
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(assert_page(&mut app, "Audio", size, 16., 8.), display);
+    }
+
+    #[test]
     fn compact_controls_with_a_note_keep_three_rows_until_the_gap_reaches_its_floor() {
         for (height, count, gap) in [(411, 3, ACTION_HEIGHT_PX), (400, 3, 34.), (380, 2, 22.)] {
             let scratch = Scratch::new("controls-compact-note");
@@ -2567,10 +2584,13 @@ mod tests {
         };
         let label = assert_text(app, name, ink, UiFont::Body);
         let row = parent(app, label);
-        let padding = if children_of(app, parent(app, row)).len() == 7
-            && app.world().get::<Node>(parent(app, row)).unwrap().row_gap == px(8)
-        {
-            UiRect::axes(px(14), px(2))
+        let body = parent(app, row);
+        let padding = if app.world().get::<Node>(body).unwrap().row_gap == px(8) {
+            match children_of(app, body).len() {
+                7 => UiRect::axes(px(14), px(2)),
+                8 => UiRect::axes(px(14), px(0)),
+                _ => SETTINGS_ROW_PADDING,
+            }
         } else {
             SETTINGS_ROW_PADDING
         };
