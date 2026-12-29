@@ -79,7 +79,7 @@ impl Bank {
 pub(super) fn surface_at(at: Vec3) -> Ground {
     const SIDE: usize = 128;
     const DATA: &[u8; 2 * SIDE * SIDE * 2] =
-        include_bytes!("../../../../../../data/home/footstep-courts.bin");
+        include_bytes!("../../../../../../assets/audio/footstep-courts.bin");
     let (page, west) = if at.x < 0. { (0, -96.) } else { (1, 64.) };
     let x = (at.x - west) * 4.;
     let z = (at.z - 160.) * 4.;
