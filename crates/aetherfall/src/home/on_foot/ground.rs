@@ -20,6 +20,7 @@ use gt_collision::{BodySize, Flown, SolidMesh, SolidMeshError, StepLimits, Stepp
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+mod climb;
 mod greenhouse;
 mod rooms;
 #[cfg(test)]

@@ -10,7 +10,10 @@ use std::{cell::OnceCell, f32::consts::TAU};
 use bevy::prelude::*;
 use gt_collision::{BodySize, Flown, StepLimits, Stepped};
 
-use super::{stone::Footing, walker::WalkRules};
+use super::{
+    stone::{ClimbCheck, Footing, Stone},
+    walker::WalkRules,
+};
 use crate::home::walkers::life::{self, Gait, LifeState, Role};
 
 /// Who is farther from the feet than this cannot be reached in one picture. In real metres.
@@ -55,13 +58,19 @@ pub(super) struct Post {
     radius: f32,
     soles: f32,
     top: f32,
+    /// Whether they walk on by themselves, and so hold nobody for long.
+    walks_on: bool,
 }
 
 impl Post {
     /// The posts of somebody whose feet are at `stands`. A dog is longer than wide, and whoever sits
     /// is behind the place where they stood.
-    pub(super) fn row_of(walker: &life::Walker, gait: Gait, stands: &Transform) -> Vec<Self> {
-        let ahead_by = match (walker.role, gait) {
+    pub(super) fn row_of(
+        walker: &life::Walker,
+        state: &LifeState,
+        stands: &Transform,
+    ) -> Vec<Self> {
+        let ahead_by = match (walker.role, state.gait) {
             (Role::Dog, _) => {
                 let end = DOG_ENDS * walker.reach_m;
                 vec![-end, 0., end]
@@ -81,6 +90,7 @@ impl Post {
                 radius: walker.reach_m,
                 soles: middle.y,
                 top: middle.y + walker.height_m,
+                walks_on: state.is_on_the_way(),
             })
             .collect()
     }
@@ -138,13 +148,16 @@ fn is_near(stands: &Transform, feet: Vec3, rules: &WalkRules) -> bool {
 pub(super) struct AmongPeople<'a, S> {
     solid: &'a S,
     posts: Vec<Post>,
+    /// A landing below the street can be farther than the ordinary four-metre
+    /// neighbourhood. These additional posts only participate in route checks.
+    climb_only: Vec<Post>,
     /// How far the body reaches to each side. A lying one feels its way over the stone with a little
     /// less: people asked by that would let it turn into them, and the next picture would lead it out.
     radius: f32,
-    /// Whether people leave the body no way out. Then they do not count in this picture: nobody is
-    /// ever held for good by others. Asked once, for the first post of the body that has somebody within
-    /// reach. A lying body has more of them, so people at both sides can hold it until it gets up: that
-    /// they never hinder.
+    /// Whether people who stand leave the body no way out. Then nobody counts in this picture: the
+    /// body is never held for good by others. For whoever walks on it waits. Asked once, for the
+    /// first post of the body that has somebody within reach. A lying body has more of them, so
+    /// people at both sides can hold it until it gets up: that they never hinder.
     is_shut_in: OnceCell<bool>,
 }
 
@@ -155,7 +168,7 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
             .filter(|&(_, _, stands, visibility)| {
                 *visibility != Visibility::Hidden && is_near(stands, feet, rules)
             })
-            .flat_map(|(walker, state, stands, _)| Post::row_of(walker, state.gait, stands))
+            .flat_map(|(walker, state, stands, _)| Post::row_of(walker, state, stands))
             .collect();
         Self::of(posts, rules.body().radius_m, solid)
     }
@@ -164,9 +177,30 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
         Self {
             solid,
             posts,
+            climb_only: Vec::new(),
             radius,
             is_shut_in: OnceCell::new(),
         }
+    }
+
+    /// Gather the rest only while planning or following a climb. Their height
+    /// and distance from each leg are tested by free_for_climb. A normal step
+    /// or jump still asks only the original nearby posts.
+    pub(super) fn include_climb_route(&mut self, feet: Vec3, people: &People, rules: &WalkRules) {
+        self.climb_only.extend(
+            people
+                .iter()
+                .filter(|&(_, _, stands, visibility)| {
+                    *visibility != Visibility::Hidden && !is_near(stands, feet, rules)
+                })
+                .flat_map(|(walker, state, stands, _)| Post::row_of(walker, state, stands)),
+        );
+    }
+
+    /// The same without those who walk on.
+    fn with_those_who_stay(&self) -> Self {
+        let stay = self.posts.iter().filter(|post| !post.walks_on);
+        Self::of(stay.copied().collect(), self.radius, self.solid)
     }
 
     fn beside(&self, feet_y: f32, body: BodySize) -> impl Iterator<Item = &Post> {
@@ -320,7 +354,17 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
 }
 
 impl<S: Footing> Footing for AmongPeople<'_, S> {
+    fn meets_person(&self, from: Vec3, along: Vec2, body: BodySize) -> bool {
+        self.beside(from.y, body)
+            .any(|post| post.touched(from.xz(), along, self.radius).is_some())
+    }
+
     fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        // A step in place asks the ground for support. Nearby people can
+        // obstruct a stride but cannot take the floor away.
+        if along == Vec2::ZERO {
+            return self.solid.step(feet, along, body, limits);
+        }
         let reaches = along.length() + ROUNDING;
         let is_alone = || {
             self.posts
@@ -330,7 +374,7 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
         let is_shut_in = || {
             *self
                 .is_shut_in
-                .get_or_init(|| self.shuts_in(feet, body, limits))
+                .get_or_init(|| self.with_those_who_stay().shuts_in(feet, body, limits))
         };
         if is_alone() || is_shut_in() {
             return self.solid.step(feet, along, body, limits);
@@ -380,12 +424,33 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
         self.solid.is_in_deep_water(feet, limits)
     }
+
+    fn climbing_stone(&self) -> Option<&Stone> {
+        self.solid.climbing_stone()
+    }
+
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize, check: ClimbCheck) -> bool {
+        let way = (to - from).xz();
+        let clear = |post: &Post| {
+            if post.top <= from.y.min(to.y) || post.soles >= from.y.max(to.y) + body.height_m {
+                return true;
+            }
+            let along = (post.at - from.xz()).dot(way) / way.length_squared().max(f32::EPSILON);
+            let nearest = from.xz() + way * along.clamp(0., 1.);
+            post.room_to(nearest, body.radius_m) > 0.
+        };
+        // Someone who arrives after takeoff cannot hold the body in the
+        // air indefinitely. Doors and stone always have the last word.
+        (check == ClimbCheck::AfterCrowdWait
+            || self.posts.iter().chain(&self.climb_only).all(clear))
+            && self.solid.free_for_climb(from, to, body, check)
+    }
 }
 
 /// Where a step over open, level ground leads among `people`, in the city's units.
 #[cfg(test)]
 pub(in crate::home) fn step_in_the_open<'p>(
-    people: impl Iterator<Item = (&'p life::Walker, Gait, Transform)>,
+    people: impl Iterator<Item = (&'p life::Walker, LifeState, Transform)>,
     feet: Vec3,
     along: Vec2,
 ) -> Vec3 {
@@ -424,7 +489,7 @@ pub(in crate::home) fn step_in_the_open<'p>(
     let rules = WalkRules::trial();
     let posts = people
         .filter(|(_, _, stands)| is_near(stands, feet, &rules))
-        .flat_map(|(walker, gait, stands)| Post::row_of(walker, gait, &stands))
+        .flat_map(|(walker, state, stands)| Post::row_of(walker, &state, &stands))
         .collect();
     let among = AmongPeople::of(posts, rules.body().radius_m, &OpenGround);
     among.step(feet, along, rules.body(), rules.limits()).feet

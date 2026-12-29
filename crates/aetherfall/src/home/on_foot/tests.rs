@@ -30,6 +30,7 @@ use crate::{
     },
 };
 
+pub(super) mod climb;
 mod in_the_city;
 mod looking_out;
 mod people;

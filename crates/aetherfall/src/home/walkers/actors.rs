@@ -34,8 +34,8 @@ use super::{
     figure_scale,
     figures::{Figure, FigureRange, Kind, ResidentRules},
     life::{
-        Activity, Foot, Gait, HALT_LASTS, LifeState, Role, SET_OFF_LASTS, Side, Talk, TurnClip,
-        Walker,
+        Activity, Foot, GET_UP_S, Gait, HALT_LASTS, LifeState, PIECE_S, Role, SET_OFF_LASTS,
+        SIT_DOWN_S, Side, TURN_ROUND_S, Talk, TurnClip, Walker,
     },
 };
 use crate::home::{
@@ -50,8 +50,7 @@ const MAX_RIGS: usize = 80;
 /// How far round the middle of somebody the picture is asked for them, in their own heights: far
 /// enough for their shadow, so that it does not go while its thrower is just outside.
 const LOOKED_ROUND_HEIGHTS: f32 = 2.0;
-// The dog only has the first three clips. A talk clip's direction is the companion's side; a step's
-// or a turn's is the walker's own.
+// A talk clip's direction is the companion's side; a step's or a turn's is the walker's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Clip {
     Idle,
@@ -69,36 +68,135 @@ pub(super) enum Clip {
     QuarterRight,
     HalfLeft,
     HalfRight,
+    /// Half round to the left while stepping back to the seat of a bench.
+    TurnRound,
+    OnBench(BenchClip, Fit),
     /// `Idle` held at its start, under whatever is mixed in: it breaks no seam.
     Rest,
 }
 
-/// The names of the clips in the model files, in the order of `Clip`.
-const CLIPS: [&str; 15] = [
-    "Idle",
-    "Walk",
-    "Play",
-    "WalkTalkL",
-    "WalkListenL",
-    "WalkTalkR",
-    "WalkListenR",
-    "GoL",
-    "GoR",
-    "StopL",
-    "StopR",
-    "TurnL90",
-    "TurnR90",
-    "TurnL180",
-    "TurnR180",
+/// From standing before a seat to standing there again. The feet stay where they are, and all that
+/// is played on the seat begins and ends in one pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BenchClip {
+    SitDown,
+    Sit,
+    ListenLeft,
+    ListenRight,
+    TalkLeft,
+    TalkRight,
+    StandUp,
+}
+
+/// Whom a clip on a bench is made for. A seat is as high for everybody, so the tall bend their knees
+/// more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fit {
+    Short,
+    Middle,
+    Tall,
+}
+
+/// What dogs play too.
+const LOOPS: [Clip; 4] = [Clip::Rest, Clip::Idle, Clip::Walk, Clip::Play];
+/// What people play on their feet besides.
+const PEOPLES_CLIPS: [Clip; 12] = [
+    Clip::TalkLeft,
+    Clip::ListenLeft,
+    Clip::TalkRight,
+    Clip::ListenRight,
+    Clip::SetOffLeft,
+    Clip::SetOffRight,
+    Clip::HaltLeft,
+    Clip::HaltRight,
+    Clip::QuarterLeft,
+    Clip::QuarterRight,
+    Clip::HalfLeft,
+    Clip::HalfRight,
 ];
 
-#[cfg(test)]
 impl Clip {
     /// Its name in the model files.
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
+        let name = match self {
+            Self::Idle | Self::Rest => "Idle",
+            Self::Walk => "Walk",
+            Self::Play => "Play",
+            Self::TalkLeft => "WalkTalkL",
+            Self::ListenLeft => "WalkListenL",
+            Self::TalkRight => "WalkTalkR",
+            Self::ListenRight => "WalkListenR",
+            Self::SetOffLeft => "GoL",
+            Self::SetOffRight => "GoR",
+            Self::HaltLeft => "StopL",
+            Self::HaltRight => "StopR",
+            Self::QuarterLeft => "TurnL90",
+            Self::QuarterRight => "TurnR90",
+            Self::HalfLeft => "TurnL180",
+            Self::HalfRight => "TurnR180",
+            Self::TurnRound => "TurnRound",
+            Self::OnBench(clip, fit) => return format!("{}.{}", clip.name(), fit.name()),
+        };
+        name.to_owned()
+    }
+
+    /// Those that `figure` plays.
+    fn all_of(figure: &Figure) -> Vec<Self> {
+        let mut clips = LOOPS.to_vec();
+        if figure.kind != Kind::Dog {
+            clips.extend(PEOPLES_CLIPS);
+        }
+        if figure.sits_on_benches() {
+            clips.push(Self::TurnRound);
+            for fit in Fit::ALL {
+                clips.extend(BenchClip::ALL.map(|clip| Self::OnBench(clip, fit)));
+            }
+        }
+        clips
+    }
+}
+
+impl BenchClip {
+    const ALL: [Self; 7] = [
+        Self::SitDown,
+        Self::Sit,
+        Self::ListenLeft,
+        Self::ListenRight,
+        Self::TalkLeft,
+        Self::TalkRight,
+        Self::StandUp,
+    ];
+
+    fn name(self) -> &'static str {
         match self {
-            Self::Rest => CLIPS[Self::Idle as usize],
-            clip => CLIPS[clip as usize],
+            Self::SitDown => "SitDown",
+            Self::Sit => "Sit",
+            Self::ListenLeft => "SitListenL",
+            Self::ListenRight => "SitListenR",
+            Self::TalkLeft => "SitTalkL",
+            Self::TalkRight => "SitTalkR",
+            Self::StandUp => "StandUp",
+        }
+    }
+}
+
+impl Fit {
+    const ALL: [Self; 3] = [Self::Short, Self::Middle, Self::Tall];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Short => "160",
+            Self::Middle => "189",
+            Self::Tall => "230",
+        }
+    }
+
+    /// How tall the person is whom its clips fit, in real metres.
+    fn height_m(self) -> f32 {
+        match self {
+            Self::Short => 1.60,
+            Self::Middle => 1.887,
+            Self::Tall => 2.30,
         }
     }
 }
@@ -174,9 +272,8 @@ struct Model {
     file: String,
     scene: Handle<WorldAsset>,
     graph: Handle<AnimationGraph>,
-    clips: Vec<AnimationNodeIndex>,
-    /// A second node of the `Idle` loop, for `Clip::Rest`.
-    rest: AnimationNodeIndex,
+    /// Its clips with their places in `graph`. `Clip::Rest` has one of its own beside that of `Idle`.
+    clips: Vec<(Clip, AnimationNodeIndex)>,
     wardrobe: Option<Wardrobe>,
 }
 
@@ -291,33 +388,25 @@ impl Model {
         graphs: &mut Assets<AnimationGraph>,
     ) -> Option<Self> {
         file.skins.first()?;
-        let count = if figure.kind == Kind::Dog {
-            3
-        } else {
-            CLIPS.len()
-        };
-        let mut animations = CLIPS[..count]
+        let clips = Clip::all_of(figure);
+        let animations = clips
             .iter()
-            .map(|&name| file.named_animations.get(name).cloned())
+            .map(|clip| file.named_animations.get(clip.name().as_str()).cloned())
             .collect::<Option<Vec<_>>>()?;
-        animations.push(animations[Clip::Idle as usize].clone());
-        let (graph, mut clips) = AnimationGraph::from_clips(animations);
-        let rest = clips.pop()?;
+        let (graph, nodes) = AnimationGraph::from_clips(animations);
         Some(Self {
             file: figure.file.clone(),
             scene,
             graph: graphs.add(graph),
-            clips,
-            rest,
+            clips: clips.into_iter().zip(nodes).collect(),
             wardrobe: None,
         })
     }
 
     fn node(&self, clip: Clip) -> AnimationNodeIndex {
-        match clip {
-            Clip::Rest => self.rest,
-            clip => self.clips[clip as usize],
-        }
+        let found = self.clips.iter().find(|(listed, _)| *listed == clip);
+        let (_, node) = found.expect("a figure plays only the clips it was loaded with");
+        *node
     }
 }
 
@@ -378,10 +467,12 @@ pub(super) struct Played {
     pub share: f32,
 }
 
-/// The two clips a figure shows, with shares that make one. `cycles` is the stride of a walker whose
-/// figure follows its way, and `seconds` the time in its loop of standing.
+/// The two clips a figure shows, with shares that make one. `height_m` is how tall it is drawn, in
+/// real metres, `cycles` the stride of a walker whose figure follows its way, and `seconds` the time
+/// in its loop of standing.
 pub(super) fn pose(
     role: Role,
+    height_m: f32,
     state: &LifeState,
     cycles: f32,
     seconds: f32,
@@ -393,11 +484,17 @@ pub(super) fn pose(
             over_rest(clip, at_s, eased(for_s, left_s))
         }
         Gait::Turns { angle, done } => turning(angle, done),
-        Gait::TurnsToSit { angle, done } => turning(angle, done),
-        // The figures have no clips for a bench yet, so nobody goes to one: `visits_pm` is 0.
-        Gait::SitsDown { .. } | Gait::Sits { .. } | Gait::GetsUp { .. } => {
-            over_rest(Clip::Idle, 0.0, 0.0)
+        Gait::TurnsToSit { angle, done } if angle > 0.0 => {
+            over_rest(Clip::TurnRound, done * TURN_ROUND_S, (angle / PI).min(1.0))
         }
+        Gait::TurnsToSit { angle, done } => turning(angle, done),
+        Gait::SitsDown { .. } | Gait::Sits { .. } if reduced => {
+            on_the_bench(BenchClip::Sit, 0.0, height_m)
+        }
+        Gait::GetsUp { .. } if reduced => alone(Clip::Rest, 0.0),
+        Gait::SitsDown { done } => on_the_bench(BenchClip::SitDown, done * SIT_DOWN_S, height_m),
+        Gait::Sits { done } => on_the_bench(seated_clip(state), done * PIECE_S, height_m),
+        Gait::GetsUp { done } => on_the_bench(BenchClip::StandUp, done * GET_UP_S, height_m),
         Gait::SetsOff { first, done } => {
             let clip = match first {
                 Foot::Left => Clip::SetOffLeft,
@@ -461,6 +558,35 @@ fn turning(angle: f32, done: f32) -> [Played; 2] {
     };
     let share = (angle.abs() / turn.angle()).min(1.0);
     over_rest(clip, done * turn.lasts_s(), share)
+}
+
+/// What somebody does for a piece of their visit to a bench. Talking turns them to their companion.
+fn seated_clip(state: &LifeState) -> BenchClip {
+    match (state.talk, state.side) {
+        (Talk::Speaker, Side::Left) => BenchClip::TalkRight,
+        (Talk::Speaker, _) => BenchClip::TalkLeft,
+        (Talk::Listener, Side::Left) => BenchClip::ListenRight,
+        (Talk::Listener, _) => BenchClip::ListenLeft,
+        (Talk::Silent, _) => BenchClip::Sit,
+    }
+}
+
+/// `clip` for somebody `height_m` tall in real metres: the two fits next to them, mixed evenly in
+/// 1 / height, as the clips are made for.
+fn on_the_bench(clip: BenchClip, seconds: f32, height_m: f32) -> [Played; 2] {
+    let fits = if height_m < Fit::Middle.height_m() {
+        [Fit::Short, Fit::Middle]
+    } else {
+        [Fit::Middle, Fit::Tall]
+    };
+    let [shorter, taller] = fits.map(|fit| fit.height_m().recip());
+    let share = ((shorter - height_m.recip()) / (shorter - taller)).clamp(0.0, 1.0);
+    let [one, other] = fits.map(|fit| Clip::OnBench(clip, fit));
+    [(one, 1.0 - share), (other, share)].map(|(clip, share)| Played {
+        clip,
+        seconds,
+        share,
+    })
 }
 
 /// The walk, with `talk` mixed over it by its share.
@@ -811,6 +937,7 @@ fn show(
         return;
     };
     let picture = picture_of(camera, eye);
+    let metre = sight.rules.metres(1.0);
     let near = &mut *sight.near;
     for person in &residents {
         let point = person.transform.translation;
@@ -905,6 +1032,7 @@ fn show(
         {
             let played = pose(
                 walker.role,
+                walker.height_m / metre,
                 person.state,
                 actor.cycles,
                 clock.0 - person.state.started_s + walker.gait_offset,
@@ -918,6 +1046,7 @@ fn show(
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeSet,
         io::Write,
         time::{Duration, Instant},
     };
@@ -932,13 +1061,24 @@ mod tests {
     };
 
     use super::super::life::{StreetLife, WalkerId, city_table, crew_state, planner_residents};
-    use super::*;
+    use super::{pose as pose_at_height, *};
     use crate::home::{
         city_scale::CityScale,
         crowd::{Route, walker_altitude_m, walking_ways},
         layout::{TableLayout, builtin_table, table_orbit},
         people_shadow::assert_throws_a_peoples_shadow,
     };
+
+    /// The pose of somebody on their feet, where their height does not count.
+    fn pose(
+        role: Role,
+        state: &LifeState,
+        cycles: f32,
+        seconds: f32,
+        reduced: bool,
+    ) -> [Played; 2] {
+        pose_at_height(role, 1.75, state, cycles, seconds, reduced)
+    }
 
     /// Someone in the figure numbered `figure`.
     fn wearing(figure: usize, role: Role, id: u16) -> Walker {
@@ -1172,19 +1312,26 @@ mod tests {
 
     #[test]
     fn a_figure_is_held_on_both_clips_by_their_shares_and_on_no_other() {
-        let node = AnimationNodeIndex::new;
+        let residents = ResidentRules::as_written();
+        let mut figures = residents.figures.iter();
+        let sitter = figures.find(|figure| figure.sits_on_benches()).unwrap();
+        let clips = Clip::all_of(sitter).into_iter().enumerate();
         let model = Model {
             file: String::new(),
             scene: Handle::default(),
             graph: Handle::default(),
-            clips: (0..CLIPS.len()).map(node).collect(),
-            rest: node(CLIPS.len()),
+            clips: clips
+                .map(|(index, clip)| (clip, AnimationNodeIndex::new(index)))
+                .collect(),
             wardrobe: None,
         };
         let mut player = AnimationPlayer::default();
         for played in [
             over_rest(Clip::Idle, 1.0, 0.25),
             over_rest(Clip::HalfLeft, 0.5, 0.75),
+            on_the_bench(BenchClip::SitDown, 0.5, 1.75),
+            on_the_bench(BenchClip::Sit, 1.5, 1.60),
+            alone(Clip::Rest, 0.0),
             alone(Clip::Walk, 0.125),
         ] {
             hold(&mut player, &model, played);
@@ -1214,6 +1361,118 @@ mod tests {
             assert!((turn.seconds - seconds).abs() < 1e-5, "{turn:?}");
             assert_eq!(rest.clip, Clip::Rest);
         }
+    }
+
+    #[test]
+    fn a_dog_needs_its_loops_a_person_the_steps_and_only_who_sits_the_clips_for_a_bench() {
+        for figure in &ResidentRules::as_written().figures {
+            let clips = Clip::all_of(figure);
+            let names: BTreeSet<String> = clips.iter().map(|clip| clip.name()).collect();
+            // `Rest` is `Idle` once more.
+            assert_eq!(names.len(), clips.len() - 1, "{}", figure.file);
+            let wanted = match figure.kind {
+                Kind::Dog => 3,
+                Kind::Woman | Kind::Man if !figure.never_sits => 15 + 1 + 3 * 7,
+                Kind::Woman | Kind::Man | Kind::Child => 15,
+            };
+            assert_eq!(names.len(), wanted, "{}", figure.file);
+        }
+    }
+
+    #[test]
+    fn whoever_steps_back_to_a_seat_plays_the_clip_made_for_it_and_to_the_right_a_turn() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        for (angle, clip, share) in [
+            (PI, Clip::TurnRound, 1.0),
+            (PI * 1.2, Clip::TurnRound, 1.0),
+            (PI * 0.75, Clip::TurnRound, 0.75),
+            (-PI / 2.0, Clip::QuarterRight, 1.0),
+            (-PI * 0.75, Clip::HalfRight, 0.75),
+        ] {
+            state.gait = Gait::TurnsToSit { angle, done: 0.5 };
+            let [turn, rest] = pose(Role::Adult, &state, 0.0, 0.0, false);
+            assert_eq!((turn.clip, rest.clip), (clip, Clip::Rest));
+            assert!((turn.share - share).abs() < 1e-5, "{turn:?}");
+            if clip == Clip::TurnRound {
+                assert!((turn.seconds - 0.75).abs() < 1e-5, "{turn:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_visit_to_a_bench_plays_its_clips_in_step_with_the_timetable() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        for (gait, clip, seconds) in [
+            (Gait::SitsDown { done: 0.5 }, BenchClip::SitDown, 1.1),
+            (Gait::Sits { done: 0.25 }, BenchClip::Sit, 1.5),
+            (Gait::GetsUp { done: 0.5 }, BenchClip::StandUp, 0.95),
+        ] {
+            state.gait = gait;
+            for one in pose_at_height(Role::Adult, 1.75, &state, 0.0, 9.0, false) {
+                assert!(matches!(one.clip, Clip::OnBench(shown, _) if shown == clip));
+                assert!((one.seconds - seconds).abs() < 1e-5, "{one:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_on_a_bench_turn_to_each_other_as_they_talk() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        state.gait = Gait::Sits { done: 0.5 };
+        // They sit beside each other, which keeps the hands of walkers still.
+        state.is_beside = true;
+        for (talk, side, clip) in [
+            (Talk::Speaker, Side::Left, BenchClip::TalkRight),
+            (Talk::Speaker, Side::Right, BenchClip::TalkLeft),
+            (Talk::Listener, Side::Left, BenchClip::ListenRight),
+            (Talk::Listener, Side::Right, BenchClip::ListenLeft),
+            (Talk::Silent, Side::Left, BenchClip::Sit),
+        ] {
+            (state.talk, state.side) = (talk, side);
+            let [one, _] = pose(Role::Adult, &state, 0.0, 0.0, false);
+            assert_eq!(one.clip, Clip::OnBench(clip, Fit::Short));
+        }
+    }
+
+    #[test]
+    fn a_sitter_wears_the_two_fits_next_to_their_height_with_shares_that_make_one() {
+        for (height_m, fits, share) in [
+            (1.55, [Fit::Short, Fit::Middle], 0.0),
+            (1.60, [Fit::Short, Fit::Middle], 0.0),
+            // (1 / 1.6 - 1 / 1.75) / (1 / 1.6 - 1 / 1.887), by hand.
+            (1.75, [Fit::Short, Fit::Middle], 0.5636),
+            (1.887, [Fit::Middle, Fit::Tall], 0.0),
+            // (1 / 1.887 - 1 / 2.1) / (1 / 1.887 - 1 / 2.3), by hand.
+            (2.10, [Fit::Middle, Fit::Tall], 0.5649),
+            (2.30, [Fit::Middle, Fit::Tall], 1.0),
+            (2.40, [Fit::Middle, Fit::Tall], 1.0),
+        ] {
+            let mixed = on_the_bench(BenchClip::Sit, 1.0, height_m);
+            assert_eq!(
+                mixed.map(|one| one.clip),
+                fits.map(|fit| Clip::OnBench(BenchClip::Sit, fit))
+            );
+            assert!((mixed[1].share - share).abs() < 1e-3, "{mixed:?}");
+            assert!((mixed[0].share + mixed[1].share - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn with_reduced_motion_who_sits_is_still_and_nobody_is_seen_sitting_down_or_getting_up() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        state.talk = Talk::Speaker;
+        for gait in [Gait::SitsDown { done: 0.5 }, Gait::Sits { done: 0.5 }] {
+            state.gait = gait;
+            assert_eq!(
+                pose(Role::Adult, &state, 0.0, 9.0, true),
+                on_the_bench(BenchClip::Sit, 0.0, 1.75)
+            );
+        }
+        state.gait = Gait::GetsUp { done: 0.5 };
+        assert_eq!(
+            pose(Role::Adult, &state, 0.0, 9.0, true),
+            alone(Clip::Rest, 0.0)
+        );
     }
 
     #[test]

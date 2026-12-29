@@ -179,7 +179,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 ### Movement and city checks held on 29/12/2026
 
 - [ ] **[DF-orc-1, agent5] Riverside seat 09-B1-1.** Move the white bench to the owner's marked bank facing the river. Keep the bridge railing, prove the old spot is clear and walk up to the new seat from both sides with the actual controller.
-- [ ] **[agent3] Rail climbing.** Review of `753f4828` found a possible permanent hold when a greenhouse appears during a crossing or the loaded floor changes. Holding a direction can also cut from landing to walking in a single frame. Keep the 3 m drop limit, immediate control and all eight regression cases. A further repair needs the owner's decision.
+- [ ] **[DF-orc-1, agent5] West pond benches 08-B1-1 and 08-B1-2.** Flank the holm oak on the rock side facing the garden, per the owner's choice B of 29/12/2026. Keep 68 cm clear past the trunk and the light route open. Test both directions using the player capsule and check the seat fronts.
+- [ ] **[DF-orc-1] Rail climb: rare cases without a test.** No affected city rail is known. Cover starting a second climb during the 0.12 s landing fade, a newly closed gate while waiting for a bystander and the system that defers tile swaps. See [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/rails-animation-confirm.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/rails-animation-confirm.md).
+
 - [ ] **[agent4] Crawling on steps.** The contact check on `5dd5ba9c` still reports 9.44 cm of slip at a stop and 14 cm of boot penetration on rising. Preserve the 2 cm limit and the same 123 stair edges. A further repair needs the owner's decision.
 - [ ] **[agent5, 3d_assets] Pale stone at the east house.** The 29/12/2026 whole-city check of the frozen H043-pale pair against r18 lost 24 standing positions and 85 links and gained two positions and 13 links. All 15 destinations and the 48-step northern route stayed open. The table minimum also differs by 7.58 cm. Keep the selected shape unchanged and outside the release until the access loss and the table discrepancy are resolved. Exclude the wider and green trials. See `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/torn-sheets/h043-r18-reach/REPORT-9bc55ffc.md`.
 
@@ -271,8 +273,8 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
 - [ ] **[agent3]** **After a walk on foot the city's name labels stand in other places than before it.** `home/on_foot.rs` (`leave`), the label fan in `widgets.rs`. S. Enter the walk with the Walk button, leave it with G: the camera is back at the same view, the names are not. Seen in the game on 28/12/2026 (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/walk-default/played-28-12/walk.png`). Wanted: the same view has the same places.
-- [ ] **[agent3]** **Walking aslant against a deep edge stops the walker instead of leading them along it.** `gt_collision`'s `sweep.rs` (`piece`: no landing means no motion at all), so standing, crouched and lying. S. Read in the code on 28/12/2026, not seen in the game (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/walk-crawl-confirm-2.md`). Wanted: as along a wall.
-- [ ] **[agent3]** **Huge triangles: the collision library says "touches" where nothing touches.** Belongs to the template: `gt_collision/src/sweep.rs`, `SolidMesh::is_clear` (parry3d 0.31.1, `intersection_test` of a capsule against a triangle mesh). M. From a side of about 10 city units on, a free post is now and then refused, with 200 units mostly. In the city about 0.03 % of the places that one can reach: there Left Ctrl may do nothing, or a crawl stops until the body moves another way. Reckoned on 28/12/2026, not seen in the game (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/CRAWL-STOP-28-12.md`, tools in `reports/walk-on-foot/huge-triangles/`). Wanted: `is_clear` reckons the distance from the capsule's middle line to each near triangle itself, in f64. Test on ground of two triangles 200 units long.
+- [ ] **[agent3] Crouching or crawling diagonally beside a drop.** The upright walker now falls when the body fits. Low postures can still stop instead of following the edge. Recheck against the real stone before changing these postures.
+
 - [ ] **[agent3]** **Hidden district names still take room in the label fan.** `widgets.rs` (where the fan's labels are gathered), `home/districts.rs`. S. The six district blocks start hidden and their names with them, but the fan still places those names, so a visible chip can stand further from its building than it must (in the opening view two hidden ones have a place: The Roots and The Stillworks). Wanted: a hidden district name takes no room, and pressing F2 gives it one without the other names jumping. Then `walk_city_visit.sh` and `walk_home_new_city.sh` expect fewer (`--expect-shown`). Found in `city-blocks-hidden`, 22/12/2026.
 - [ ] **[agent4]** **The cloud sea and sky cards take no fog.** `table_clouds.wgsl`. S. The shader never applies fog, so the sunset haze of the city light step (`task/city-look-light`) stops at the city's edge and the sea behind it stays clear. Wanted: a distance haze in `FOG_COLOUR`, the same colour and reach as the city's. Source: the report of fix round 1 of `city-look-light`. `pwq verify` → a Rock City picture where the far clouds take the haze.
 - [ ] **[agent4]** **L can collide with a rebound action in Settings.** `lib.rs` (`Action` bindings), `home/art/city/names.rs`. S. The place names toggle on `KeyCode::KeyL`, which `gt_settings` lists as a bindable key. A player who rebinds another action to L gets that action and the names toggle together; F2 and F3 are not bindable that way. Found in the review of `city-names` (finding 9, `reports/city-names-review.md`). Wanted: reserve L for the Rock City names (Settings refuses it), or let Settings warn when a key is bound to L. `lib.rs` is a reserved file, so this is its own task.
@@ -286,11 +288,11 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
 
-- [ ] **[agent2]** **The figures sit on the benches** (step 3). The timetable knows the visits (`home/life/bench.rs`), and
-  `benches.visits_pm` in `data/home/residents.ron` is 0 until `walkers/actors.rs` plays the clips for `TurnsToSit`,
-  `SitsDown`, `Sits` and `GetsUp`. Whoever comes along a bench turns a quarter, not a half. Then set the share. M.
 - [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
-  while the child stands or plays beside them; an own piece after step 3. M.
+  while the child stands or plays beside them. The children's clips are in their files (`BenchUp` to `BenchDown`), and
+  nothing plays them yet. M.
+- [ ] **[agent2]** **The man in the robe sits too** (`m05`, `never_sits` in `data/home/residents.ron`). His trousers come
+  through the robe as he sits, so he has no clips for a bench. Mend the skin, make the clips, take the flag away. S.
 - [ ] **[agent2]** **A jump goes through people** (`home/on_foot/people.rs`; needs `task/walk-jump`). `Jump::fly` asks
   `SolidMesh::step_in_air` itself, and `Footing` has no step through the air, so people do not count until the feet are
   down. Give `Footing` that step and let `AmongPeople` shorten its level part. Feet above a head already count as free, and

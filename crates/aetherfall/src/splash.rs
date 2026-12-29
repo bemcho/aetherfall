@@ -4,7 +4,16 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use bevy::{prelude::*, render::RenderApp, ui::FocusPolicy, window::PrimaryWindow};
+use bevy::{
+    prelude::*,
+    render::{
+        RenderApp, RenderStartup, init_gpu_resource,
+        render_resource::{PipelineCache, SpecializedRenderPipelines, TextureFormat},
+    },
+    ui::FocusPolicy,
+    ui_render::{UiPipeline, UiPipelineKey, init_ui_pipeline},
+    window::PrimaryWindow,
+};
 use gt_settings::ReduceMotion;
 use gt_splash::{Splash, SplashClosed, SplashPlugin, SplashReady, SplashSystems};
 
@@ -85,11 +94,38 @@ struct Loading;
 #[derive(Component)]
 struct Caption;
 
+// The loading camera draws the splash in 8 bits. Home can change the window's
+// UI to 16 bits, including on the presenter used above native render scale.
+// Bevy keys the pictures, plain fills and letters by this same pair.
+const HOME_UI: UiPipelineKey = UiPipelineKey {
+    target_format: TextureFormat::Rgba16Float,
+    anti_alias: true,
+};
+
+/// Queue the second format while the city still waits for shaders. Otherwise
+/// the first Home frame can draw the panel gradients without the splash or text.
+fn prepare_home_ui(
+    cache: Res<PipelineCache>,
+    ui: Res<UiPipeline>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<UiPipeline>>,
+) {
+    pipelines.specialize(&cache, &ui, HOME_UI);
+}
+
 pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
     // A film starts on the first picture of the scene, and leaves `splash.txt` alone.
-    if flags.capture.is_some() || app.get_sub_app(RenderApp).is_none() {
+    if flags.capture.is_some() {
         return;
     }
+    let Some(render) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
+    render.add_systems(
+        RenderStartup,
+        prepare_home_ui
+            .after(init_ui_pipeline)
+            .after(init_gpu_resource::<SpecializedRenderPipelines<UiPipeline>>),
+    );
     app.add_plugins(SplashPlugin)
         .add_systems(Startup, spawn)
         .add_systems(Update, place_caption.run_if(any_with_component::<Caption>))
@@ -352,6 +388,82 @@ pub(crate) mod tests {
         app.insert_sub_app(RenderApp, bevy::app::SubApp::new());
         add_splash(&mut app, &flags);
         assert!(!app.is_plugin_added::<SplashPlugin>());
+        assert!(!queues_ui_after_both_resources(&app));
+    }
+
+    // The device creates both resources afresh, also after a device loss.
+    // A request before either exists can be lost when Home takes over.
+    fn queues_ui_after_both_resources(app: &App) -> bool {
+        use bevy::ecs::schedule::{IntoSystemSet, NodeId};
+        let Some(startup) = app.sub_app(RenderApp).get_schedule(RenderStartup) else {
+            return false;
+        };
+        let graph = startup.graph();
+        let [Some(ui), Some(store), Some(request)] = [
+            init_ui_pipeline.into_system_set().intern(),
+            init_gpu_resource::<SpecializedRenderPipelines<UiPipeline>>
+                .into_system_set()
+                .intern(),
+            prepare_home_ui.into_system_set().intern(),
+        ]
+        .map(|set| graph.system_sets.get_key(set).map(NodeId::Set)) else {
+            return false;
+        };
+        let order = graph.dependency().graph();
+        graph.hierarchy().graph().neighbors(request).any(|node| {
+            node.is_system() && order.contains_edge(ui, node) && order.contains_edge(store, node)
+        })
+    }
+
+    #[test]
+    fn the_splash_prepares_the_home_ui_before_the_camera_changes() {
+        use crate::graphics::renderer;
+        use bevy::{ecs::system::RunSystemOnce, ui::DefaultUiCamera, window::WindowResolution};
+
+        for scale in ["2", "1"] {
+            let scratch = Scratch::new(&format!("splash-camera-{scale}"));
+            let settings = format!(
+                "game.gfx_scale = {scale}\ngame.gfx_aa = taa\ngame.gfx_home_look = on\ngame.clouds = ultra\n"
+            );
+            fs::write(scratch.0.join("settings.txt"), settings).unwrap();
+            let mut app = home::live_home_app(&scratch, |app| {
+                renderer_with_picture(app);
+                app.world_mut().spawn((
+                    Window {
+                        resolution: WindowResolution::new(1920, 1080),
+                        ..default()
+                    },
+                    PrimaryWindow,
+                ));
+            });
+            let prepared = queues_ui_after_both_resources(&app);
+            assert!(has::<Splash>(&mut app));
+            assert!(!has::<SplashReady>(&mut app));
+
+            // Read the actual UI target, including the second camera at 2×,
+            // without a window or device. The mock render app has no extractor.
+            app.remove_sub_app(RenderApp);
+            renderer::attach_to_built(&mut app);
+            let camera = app
+                .world_mut()
+                .run_system_once(|cameras: DefaultUiCamera| cameras.get())
+                .unwrap()
+                .expect("the camera showing the splash");
+            assert_eq!(app.world().get::<Camera2d>(camera).is_some(), scale == "2");
+            let first_home = renderer::draw_a_frame_of(&mut app, camera);
+            assert_eq!(first_home.ui, TextureFormat::Rgba16Float);
+            let smooth_ui = !matches!(
+                app.world().get::<bevy::ui_render::UiAntiAlias>(camera),
+                Some(bevy::ui_render::UiAntiAlias::Off)
+            );
+            assert!(
+                prepared
+                    && HOME_UI.target_format == first_home.ui
+                    && HOME_UI.anti_alias == smooth_ui,
+                "no UI pipeline requested for {:?} at {scale}× before the handoff",
+                first_home.ui,
+            );
+        }
     }
 
     #[test]

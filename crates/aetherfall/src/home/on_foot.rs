@@ -1,8 +1,10 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
+mod climb;
 mod crawl;
 mod edge;
 mod eye;
 mod figure;
+pub(crate) mod footsteps;
 mod gate;
 mod great_hall;
 mod ground;
@@ -56,7 +58,7 @@ use crawl::Slope;
 pub(super) use people::step_in_the_open;
 use people::{AmongPeople, People};
 use solid::SolidError;
-use stone::{Footing, Stone};
+use stone::{ClimbCheck, Footing, Stone};
 use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
 
 #[derive(Resource, Default)]
@@ -724,6 +726,15 @@ impl Footing for AsTheGateStands<'_> {
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
         self.stone.is_in_deep_water(feet, limits)
     }
+
+    fn climbing_stone(&self) -> Option<&Stone> {
+        Some(self.stone)
+    }
+
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize, check: ClimbCheck) -> bool {
+        self.share_of(from, (to - from).xz(), body) == 1.
+            && self.stone.free_for_climb(from, to, body, check)
+    }
 }
 
 fn step(
@@ -749,7 +760,12 @@ fn step(
         is_open: gate_is_open,
         root: Vec3::Y * look.table.root_height_m(),
     };
-    let among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
+    let mut among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
+    if walk.walker.has_climb
+        && (walk.steering.jumps || matches!(walk.walker.posture, walker::Posture::Climbing(_)))
+    {
+        among_people.include_climb_route(walk.walker.feet, &people, &walk.rules);
+    }
     walk.walker.follow_keys(
         walk.steering,
         walk.eye.way_yaw(),
@@ -785,12 +801,8 @@ fn step(
 
 fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
     if let Ok(mut root) = figures.get_mut(walk.figure) {
-        let Walker {
-            feet,
-            facing,
-            slope,
-            ..
-        } = walk.walker;
+        let Walker { facing, slope, .. } = walk.walker;
+        let feet = walk.walker.shown_feet(&walk.rules);
         *root = figure_place(feet, facing, slope, walk.rules.scale.metres(1.));
     }
 }

@@ -285,6 +285,21 @@ mod tests {
     }
 
     #[test]
+    fn movement_sounds_have_their_own_volume_and_explain_the_crowd() {
+        let entries = shipped();
+        let about = |channel: &str| {
+            entries
+                .iter()
+                .find(|entry| matches!(&entry.row, Row::Volume(name) if name == channel))
+                .map(|entry| entry.about.as_str())
+                .unwrap_or_default()
+        };
+        assert!(about("footsteps").contains("landing"));
+        assert!(about("footsteps").contains("people"));
+        assert!(about("ambience").contains("conversation"));
+    }
+
+    #[test]
     fn nature_has_its_own_volume_help() {
         let entries = shipped();
         let nature = entries.iter().find(|entry| {

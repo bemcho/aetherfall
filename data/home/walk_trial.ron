@@ -4,6 +4,17 @@
     run_m_s: 4.5,
     crouch_m_s: 1.0,
     crawl_m_s: 0.7,
+    // Phase when each foot starts carrying weight in the m04 clips, left then right.
+    // Measured on the skinned soles over 120 samples per cycle.
+    foot_plants: (
+        walk: (0.050, 0.525),
+        run: (0.267, 0.758),
+        crouch: (0.033, 0.533),
+        crawl: (0.0, 0.5),
+        climb_hand: 0.24375,
+        climb_heel: 0.34375,
+        roll_shoulder: 0.56,
+    ),
     speed_up_m_s2: 15.0,
     slow_down_m_s2: 20.0,
     radius_m: 0.30,
@@ -41,5 +52,17 @@
         // Total descent from the highest point to contact, including the jump.
         roll_from_m: 5.0,
         terminal_m_s: 55.0,
+    ),
+    // Space can take a standing walker over a rail when the figure has ClimbUp.
+    climb: (
+        reach_m: 0.8,
+        run_ahead_s: 0.3,
+        lowest_m: 0.4,
+        height_share: 0.86,
+        thickest_m: 0.7,
+        aside_m: 0.4,
+        rise_m_s: 1.2,
+        // Give a late passer-by this long to clear the way if neither exit is open.
+        crowd_wait_s: 1.0,
     ),
 )

@@ -9,14 +9,14 @@ use bevy::{
     window::PrimaryWindow,
 };
 use gt_camera::OrbitCamera;
-use gt_collision::{BodySize, Flown, SolidMesh, StepLimits, Stepped};
+use gt_collision::{BodySize, Flown, Over, OverLimits, SolidMesh, StepLimits, Stepped};
 
 use super::{
     OnFoot, Trial, edge,
     ground::{self, CityPins, Ground, GroundState},
     indoors::Indoors,
     solid::{self, SolidError, Square},
-    walker::{ANY_VELOCITY, WalkRules},
+    walker::{ANY_VELOCITY, Posture, WalkRules},
 };
 use crate::home::{
     art::greenhouse::StandingHouse,
@@ -33,8 +33,22 @@ const POINTER_BALL: f32 = 0.01;
 /// How far above and below the point that the pointer meets its floor is looked for.
 const FLOOR_NEAR: f32 = 0.05;
 
+/// A new crossing needs the latest layout. One already under way keeps
+/// its checked stone. Only a late bystander can be given a time limit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClimbCheck {
+    Launch,
+    Crossing,
+    AfterCrowdWait,
+}
+
 /// What a body stands on and goes round.
 pub(super) trait Footing {
+    /// Did a person deflect this stride? A detour must not impart sideways speed.
+    fn meets_person(&self, _from: Vec3, _along: Vec2, _body: BodySize) -> bool {
+        false
+    }
+
     /// As `SolidMesh::step`.
     fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped;
     /// As `SolidMesh::step_in_air`. Nothing also where the ground is not held.
@@ -51,6 +65,16 @@ pub(super) trait Footing {
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool;
     /// Whether whoever came down at `feet` is in water too deep to walk in.
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool;
+
+    /// Only a loaded square or city can vouch for a whole climb.
+    fn climbing_stone(&self) -> Option<&Stone> {
+        None
+    }
+
+    /// Check the occupied corridor again as people, doors and held cells change.
+    fn free_for_climb(&self, _from: Vec3, _to: Vec3, _body: BodySize, _check: ClimbCheck) -> bool {
+        false
+    }
 }
 
 impl Footing for SolidMesh {
@@ -131,6 +155,20 @@ impl Footing for Stone {
             Self::Square(square) => square.mesh.is_in_deep_water(feet, limits),
         }
     }
+
+    fn climbing_stone(&self) -> Option<&Stone> {
+        Some(self)
+    }
+
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize, check: ClimbCheck) -> bool {
+        let margin = Vec2::splat(body.radius_m);
+        let low = from.xz().min(to.xz()) - margin;
+        let high = from.xz().max(to.xz()) + margin;
+        match self {
+            Self::City(ground) => ground.covers_climb(low, high, from, to, body, check),
+            Self::Square(square) => square.bounds.contains(low) && square.bounds.contains(high),
+        }
+    }
 }
 
 /// Where the walk's stone lies, and the city that it has to be of. A resource only where that is not
@@ -190,7 +228,20 @@ impl Stone {
         }
     }
 
-    fn floor(&self, at: Vec3, up: f32, down: f32) -> Option<(f32, Vec3)> {
+    pub(super) fn over(
+        &self,
+        feet: Vec3,
+        ahead: Vec2,
+        body: BodySize,
+        limits: OverLimits,
+    ) -> Option<Over> {
+        match self {
+            Self::City(ground) => ground.over(feet, ahead, body, limits),
+            Self::Square(square) => square.mesh.over(feet, ahead, body, limits),
+        }
+    }
+
+    pub(super) fn floor(&self, at: Vec3, up: f32, down: f32) -> Option<(f32, Vec3)> {
         match self {
             Self::City(ground) => ground.floor(at, up, down),
             Self::Square(square) => square.mesh.floor(at, up, down),
@@ -386,7 +437,11 @@ pub(super) fn hold(
         return;
     };
     if let Some(walk) = walk {
-        stone.hold_around(walk.walker.feet, walk.walker.velocity_m_s);
+        // The entire route was loaded and swept at takeoff. Delay swapping
+        // in a new greenhouse or evicting tiles until the feet are down.
+        if !matches!(walk.walker.posture, Posture::Climbing(_)) {
+            stone.hold_around(walk.walker.feet, walk.walker.velocity_m_s);
+        }
         return;
     }
     if trial.mark.is_none() {
