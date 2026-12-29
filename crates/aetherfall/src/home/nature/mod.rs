@@ -256,7 +256,7 @@ fn installed_perches(singers: &[Singer]) -> Option<Perches> {
     use crate::home::art::gardens::installed_plants;
     let folder = gt_settings::data_folder(crate::GAME_ID)
         .ok()?
-        .join("release-2c4e6706-r18/gardens");
+        .join("release-2c4e6706-r19/gardens");
     if !folder.join("garden-layout.json").is_file() {
         return None;
     }
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn only_the_installed_release_uses_the_fixed_water_and_swallow_sites() {
-        let installed = singers_for("release-2c4e6706-r18/city").unwrap();
+        let installed = singers_for("release-2c4e6706-r19/city").unwrap();
         let other = singers_for("another/city").unwrap();
         assert_eq!(other.len() + 3, installed.len());
         for singer in installed {

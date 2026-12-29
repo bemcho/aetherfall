@@ -334,7 +334,7 @@ mod tests {
     }
 
     /// Compare SHA-256 of sorted plant IDs, one per line, to a separate draw on the
-    /// installed layout. The R15 placements are shared through R18.
+    /// installed layout. The R15 placements are shared through R19.
     #[test]
     #[ignore = "reads the installed garden release"]
     fn installed_gardens_match_the_five_measured_plant_selections() {
