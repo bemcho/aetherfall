@@ -46,15 +46,20 @@ const LIE_S: f32 = 0.35;
 
 pub(super) fn register_source(app: &mut App) {
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-    if let Some(dir) = tidewarden_folder() {
-        app.register_asset_source(
-            "walk-trial",
-            AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),
-        );
-    }
+    register_tidewarden(app);
     if let Some(dir) = super::place_of("AETHERFALL_FIGURES_DIR", "figures", "figures") {
         app.register_asset_source(
             "figures",
+            AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),
+        );
+    }
+}
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+pub(super) fn register_tidewarden(app: &mut App) {
+    if let Some(dir) = tidewarden_folder() {
+        app.register_asset_source(
+            "walk-trial",
             AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),
         );
     }

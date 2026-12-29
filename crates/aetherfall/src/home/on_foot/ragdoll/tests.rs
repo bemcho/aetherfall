@@ -1,5 +1,6 @@
 use super::*;
 use gt_collision::Support;
+mod loader;
 mod private_rig;
 
 use super::super::{
