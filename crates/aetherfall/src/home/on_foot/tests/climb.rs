@@ -301,6 +301,50 @@ fn rails_final_land_on_the_actual_floor_at_the_three_metre_limit() {
     assert!(matches!(walker.posture, Posture::InTheAir(_)));
 }
 
+/// A thin rail with ground behind it that falls away by one degree and lies
+/// `drop` below the takeoff where the climb comes down.
+fn rail_above_a_slope(drop: f32) -> Stone {
+    const LANDS_AT: f32 = 1.676_378;
+    let edge = FRONT + 0.07;
+    let height_at = |z: f32| -drop - 1_f32.to_radians().tan() * (z - LANDS_AT);
+    let slope = quad(
+        Vec3::new(-4., height_at(FRONT), -FRONT),
+        Vec3::new(4., height_at(FRONT), -FRONT),
+        Vec3::new(4., height_at(6.), -6.),
+        Vec3::new(-4., height_at(6.), -6.),
+    );
+    stone(
+        &[
+            floor(0., -5., FRONT),
+            slope,
+            wall(FRONT, 0., 1.),
+            floor(1., FRONT, edge),
+            wall(edge, -drop, 1.),
+        ]
+        .concat(),
+    )
+}
+
+#[test]
+fn rails_final_a_slope_at_the_three_metre_limit_does_not_hold_the_walker() {
+    for drop in [2.999, 2.9999, 2.999_95] {
+        let on = rail_above_a_slope(drop);
+        for rate in [20, 60, 144] {
+            let mut walker = ready();
+            space(&mut walker, &on);
+            finish(&mut walker, &on, rate);
+            assert!(
+                (walker.feet.y + drop).abs() < 0.001,
+                "{drop} m at {rate} Hz: {walker:?}"
+            );
+        }
+    }
+
+    let mut walker = ready();
+    space(&mut walker, &rail_above_a_slope(3.001));
+    assert!(matches!(walker.posture, Posture::InTheAir(_)));
+}
+
 #[test]
 fn a_high_post_beside_the_rail_cannot_clip_the_coat() {
     let mut faces = obstacle(1., 0.07, 0.);
