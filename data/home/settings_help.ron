@@ -84,14 +84,14 @@
     ),
     (
         row: Game("gfx_memory"),
-        about: "Apply and restart to load new textures and defaults. The active preset in parentheses can be lower when memory is limited. Saved Gardens, Clouds and shadow settings take priority.",
+        about: "Apply and restart to load new textures and defaults. The active preset in parentheses can be lower when memory is limited. Your choices for Gardens, Clouds, shadows and the waterfall take priority.",
         choices: [
             ("auto", "Choose at startup using the graphics memory available to the game."),
-            ("4", "Small textures, Low gardens, clouds off and coarse shadows."),
-            ("6", "Textures up to 1024 pixels, High gardens and High clouds."),
-            ("8", "Textures up to 2048 pixels, High gardens and Ultra clouds."),
-            ("12", "City textures up to 4096 pixels, garden textures up to 2048, Ultra gardens and Ultra clouds."),
-            ("16", "Original textures, Ultra gardens, Ultra clouds and the sharpest shadows."),
+            ("4", "Small textures and 15% of plants. Clouds, sun shadows and real water are off."),
+            ("6", "Textures up to 1024 pixels and 20% of plants. Low clouds, 1024-pixel shadows and a painted waterfall."),
+            ("8", "Textures up to 2048 pixels and half the plants. High clouds, 2048-pixel shadows and real water."),
+            ("12", "City textures up to 4096 pixels, garden textures up to 2048, 80% of plants and Ultra clouds."),
+            ("16", "Original textures, every plant, Ultra clouds and the sharpest shadows."),
         ],
     ),
     (
@@ -132,7 +132,7 @@
     ),
     (
         row: Game("clouds"),
-        about: "Extra clouds and mist around the city in Home. The GPU preset starts them at Off for 4 GB, High for 6 GB and Ultra for 8 GB or more.",
+        about: "Extra clouds and mist around the city in Home. The GPU preset starts them at Off for 4 GB, Low for 6 GB, High for 8 GB and Ultra from 12 GB.",
         choices: [
             ("off", "No extra clouds: the sky is as usual."),
             ("low", "Rougher clouds, less work for the graphics card."),
@@ -142,8 +142,9 @@
     ),
     (
         row: Game("gardens"),
-        about: "Extra trees, bushes and flowers around the city in Home. With the garden files installed, the GPU preset starts them at Low for 4 GB, High for 6 or 8 GB and Ultra for 12 GB or more.",
+        about: "Auto chooses how many plants to show and which get extra detail. Low, High and Ultra show the full planting.",
         choices: [
+            ("auto", "Follow the active GPU preset. Keep trees and a mix of flowers and bushes in every garden."),
             ("off", "Only the city's usual trees."),
             ("low", "Simpler plants that stand still and drop out of sight sooner."),
             ("high", "Detailed plants that sway in the wind, unless Reduce motion is on."),
@@ -161,7 +162,7 @@
     ),
     (
         row: Game("gfx_sun_shadows"),
-        about: "In Home, buildings, trees and lamps cast shadows in the sun. No effect while Golden light in Home is on: that light has its own shadows.",
+        about: "The 4 GB preset starts with sun shadows off. Other presets start with live shadows. Golden light has its own shadows.",
         choices: [
             ("recorded", "Finer shadows of plants and houses in parts of the city, recorded beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 4 GB of free graphics memory and a recording made for this city. Not available on Mac."),
             ("on", "Shadows are drawn anew all the time as the game runs."),
@@ -170,7 +171,7 @@
     ),
     (
         row: Game("gfx_leaf_shadows"),
-        about: "The edge of a shadow where it falls on leaves. Stone, ground, walls and people always have the soft edge. Needs Gardens on Ultra and Sun shadows not off.",
+        about: "The edge of a shadow where it falls on leaves. Stone, ground, walls and people always have the soft edge. Works with sun shadows and either Ultra gardens or Auto from 6 GB.",
         choices: [
             ("fast", "A sharper edge where a shadow crosses leaves, and many more frames in the gardens."),
             ("soft", "A soft edge on leaves too. Needs a much faster graphics card."),

@@ -2,7 +2,9 @@
 //! with the study's wind.
 //!
 //! - **Default by graphics budget.** The Settings row "Gardens" (`game.gardens`) is Off,
-//!   Low, High or Ultra. A stored value wins over the default. With Off nothing of the release
+//!   Low, High, Ultra or Auto. Auto selects placements and models on the release worker
+//!   (see `preset.rs`). A manual quality always uses the complete layout.
+//!   With Off nothing of the release
 //!   is read, loaded or spawned (only the plants' shader is held), and turning it Off lets go of
 //!   the species already loaded.
 //!   Low draws the distance meshes alone, culled nearer and without wind; High draws the detail
@@ -10,8 +12,8 @@
 //! - **Ultra** is High with more, from a release that has a close tier: the close files are checked
 //!   and loaded when it is chosen, and held until it is left. A species whose close mesh can be had
 //!   draws it where its plants stand large on screen, and Ultra's distances follow the lines of the
-//!   picture drawn (`tiers.rs`). Planting waits until every such mesh is asked for. A later load
-//!   failure replants without it. Light passes through the leaves by the release's shares, with
+//!   picture drawn (`tiers.rs`). Planting waits for close and middle geometry. If a form fails
+//!   its checks or cannot load, the remaining forms can be planted without it. Light passes through the leaves by the release's shares, with
 //!   the back of a leaf shaded by the sun's shadows. A release without a close tier is planted at
 //!   Ultra exactly as at High.
 //! - **A bad close file** refuses nothing, and Low and High never read one. It may have no line
@@ -85,6 +87,7 @@ mod house_plants;
 mod layout;
 mod leaf_shadows;
 mod planting;
+mod preset;
 #[cfg(test)]
 mod shader_check;
 mod shadow_maps;
@@ -154,11 +157,10 @@ use crate::{
 };
 
 /// The Settings row's key: `game.gardens` in the settings file.
-const GARDENS_SETTING: &str = "gardens";
-/// A playtest's deadline for the close files, once every other file is in: past it the gardens are
-/// planted without the late ones, which come in later (`swap.rs`). Leaving Ultra or Home starts it
-/// over. A frame counts at most 0.1 s of it. A player's gardens have no deadline: the loading
-/// picture shows how far they are.
+pub(super) const GARDENS_SETTING: &str = "gardens";
+const AUTO: &str = "auto";
+/// In playtests, allow late close meshes to arrive after the initial planting.
+/// The player's loading screen waits for them and shows progress.
 const CLOSE_WAIT_LIMIT_S: f32 = 4.0;
 
 /// The Gardens row's choices.
@@ -178,7 +180,7 @@ impl fmt::Display for UnknownGardens {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(
             formatter,
-            "the Gardens value {:?} is not off, low, high or ultra",
+            "the Gardens value {:?} is not auto, off, low, high or ultra",
             self.0
         )
     }
@@ -195,9 +197,9 @@ impl GardenChoice {
 
     fn unchosen(graphics: StartupGraphics) -> Self {
         match graphics {
-            StartupGraphics::Minimum => Self::Low,
-            StartupGraphics::Compact | StartupGraphics::Balanced => Self::High,
-            StartupGraphics::High | StartupGraphics::Full => Self::DEFAULT,
+            // The release worker selects which species get each of these tiers.
+            StartupGraphics::Minimum => Self::High,
+            _ => Self::Ultra,
         }
     }
 
@@ -213,7 +215,7 @@ impl GardenChoice {
 
     /// The choice a stored `game.gardens` value names; a missing one is the default.
     fn from_setting(value: Option<&str>, unchosen: Self) -> Result<Self, UnknownGardens> {
-        let Some(value) = value else {
+        let Some(value) = value.filter(|value| *value != AUTO) else {
             return Ok(unchosen);
         };
         Self::ALL
@@ -252,6 +254,16 @@ impl GardenChoice {
             Self::Ultra => release.leaf_light(species),
             Self::Off | Self::Low | Self::High => 0.0,
         }
+    }
+}
+
+/// The recorded sun maps contain every plant from the full Ultra layout.
+pub(super) fn matches_recording(stored: Option<&str>, graphics: StartupGraphics) -> bool {
+    match GardenChoice::from_setting(stored, GardenChoice::unchosen(graphics)) {
+        Ok(GardenChoice::Ultra) | Err(_) => {
+            stored == Some("ultra") || graphics == StartupGraphics::Full
+        }
+        _ => false,
     }
 }
 
@@ -327,7 +339,7 @@ fn open_the_portion(In(city_shows): In<bool>, mut portion: ResMut<Portion>) {
 #[derive(Component)]
 struct GardenBed(GardenChoice);
 
-/// How far the release check has come. It runs once a launch.
+/// The release is checked again when switching between a reduced and a full layout.
 enum ReleaseCheck {
     NotAsked,
     Checking(Task<Result<GardenRelease, GardenError>>),
@@ -338,6 +350,8 @@ enum ReleaseCheck {
 #[derive(Resource)]
 struct GardenState {
     release: ReleaseCheck,
+    /// Manual choices always use Full here, regardless of the texture budget.
+    profile: StartupGraphics,
     /// The settings name a quality themselves: the default does not stand in for one.
     quality_stored: bool,
     /// An unknown Gardens value has been reported.
@@ -425,6 +439,7 @@ fn add_planting(app: &mut App, playtest: bool) {
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
+            profile: StartupGraphics::Full,
             quality_stored: false,
             warned_unknown: false,
             told_unavailable: false,
@@ -465,8 +480,8 @@ fn add_planting(app: &mut App, playtest: bool) {
         .add_systems(
             Update,
             (
-                swap::uproot_the_gardens.run_if(not(gardens_standing)),
-                drop_the_files.run_if(not(gardens_standing)),
+                swap::uproot_the_gardens.run_if(clear_previous_planting),
+                drop_the_files.run_if(clear_previous_planting),
                 restart_the_close_try.run_if(not(ultra_chosen)),
                 drop_the_close_files.run_if(not(ultra_chosen)),
             )
@@ -582,7 +597,7 @@ fn register_gardens_setting(
     mut rows: ResMut<GameRows>,
     mut tips: ResMut<OpeningLines>,
 ) {
-    rows.register_game_row(gardens_row(&text, GardenChoice::unchosen(*graphics)))
+    rows.register_game_row(gardens_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     if *graphics <= StartupGraphics::Compact {
         tips.set(
@@ -594,7 +609,7 @@ fn register_gardens_setting(
 }
 
 /// Mark the same default the renderer will use when the player has made no choice.
-fn gardens_row(text: &HomeText, unchosen: GardenChoice) -> GameRow {
+fn gardens_row(text: &HomeText) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
         label: text.line(&format!("gardens.quality.{value}")).to_owned(),
@@ -602,11 +617,11 @@ fn gardens_row(text: &HomeText, unchosen: GardenChoice) -> GameRow {
     GameRow {
         key: GARDENS_SETTING.to_owned(),
         label: text.line("gardens.quality_label").to_owned(),
-        choices: GardenChoice::ALL
-            .map(GardenChoice::word)
+        choices: std::iter::once(AUTO)
+            .chain(GardenChoice::ALL.map(GardenChoice::word))
             .map(choice)
-            .to_vec(),
-        default: unchosen.word().to_owned(),
+            .collect(),
+        default: AUTO.to_owned(),
     }
 }
 
@@ -616,13 +631,14 @@ fn read_the_gardens_row(
     graphics: Res<StartupGraphics>,
     mut state: ResMut<GardenState>,
     mut row: ResMut<GardenRow>,
+    mut close: ResMut<CloseLoad>,
 ) {
     let value = settings
         .as_deref()
         .and_then(|settings| settings.game_value(GARDENS_SETTING));
     let unchosen = GardenChoice::unchosen(*graphics);
     let named = GardenChoice::from_setting(value, unchosen);
-    let quality_stored = value.is_some() && named.is_ok();
+    let quality_stored = value.is_some_and(|word| word != AUTO) && named.is_ok();
     if state.quality_stored != quality_stored {
         state.quality_stored = quality_stored;
     }
@@ -633,6 +649,22 @@ fn read_the_gardens_row(
         }
         unchosen
     });
+    let profile = if quality_stored {
+        StartupGraphics::Full
+    } else {
+        *graphics
+    };
+    // Two choices can use the same renderer but different plants and files. Clear
+    // the old bed and pending reads before asking for the other layout, even on
+    // a direct switch from Auto to Ultra. A refused release stays refused.
+    if choice != GardenChoice::Off && state.profile != profile {
+        state.profile = profile;
+        if !matches!(state.release, ReleaseCheck::Refused(_)) {
+            state.release = ReleaseCheck::NotAsked;
+            state.weighed = None;
+            *close = CloseLoad::default();
+        }
+    }
     row.set_if_neq(GardenRow(choice));
 }
 
@@ -644,9 +676,15 @@ fn ultra_chosen(row: Res<GardenRow>) -> bool {
     row.0 == GardenChoice::Ultra
 }
 
-/// The gardens are wanted and nothing has refused them.
+/// Keep the loading cover from opening on the original city even before
+/// the first Home update can ask for the release.
 fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
     row.0 != GardenChoice::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+}
+
+/// A new layout invalidates the previous bed even if both use the same quality.
+fn clear_previous_planting(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
+    matches!(state.release, ReleaseCheck::NotAsked) || !gardens_standing(row, state)
 }
 
 /// Read the same files and shader samples that the first picture is waiting for.
@@ -907,9 +945,10 @@ fn ask_for_the_release(folder: Res<GardenFolder>, mut state: ResMut<GardenState>
     state.release = match &folder.0 {
         Ok(path) => {
             let path = path.clone();
-            ReleaseCheck::Checking(
-                AsyncComputeTaskPool::get().spawn(async move { read_release(&path) }),
-            )
+            let profile = state.profile;
+            ReleaseCheck::Checking(AsyncComputeTaskPool::get().spawn(async move {
+                read_release(&path).map(|release| release.for_profile(profile))
+            }))
         }
         Err(error) => refused(error.clone()),
     };
@@ -993,6 +1032,7 @@ struct Laying<'w, 's> {
     row: Res<'w, GardenRow>,
     wind: Res<'w, WindClock>,
     server: Res<'w, AssetServer>,
+    meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
     far: ResMut<'w, FarGreen>,
@@ -1011,6 +1051,7 @@ fn lay_out_the_bed(mut commands: Commands, laying: Laying) {
         row,
         wind,
         server,
+        mut meshes,
         mut materials,
         mut species,
         mut far,
@@ -1033,11 +1074,18 @@ fn lay_out_the_bed(mut commands: Commands, laying: Laying) {
             species: &mut species,
         }
         .every_species_meshes();
-        far.ask(release, row.0, &wind.buffer, &server, &mut materials);
+        far.ask(
+            release,
+            row.0,
+            &wind.buffer,
+            &server,
+            &mut meshes,
+            &mut materials,
+        );
         let bed = commands.spawn((GardenBed(row.0), ChildOf(city))).id();
         (bed, false)
     });
-    if begun || (row.0 == GardenChoice::Ultra && !species.all_close_requested(release)) {
+    if begun || (row.0 == GardenChoice::Ultra && !species.ultra_meshes_ready(release, &meshes)) {
         return;
     }
     planting::begin(

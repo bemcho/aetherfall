@@ -2,25 +2,23 @@
 //! `game.gfx_leaf_shadows`, Fast by default (owner, 23/12/2026). Fast takes Bevy's own narrow edge
 //! there, Soft the wide one of `preview_light/sun_penumbra.wesl` that stone, ground and people
 //! always have. A leaf can be told from a bed's earth only where light passes through it, which is
-//! at Ultra, so the row is grey at every other quality.
+//! at Ultra or Auto with a budget of at least 6 GB.
 
 use std::fmt;
 
 use bevy::{asset::AssetEventSystems, prelude::*};
-use gt_settings::{GameChoice, GameRow, GameRows, RowConditions, Settings, SettingsSystems};
+use gt_settings::{
+    GameChoice, GameRow, GameRows, RowCondition, RowConditions, RowId, Settings, SettingsSystems,
+};
 
 use super::{GARDENS_SETTING, GardenChoice, wind::GardenMaterial};
-use crate::home::{game_tab::GameTabRow, row_conditions::RowNeed, text::HomeText};
+use crate::{
+    graphics::StartupGraphics,
+    home::{game_tab::GameTabRow, text::HomeText},
+};
 
 /// The choice's key: `game.gfx_leaf_shadows` in the settings file.
 const LEAF_SHADOWS_SETTING: &str = "gfx_leaf_shadows";
-
-const LEAVES_NEED_ULTRA: RowNeed = RowNeed {
-    row: LEAF_SHADOWS_SETTING,
-    other_row: GARDENS_SETTING,
-    other_value: GardenChoice::Ultra.word(),
-    reason_key: "leaf_shadows.needs_ultra",
-};
 
 /// The edge of a shadow on a leaf, as the player chose.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,13 +141,27 @@ fn give_the_leaves_their_edge(
 }
 
 fn register_leaf_shadows_row(
+    graphics: Res<StartupGraphics>,
     text: Res<HomeText>,
     mut rows: ResMut<GameRows>,
     mut conditions: ResMut<RowConditions>,
 ) {
     rows.register_game_row(leaf_shadows_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
-    LEAVES_NEED_ULTRA.register(&text, &mut conditions);
+    let mut values = vec![GardenChoice::Ultra.word().to_owned()];
+    if GardenChoice::unchosen(*graphics) == GardenChoice::Ultra {
+        values.push(super::AUTO.to_owned());
+    }
+    conditions
+        .enable_when(
+            LEAF_SHADOWS_SETTING,
+            RowCondition {
+                row: RowId::GameRow(GARDENS_SETTING.to_owned()),
+                values,
+                reason: text.line("leaf_shadows.needs_ultra").to_owned(),
+            },
+        )
+        .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
 /// The Game tab's "Leaf shadows" row: Fast and Soft, Fast by default.
@@ -264,9 +276,10 @@ mod tests {
     }
 
     #[test]
-    fn the_row_can_be_changed_only_with_gardens_on_ultra() {
+    fn the_row_follows_the_gardens_that_let_light_through_leaves() {
         for (gardens, grey) in [
             ("ultra", false),
+            ("auto", false),
             ("high", true),
             ("low", true),
             ("off", true),

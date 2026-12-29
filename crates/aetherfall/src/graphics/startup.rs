@@ -118,8 +118,8 @@ impl StartupGraphics {
 
     pub(crate) fn auto_ceiling(self) -> usize {
         match self {
-            Self::Minimum => 0,
-            Self::Compact | Self::Balanced => DEFAULT_START,
+            Self::Minimum | Self::Compact => 0,
+            Self::Balanced => DEFAULT_START,
             Self::High => DEFAULT_LADDER.len() - 2,
             Self::Full => DEFAULT_LADDER.len() - 1,
         }
@@ -257,7 +257,7 @@ mod tests {
         use StartupGraphics::*;
         for (profile, setting, city, gardens, shadow) in [
             (Minimum, "4", Some(512), Some(512), 1024),
-            (Compact, "6", Some(1024), Some(1024), 2048),
+            (Compact, "6", Some(1024), Some(1024), 1024),
             (Balanced, "8", Some(2048), Some(2048), 2048),
             (High, "12", Some(4096), Some(2048), 4096),
             (Full, "16", None, None, 4096),
