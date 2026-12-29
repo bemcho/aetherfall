@@ -25,10 +25,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Carrying, GARDENS_BELOW_ULTRA, GARDENS_SETTING, RECORD_TAG, RecordSources, ShadowShader,
+    Carrying, GARDENS_SETTING, RECORD_TAG, RecordSources, ShadowShader, StartupGraphics,
     conditions::{Card, SPARE_BYTES, Surroundings, UltraGardens, Unused},
     index::{Grain, INDEX, IndexError, Installed, SUMS, Slot, SunRecordIndex, WIND, read_index},
-    is_ultra,
+    matches_recording,
     opening_line::OpeningLine,
     reading::{Delivery, PictureFile, ReadError, Strip},
     the_card_is_asked,
@@ -546,8 +546,9 @@ fn a_reading_needs_room_for_the_pictures_and_a_gibibyte_more() {
 }
 
 #[test]
-fn the_gardens_count_as_ultra_unless_a_lower_choice_is_stored() {
+fn recorded_shadows_require_the_full_ultra_layout() {
     let table = [
+        (Some("auto"), true),
         (None, true),
         (Some("ultra"), true),
         (Some("lush"), true),
@@ -556,19 +557,34 @@ fn the_gardens_count_as_ultra_unless_a_lower_choice_is_stored() {
         (Some("off"), false),
     ];
     for (stored, expected) in table {
-        assert_eq!(is_ultra(stored), expected, "{stored:?}");
+        assert_eq!(
+            matches_recording(stored, StartupGraphics::Full),
+            expected,
+            "{stored:?}"
+        );
+        for profile in [
+            StartupGraphics::Minimum,
+            StartupGraphics::Compact,
+            StartupGraphics::Balanced,
+            StartupGraphics::High,
+        ] {
+            assert_eq!(
+                matches_recording(stored, profile),
+                stored == Some("ultra"),
+                "{stored:?} {profile:?}"
+            );
+        }
     }
 }
 
-/// The loader copies the Gardens row's choices, so a choice new to the row has to come here too.
+/// Each option on the Gardens row is covered by the recording decision above.
 #[test]
 fn the_gardens_choices_known_here_are_those_of_the_row() {
     let scratch = Scratch::new("sun-record-gardens-choices");
     let mut app = live_home_app(&scratch, |_| {});
     let row = RowId::GameRow(GARDENS_SETTING.to_owned());
-    let choices = GARDENS_BELOW_ULTRA
+    let choices = ["auto", "off", "low", "high", "ultra"]
         .iter()
-        .chain(&["ultra"])
         .map(|&value| (value.to_owned(), "Known.".to_owned()))
         .collect();
     let help = RowHelp {

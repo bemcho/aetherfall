@@ -13,11 +13,11 @@ second is the control: where it differs, the two cameras differ and the fall is 
                 holds the water; On again is the first picture again.
   changes       the real fall never gave way to today's while the player was at Home, and stands at
                 the end; the sky off and on again gives the first picture back.
-  zoom          an unknown stored value counts as On and warns once; the water moves.
+  zoom          an unknown value on 4 GB starts Off and warns once. Choosing On makes the water move.
   without-maps  the log says that the maps are missing, no row is offered and no fall reported; beside
                 `rows`, the fall is the one that Off shows.
 
-rows, changes and zoom also: Home's loading cover waited, so the fall first stood before Home was
+rows and changes also: Home's loading cover waited, so the fall first stood before Home was
 first shown.
 
 Every case: no error, no panic, and the waterfall was not given up. The peak of the graphics memory is
@@ -50,7 +50,7 @@ GAP = "Home waterfall: today's fall, until the real one can be drawn again"
 TODAYS_FALL = "Home waterfall: today's fall, for "
 NO_MAPS = "Home waterfall: today's fall, for the real one has no maps: "
 ROW = "Home real waterfall: "
-UNKNOWN_VALUE = 'the Real waterfall value "wild" is not on or off; it counts as on'
+UNKNOWN_VALUE = 'the Real waterfall value "wild" is not on or off; it counts as off'
 BATTLE = "Battle shown after "
 HOME_SHOWN = "Home shown after "
 CITY_READY = "Home: new city ready"
@@ -166,11 +166,14 @@ def check_changes(run, _others):
 
 
 def check_zoom(run, _others):
-    check_choices(run, ["On"])
     warnings = len(run.having(UNKNOWN_VALUE))
     require(warnings == 1, f"expected one warning of the unknown value, saw {warnings}")
     require(len(run.having(STANDS)) == 1 and not run.having(GAP), "the fall did not stand throughout")
-    check_the_cover_waited(run)
+    check_choices(run, ["Off", "On"])
+    order = [token for line in run.lines for token in (ROW + "Off", HOME_SHOWN, ROW + "On", STANDS)
+             if token in line]
+    require(order == [ROW + "Off", HOME_SHOWN, ROW + "On", STANDS],
+            "the 4 GB fall did not wait until On was applied")
     moments = compared(run, "at93-a", run, "at93-b")
     require(moments.fall >= MOVING_WATER_MIN, "the water does not move")
     for shot in ("at75", "at21", "at17", "at5"):
