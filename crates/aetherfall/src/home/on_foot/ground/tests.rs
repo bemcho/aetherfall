@@ -15,6 +15,7 @@ use super::*;
 use crate::tests::Scratch;
 
 pub(in super::super) mod greenhouse;
+mod riverside;
 pub(in super::super) mod rooms;
 pub(in super::super) mod water;
 
