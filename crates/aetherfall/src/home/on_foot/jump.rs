@@ -106,7 +106,7 @@ impl Jump {
 
     /// Goes on from `feet` for `seconds`, covering `way` unless something stops it. Nothing if that
     /// leads too deep, as it does where there is no ground at all, or into a cleft between steep
-    /// faces, where nobody can stand or walk, or if it takes longer than any fall.
+    /// faces, where nobody can stand or walk, into deep water, or if it takes longer than any fall.
     pub(super) fn fly(
         &mut self,
         solid: &impl Footing,
@@ -144,7 +144,7 @@ impl Jump {
         let fallen_m = rules.scale.real(self.from.y - flown.feet.y);
         let can_go_on = match flown.support {
             Support::Air => self.flown_s <= rules.jump.longest_s(),
-            Support::Floor { .. } => true,
+            Support::Floor { .. } => !solid.is_in_deep_water(flown.feet, rules.limits()),
             Support::Wedged => false,
         };
         (can_go_on && fallen_m <= rules.jump.deepest_fall_m).then_some(flown)

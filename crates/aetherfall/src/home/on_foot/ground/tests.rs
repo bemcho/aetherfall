@@ -16,6 +16,7 @@ use crate::tests::Scratch;
 
 pub(in super::super) mod greenhouse;
 pub(in super::super) mod rooms;
+pub(in super::super) mod water;
 
 type Face = [Vec3; 3];
 
