@@ -816,6 +816,29 @@ printf '%s\n' "$name"
                 else:
                     self.assertEqual(list(self.data.glob(".install*")), [])
 
+        (self.programs / "cargo").unlink()
+        run = self.install("--yes")
+        self.assertEqual(run.code, 130, run.output)
+        self.assertEqual(self.called("rustup-init"), [])
+        self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
+
+    def test_interruption_before_rmdir_starts_releases_our_lock_on_exit(self):
+        self.wrap_tool("rmdir", '''if [ "$1" = "$LOCK" ] && [ ! -e "$SCRATCH/first" ]; then
+    : > "$SCRATCH/first"
+    kill -INT "$PPID"
+    exit 130
+fi
+exec "$REAL_RMDIR" "$@"
+''')
+        lock = self.data / ".install-lock"
+        self.environment["LOCK"] = str(lock)
+        run = self.install()
+        self.assertEqual(run.code, 130, run.output)
+        self.assertTrue((self.scratch / "first").exists())
+        self.assertFalse(lock.exists(), run.output)
+        self.assertNotIn("by hand", run.output)
+        self.assert_done(self.install())
+
     def test_interrupt_during_release_leaves_the_next_installers_lock_alone(self):
         self.wrap_tool("rmdir", '''"$REAL_RMDIR" "$@" || exit
 if [ "$1" = "$LOCK" ] && [ ! -e "$SCRATCH/next" ]; then

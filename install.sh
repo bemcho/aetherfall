@@ -595,9 +595,14 @@ release_lock() {
     [ -n "$lock_held" ] || return 0
     pending_exit=
     changing_lock=yes
-    (trap '' HUP INT QUIT TERM; exec rmdir "$lock_held") ||
+    # A group signal can stop the child before its trap runs. In that case
+    # leave our lock for finish. After a successful removal it may be someone else's.
+    if (trap '' HUP INT QUIT TERM; exec rmdir "$lock_held"); then
+        lock_held=
+    elif [ -z "$pending_exit" ]; then
         say "Delete the folder $lock_held by hand." || :
-    lock_held=
+        lock_held=
+    fi
     changing_lock=
     [ -z "$pending_exit" ] || exit "$pending_exit"
 }
