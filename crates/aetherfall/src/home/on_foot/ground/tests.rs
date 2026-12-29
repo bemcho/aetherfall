@@ -515,6 +515,91 @@ fn a_running_jump_over_a_border_is_a_jump_on_one_mesh_at_every_picture_rate() {
     }
 }
 
+/// The south railing on the west landing of the Weigh House stair.
+/// The compass plaza is 5.21 m below the rail at the owner's recorded jump.
+#[test]
+#[ignore = "reads the installed city walking cells and water"]
+fn falls_from_the_weigh_house_rail_reach_the_compass_plaza() {
+    use super::super::walker::{ANY_VELOCITY, yaw_of};
+    let folder = std::env::var_os("AETHERFALL_WALK_CELLS")
+        .map(PathBuf::from)
+        .or_else(|| city::walk_folder().map(|dir| dir.join("cells")))
+        .expect("installed walking cells");
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let mut ground = block_on(Ground::open(folder, CityPins::installed(), HIGH_ROOT)).unwrap();
+    assert!(ground.water.is_some());
+    let start = Vec3::new(-6.5, HIGH_ROOT + 51.640_625, 38.);
+    settle(&mut ground, start);
+    let stone = Stone::City(ground);
+    let rules = WalkRules::trial();
+    let south = yaw_of(Vec2::Y);
+    for rate in [20_u16, 60, 144] {
+        let dt = 1. / f32::from(rate);
+        for runs in [false, true] {
+            let speed = if runs { rules.run_m_s } else { rules.walk_m_s };
+            for jumps in [true, false] {
+                let mut walker = Walker {
+                    feet: start,
+                    velocity_m_s: Vec2::Y * speed,
+                    facing: south,
+                    ..default()
+                };
+                let mut airborne = false;
+                for frame in 0..3 * rate {
+                    let keys = Steering {
+                        forward: 1.,
+                        jumps: jumps && frame == 0,
+                        runs,
+                        ..default()
+                    };
+                    let before = walker.feet;
+                    walker.follow_keys(keys, south, &stone, &rules);
+                    let way = walker.pace(keys, south, ANY_VELOCITY, &rules, dt);
+                    walker.step(&stone, way, &rules, dt);
+                    assert!(walker.feet.z >= before.z - MM, "returned to the railing");
+                    if matches!(walker.posture, Posture::InTheAir(_)) {
+                        airborne = true;
+                    } else if airborne {
+                        break;
+                    }
+                }
+                println!(
+                    "Plaza {rate} Hz, jump={jumps}, run={runs}, feet {:?}",
+                    walker.feet - Vec3::Y * HIGH_ROOT
+                );
+                assert!(matches!(walker.posture, Posture::Rolling(_)), "{walker:?}");
+                assert!((walker.feet.y - HIGH_ROOT - 36.).abs() < 0.02);
+                if jumps {
+                    let expected = if runs { 57.7 } else { 44.1 };
+                    assert!((walker.feet.z - expected).abs() < 0.8);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn falls_continue_past_the_last_mapped_tile_into_empty_space() {
+    let (_scratch, mut ground) = city_of("end-of-city", &ground_tiles(3., 29., 2.));
+    let start = at(27., 16.);
+    settle(&mut ground, start);
+    assert_eq!(ground.state_at(start), GroundState::Held);
+    assert_eq!(ground.state_at(at(33., 16.)), GroundState::NotInCity);
+    let mut feet = start;
+    let mut speed = LEAP;
+    for _ in 0..60 {
+        let flight = ground
+            .step_in_air(feet, speed, GRAVITY, 0.05, BODY, LIMITS)
+            .unwrap();
+        assert_eq!(flight.support, Support::Air);
+        assert!(!flight.met_wall && !flight.met_roof);
+        assert!(flight.feet.x > feet.x && flight.feet.is_finite());
+        feet = flight.feet;
+        speed = flight.velocity;
+    }
+    assert!(feet.x > CELL && feet.y < -50.);
+}
+
 #[test]
 fn a_jump_stops_before_a_cell_that_is_not_there_and_comes_down() {
     let (_scratch, mut ground) = city_of("late-leap", &open_country());

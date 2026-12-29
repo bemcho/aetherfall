@@ -13,8 +13,7 @@ use super::{
 /// How long the figure takes to come upright again from a jump on the spot.
 const RISE_S: f32 = 0.6;
 
-/// So long the round foot may roll off the rim of a drop. Whoever is in the air even longer hangs
-/// there.
+/// Give a round foot time to slide off a lip before declaring it stuck.
 const OFF_A_RIM_S: f32 = 0.85;
 
 /// In real metres and seconds, over level ground.
@@ -24,8 +23,10 @@ pub(super) struct JumpRules {
     pub(super) seconds: f32,
     /// How fast the keys bend the way through the air.
     pub(super) bend_m_s2: f32,
-    /// Whoever comes down deeper than this below the take-off is put back there.
+    /// Reference descent for the stuck timer and the maximum drop of a fitted climb.
     pub(super) deepest_fall_m: f32,
+    roll_from_m: f32,
+    terminal_m_s: f32,
 }
 
 impl JumpRules {
@@ -37,8 +38,8 @@ impl JumpRules {
         8. * self.height_m / (self.seconds * self.seconds)
     }
 
-    /// How long a jump may take that ends as deep as it may: 2.1 s, where a free fall needs 1.23.
-    fn longest_s(&self) -> f32 {
+    /// Earliest time to recover a body caught motionless between surfaces.
+    fn stuck_after_s(&self) -> f32 {
         let from_the_top_m = self.height_m + self.deepest_fall_m;
         let falls_s = (2. * from_the_top_m / self.gravity_m_s2()).sqrt();
         0.5 * self.seconds + falls_s + OFF_A_RIM_S
@@ -48,6 +49,7 @@ impl JumpRules {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Jump {
     pub(super) from: Vec3,
+    peak_y: f32,
     rises_m_s: f32,
     /// The level velocity as the keys want it to go on, whatever a wall takes of it meanwhile: over
     /// the top of the wall it is there again.
@@ -57,6 +59,7 @@ pub(super) struct Jump {
     /// Steering takes nobody beyond this.
     fastest_m_s: f32,
     flown_s: f32,
+    still_s: f32,
     /// A roll asked for in the air waits for the ground.
     pub(super) then_rolls: Option<RollDirection>,
 }
@@ -68,6 +71,7 @@ impl Jump {
         let is_held_up = heading != Vec2::ZERO && velocity_m_s.length() < rules.walk_m_s;
         Self {
             from,
+            peak_y: from.y,
             level_m_s: if is_held_up {
                 heading * rules.walk_m_s
             } else {
@@ -77,7 +81,16 @@ impl Jump {
             rises_m_s: rules.jump.take_off_m_s(),
             fastest_m_s: velocity_m_s.length().max(rules.walk_m_s),
             flown_s: 0.,
+            still_s: 0.,
             then_rolls: None,
+        }
+    }
+
+    /// A step off a ledge keeps the walker’s momentum without a takeoff impulse.
+    pub(super) fn fall(from: Vec3, velocity_m_s: Vec2, rules: &WalkRules) -> Self {
+        Self {
+            rises_m_s: 0.,
+            ..Self::new(from, velocity_m_s, Vec2::ZERO, rules)
         }
     }
 
@@ -104,9 +117,8 @@ impl Jump {
         )
     }
 
-    /// Goes on from `feet` for `seconds`, covering `way` unless something stops it. Nothing if that
-    /// leads too deep, as it does where there is no ground at all, or into a cleft between steep
-    /// faces, where nobody can stand or walk, into deep water, or if it takes longer than any fall.
+    /// Both jumps and walk-offs sweep the whole body. Only a failed sweep,
+    /// deep water or an actual trap can require recovery at the starting point.
     pub(super) fn fly(
         &mut self,
         solid: &impl Footing,
@@ -117,7 +129,13 @@ impl Jump {
     ) -> Option<Flown> {
         let level = way / seconds;
         let velocity = Vec3::new(level.x, rules.scale.metres(self.rises_m_s), level.y);
-        let gravity = rules.scale.metres(rules.jump.gravity_m_s2());
+        // Bound the integration cost even when the island has no floor below.
+        let gravity = rules.scale.metres(
+            rules
+                .jump
+                .gravity_m_s2()
+                .min((rules.jump.terminal_m_s + self.rises_m_s).max(0.) / seconds),
+        );
         let (body, limits) = (rules.body(), rules.limits());
         let sweep = |limits| solid.step_in_air(feet, velocity, gravity, seconds, body, limits);
         let mut flown = sweep(limits)?;
@@ -132,6 +150,12 @@ impl Jump {
                 ..limits
             })?;
         }
+        // Include the apex between pictures. A ceiling cancels the rest of the rise.
+        let mut high = feet.y.max(flown.feet.y);
+        if !flown.met_roof && velocity.y > 0. && flown.velocity.y <= 0. {
+            high = high.max(feet.y + velocity.y * velocity.y / (2. * gravity));
+        }
+        self.peak_y = self.peak_y.max(high);
         self.rises_m_s = rules.scale.real(flown.velocity.y);
         // A leaning wall can also turn a fall into sideways speed. Let the sweep resolve that
         // contact, then steer afresh instead of carrying the deflection past the wall or roof.
@@ -141,18 +165,62 @@ impl Jump {
             self.pushed_m_s += push(level, flown.velocity.xz()) * rules.scale.real(1.);
         }
         self.flown_s += seconds - flown.seconds_left;
-        let fallen_m = rules.scale.real(self.from.y - flown.feet.y);
-        let can_go_on = match flown.support {
-            Support::Air => self.flown_s <= rules.jump.longest_s(),
-            Support::Floor { .. } => !solid.is_in_deep_water(flown.feet, rules.limits()),
-            Support::Wedged => false,
-        };
-        (can_go_on && fallen_m <= rules.jump.deepest_fall_m).then_some(flown)
+        match flown.support {
+            Support::Air => {
+                if flown.feet.y < feet.y {
+                    self.still_s = 0.;
+                } else {
+                    self.still_s += seconds;
+                }
+                if self.flown_s > rules.jump.stuck_after_s() && self.still_s >= OFF_A_RIM_S {
+                    return None;
+                }
+            }
+            Support::Floor { .. } | Support::Wedged => {
+                if flown.support == Support::Wedged {
+                    // A round foot can settle between two lips without the
+                    // whole body fitting. Stand across them instead of
+                    // sending the walker all the way back to takeoff.
+                    flown.feet = across_slot(solid, flown.feet, rules)?;
+                    flown.support = Support::Floor { normal: Vec3::Y };
+                }
+                if solid.is_in_deep_water(flown.feet, limits) {
+                    return None;
+                }
+                // Round away submillimetre variation in the ground sweep.
+                let drop_mm = (rules.scale.real(self.peak_y - flown.feet.y) * 1000.).round();
+                if drop_mm >= rules.jump.roll_from_m * 1000. {
+                    self.then_rolls = Some(RollDirection::Forward);
+                }
+            }
+        }
+        Some(flown)
     }
 
     pub(super) fn flown_s(&self) -> f32 {
         self.flown_s
     }
+}
+
+/// Only two walkable, level rims within the footprint can carry the body.
+/// A deep crevice or a body pinned against a wall still needs recovery.
+fn across_slot(solid: &impl Footing, feet: Vec3, rules: &WalkRules) -> Option<Vec3> {
+    let body = rules.body();
+    let radius = body.radius_m;
+    let tolerance = rules.scale.metres(0.002);
+    for axis in [Vec3::X, Vec3::Z, Vec3::X + Vec3::Z, Vec3::X - Vec3::Z] {
+        let side = axis.normalize() * radius;
+        let rim = |offset| solid.step(feet + offset, Vec2::ZERO, body, rules.limits());
+        let (a, b) = (rim(side), rim(-side));
+        if a.blocked || b.blocked || (a.feet.y - b.feet.y).abs() > tolerance {
+            continue;
+        }
+        let top = feet.with_y(a.feet.y.max(b.feet.y));
+        if (0. ..=radius + tolerance).contains(&(top.y - feet.y)) && solid.is_clear(top, body) {
+            return Some(top);
+        }
+    }
+    None
 }
 
 /// What a face gave to the level velocity `wanted` that became `got`: only speed away from it. A wall

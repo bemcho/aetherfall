@@ -44,6 +44,11 @@ pub(super) enum ClimbCheck {
 
 /// What a body stands on and goes round.
 pub(super) trait Footing {
+    /// Did a person deflect this stride? A detour must not impart sideways speed.
+    fn meets_person(&self, _from: Vec3, _along: Vec2, _body: BodySize) -> bool {
+        false
+    }
+
     /// As `SolidMesh::step`.
     fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped;
     /// As `SolidMesh::step_in_air`. Nothing also where the ground is not held.
