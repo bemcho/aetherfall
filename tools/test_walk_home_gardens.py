@@ -121,8 +121,14 @@ if run == "auto-switch":
         manual[0] = fit.replace("36", "18")
     if fault == "late-ultra":
         manual.append("Home: garden close mesh unavailable file=species/close/cypress.glb")
+    reused = "Home gardens: reusing 3 species models and 1 replacement scenes"
+    restored = [] if fault == "no-reuse" else [reused]
+    if fault == "lost-model":
+        restored = [reused.replace("3 species", "2 species")]
+    if fault == "lost-scene":
+        restored = [reused.replace("1 replacement", "0 replacement")]
     lines = ["Startup graphics: adapter=test profile=Minimum auto_shadows=1024", *auto,
-             "Home shown after 1 ms", *manual, *auto]
+             "Home shown after 1 ms", reused, *manual, *restored, *auto]
     if fault == "early-map":
         lines.insert(1, "Home camera map: reading 200 parts")
     lines.insert(5, "Home camera map: reading 167 parts")
@@ -944,7 +950,8 @@ class WalkHomeGardensAtUltra(GardensTree):
     def test_one_visit_can_check_auto_to_ultra_and_back(self):
         for fault, reason in [("", ""), ("limited-ultra", "full planting"),
                               ("late-ultra", "lost a close mesh"), ("early-map", "before the gardens"),
-                              ("temporary-map", "temporary city"), ("not-restored", "did not restore")]:
+                              ("temporary-map", "temporary city"), ("not-restored", "did not restore"),
+                              ("no-reuse", "reuse"), ("lost-model", "reuse"), ("lost-scene", "reuse")]:
             with self.subTest(fault=fault):
                 run = subprocess.run(["bash", str(WALK), "--auto-switch"],
                                      env=self.environment(fault), capture_output=True, text=True)
