@@ -72,7 +72,7 @@ unzip_file() {
 }
 [ -f "$archive" ] || fail "no archive at $archive. Name it: sh tools/install_city.sh ARCHIVE"
 listing=$(unzip_file -Z1 "$archive" 2> /dev/null) ||
-    fail "cannot list $archive. Check the archive and install unzip with -Z1 support (Info-ZIP)."
+    fail "cannot list $archive. Check the archive and install unzip with -Z1 support (Info-ZIP). On Debian and Ubuntu: sudo apt install unzip. On Alpine: apk add unzip"
 [ "$(printf '%s\n' "$listing" | sed 's|/.*||' | sort -u)" = "$release" ] ||
     fail "$archive does not hold $release, the city that this version of the game needs"
 unset listing
