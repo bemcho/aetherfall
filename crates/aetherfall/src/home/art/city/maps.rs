@@ -29,21 +29,41 @@ pub(super) fn limit_garden_images(
     }
 }
 
-pub(super) fn limit_size(handles: &[Handle<Image>], images: &mut Assets<Image>, edge: u32) {
-    let mut saved = 0;
-    let mut changed = 0;
-    for handle in handles {
-        if let Some(mut image) = images.get_mut(handle)
-            && let Some(bytes) = drop_large_mips(&mut image, edge)
-        {
-            saved += bytes;
-            changed += 1;
+/// One total in the log, regardless of how many batches fit in RAM.
+#[derive(Default)]
+pub(super) struct Savings {
+    edge: Option<u32>,
+    changed: usize,
+    bytes: u64,
+}
+
+impl Savings {
+    pub(super) fn limit_size(
+        &mut self,
+        handles: &[Handle<Image>],
+        images: &mut Assets<Image>,
+        edge: u32,
+    ) {
+        self.edge = Some(edge);
+        for handle in handles {
+            if let Some(mut image) = images.get_mut(handle)
+                && let Some(bytes) = drop_large_mips(&mut image, edge)
+            {
+                self.bytes += bytes as u64;
+                self.changed += 1;
+            }
         }
     }
-    info!(
-        "Rock City maps: maximum edge {edge}, reduced {changed} maps, saved {} MiB before upload",
-        saved >> 20
-    );
+
+    pub(super) fn report(&self) {
+        if let Some(edge) = self.edge {
+            info!(
+                "Rock City maps: maximum edge {edge}, reduced {} maps, saved {} MiB before upload",
+                self.changed,
+                self.bytes >> 20
+            );
+        }
+    }
 }
 
 /// Bevy's KTX2 loader stores a single layer from the largest mip to the smallest.

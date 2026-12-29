@@ -33,6 +33,7 @@ gt_select = { workspace = true }
 gt_stream = { workspace = true }
 gt_surface = { workspace = true }
 png = { workspace = true }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
 # The on-foot trial owns a private physics world. Battles never install its plugins.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

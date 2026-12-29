@@ -90,7 +90,7 @@
         row: Game("gfx_memory"),
         about: "Apply and restart to load new textures and defaults. The active preset in parentheses can be lower when memory is limited. Your choices for Gardens, Clouds, shadows and the waterfall take priority.",
         choices: [
-            ("auto", "Choose at startup using the graphics memory available to the game."),
+            ("auto", "Choose at startup using available graphics memory. On a Mac with unified memory, also leave RAM for the game and other apps."),
             ("4", "Small textures and 15% of plants. Clouds, sun shadows and real water are off."),
             ("6", "Textures up to 1024 pixels and 20% of plants. Low clouds, 1024-pixel shadows and a painted waterfall."),
             ("8", "Textures up to 2048 pixels and half the plants. High clouds, 2048-pixel shadows and real water."),
