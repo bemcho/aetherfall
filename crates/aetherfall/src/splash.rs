@@ -85,10 +85,6 @@ struct Loading;
 #[derive(Component)]
 struct Caption;
 
-/// The UI variant to prepare while the loading camera still draws the splash.
-#[derive(Resource)]
-struct HomeUiWarmup(bevy::ui_render::UiPipelineKey);
-
 pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
     // A film starts on the first picture of the scene, and leaves `splash.txt` alone.
     if flags.capture.is_some() || app.get_sub_app(RenderApp).is_none() {
@@ -358,6 +354,40 @@ pub(crate) mod tests {
         assert!(!app.is_plugin_added::<SplashPlugin>());
     }
 
+    const HOME_UI: bevy::ui_render::UiPipelineKey = bevy::ui_render::UiPipelineKey {
+        target_format: bevy::render::render_resource::TextureFormat::Rgba16Float,
+        anti_alias: true,
+    };
+
+    // The device creates both resources afresh, also after a device loss.
+    // A request before either exists can be lost when Home takes over.
+    fn queues_ui_after_both_resources(app: &App) -> bool {
+        use bevy::{
+            ecs::schedule::{IntoSystemSet, NodeId},
+            render::{
+                RenderStartup, init_gpu_resource, render_resource::SpecializedRenderPipelines,
+            },
+            ui_render::{UiPipeline, init_ui_pipeline},
+        };
+        let Some(startup) = app.sub_app(RenderApp).get_schedule(RenderStartup) else {
+            return false;
+        };
+        let graph = startup.graph();
+        let [Some(ui), Some(store)] = [
+            init_ui_pipeline.into_system_set().intern(),
+            init_gpu_resource::<SpecializedRenderPipelines<UiPipeline>>
+                .into_system_set()
+                .intern(),
+        ]
+        .map(|set| graph.system_sets.get_key(set).map(NodeId::Set)) else {
+            return false;
+        };
+        let order = graph.dependency().graph();
+        order
+            .neighbors(ui)
+            .any(|node| node.is_system() && order.contains_edge(store, node))
+    }
+
     #[test]
     fn the_splash_prepares_the_home_ui_before_the_camera_changes() {
         use crate::graphics::renderer;
@@ -366,7 +396,7 @@ pub(crate) mod tests {
             ui::DefaultUiCamera, window::WindowResolution,
         };
 
-        for scale in ["1", "2"] {
+        for scale in ["2", "1"] {
             let scratch = Scratch::new(&format!("splash-camera-{scale}"));
             let settings = format!(
                 "game.gfx_scale = {scale}\ngame.gfx_aa = taa\ngame.gfx_home_look = on\ngame.clouds = ultra\n"
@@ -382,11 +412,7 @@ pub(crate) mod tests {
                     PrimaryWindow,
                 ));
             });
-            let prepared = app
-                .sub_app(RenderApp)
-                .world()
-                .get_resource::<HomeUiWarmup>()
-                .map(|request| request.0);
+            let prepared = queues_ui_after_both_resources(&app);
             assert!(has::<Splash>(&mut app));
             assert!(!has::<SplashReady>(&mut app));
 
@@ -402,8 +428,14 @@ pub(crate) mod tests {
             assert_eq!(app.world().get::<Camera2d>(camera).is_some(), scale == "2");
             let first_home = renderer::draw_a_frame_of(&mut app, camera);
             assert_eq!(first_home.ui, TextureFormat::Rgba16Float);
+            let smooth_ui = !matches!(
+                app.world().get::<bevy::ui_render::UiAntiAlias>(camera),
+                Some(bevy::ui_render::UiAntiAlias::Off)
+            );
             assert!(
-                prepared.is_some_and(|key| key.target_format == first_home.ui && key.anti_alias),
+                prepared
+                    && HOME_UI.target_format == first_home.ui
+                    && HOME_UI.anti_alias == smooth_ui,
                 "no UI pipeline requested for {:?} at {scale}× before the handoff",
                 first_home.ui,
             );
