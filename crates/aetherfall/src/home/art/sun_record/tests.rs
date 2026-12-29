@@ -17,6 +17,7 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
     ui_widgets::ButtonPlugin,
+    world_serialization::WorldAsset,
 };
 use gt_settings::{
     MissingHelp, OpenSettings, RowHelp, RowHelps, RowId, SetGameValue, rows_without_help,
@@ -25,10 +26,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Carrying, GARDENS_BELOW_ULTRA, GARDENS_SETTING, RECORD_TAG, RecordSources, ShadowShader,
+    Carrying, GARDENS_SETTING, RECORD_TAG, RecordSources, ShadowShader, StartupGraphics,
     conditions::{Card, SPARE_BYTES, Surroundings, UltraGardens, Unused},
     index::{Grain, INDEX, IndexError, Installed, SUMS, Slot, SunRecordIndex, WIND, read_index},
-    is_ultra,
+    matches_recording,
     opening_line::OpeningLine,
     reading::{Delivery, PictureFile, ReadError, Strip},
     the_card_is_asked,
@@ -38,7 +39,7 @@ use crate::{
     home::{
         art::{
             city::{FirstPictureHold, installed_register_digest},
-            gardens::{GardenDecoration, GardenRoot, InHouse},
+            gardens::{FittedGarden, GardenDecoration, GardenRoot, InHouse},
             sky::WeatherClock,
         },
         live_home_app,
@@ -546,8 +547,9 @@ fn a_reading_needs_room_for_the_pictures_and_a_gibibyte_more() {
 }
 
 #[test]
-fn the_gardens_count_as_ultra_unless_a_lower_choice_is_stored() {
+fn recorded_shadows_require_the_full_ultra_layout() {
     let table = [
+        (Some("auto"), true),
         (None, true),
         (Some("ultra"), true),
         (Some("lush"), true),
@@ -556,19 +558,34 @@ fn the_gardens_count_as_ultra_unless_a_lower_choice_is_stored() {
         (Some("off"), false),
     ];
     for (stored, expected) in table {
-        assert_eq!(is_ultra(stored), expected, "{stored:?}");
+        assert_eq!(
+            matches_recording(stored, StartupGraphics::Full),
+            expected,
+            "{stored:?}"
+        );
+        for profile in [
+            StartupGraphics::Minimum,
+            StartupGraphics::Compact,
+            StartupGraphics::Balanced,
+            StartupGraphics::High,
+        ] {
+            assert_eq!(
+                matches_recording(stored, profile),
+                stored == Some("ultra"),
+                "{stored:?} {profile:?}"
+            );
+        }
     }
 }
 
-/// The loader copies the Gardens row's choices, so a choice new to the row has to come here too.
+/// Each option on the Gardens row is covered by the recording decision above.
 #[test]
 fn the_gardens_choices_known_here_are_those_of_the_row() {
     let scratch = Scratch::new("sun-record-gardens-choices");
     let mut app = live_home_app(&scratch, |_| {});
     let row = RowId::GameRow(GARDENS_SETTING.to_owned());
-    let choices = GARDENS_BELOW_ULTRA
+    let choices = ["auto", "off", "low", "high", "ultra"]
         .iter()
-        .chain(&["ultra"])
         .map(|&value| (value.to_owned(), "Known.".to_owned()))
         .collect();
     let help = RowHelp {
@@ -671,6 +688,8 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
     let flags = ["--home", "--new", "--home-save", save, "--agent-playtest"];
     let mut app = launch_app_with(scratch, &flags, |app| {
         add_headless_visibility(app);
+        // A fitted garden reports the assets it holds, including replacement scenes.
+        app.init_asset::<WorldAsset>();
         app.insert_resource(sources);
     });
     keep_record_logs_on_this_thread(&mut app);
@@ -681,7 +700,9 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
 
 fn plant_garden(app: &mut App, name: &str) -> Entity {
     let world = app.world_mut();
-    let root = world.spawn(GardenRoot::fixture()).id();
+    let root = world
+        .spawn((GardenRoot::fixture(), FittedGarden { full_ultra: true }))
+        .id();
     world.spawn((GardenDecoration(name.to_owned()), ChildOf(root)));
     root
 }
@@ -883,8 +904,21 @@ fn the_decal_goes_in_the_frame_the_record_may_no_longer_be_used() {
         fall_away(&mut app);
         assert!(record_decals(&mut app).is_empty(), "{case}");
 
-        // It is read again.
+        // A change of camera can invalidate the fit. This fixture has no
+        // meshes to warm, so supply the refit that a real bed would get.
         come_back(&mut app);
+        let world = app.world_mut();
+        let root = world
+            .query_filtered::<Entity, With<GardenRoot>>()
+            .single(world)
+            .unwrap();
+        if world.get::<FittedGarden>(root).is_none() {
+            world
+                .entity_mut(root)
+                .insert(FittedGarden { full_ultra: true });
+            app.update();
+            assert_eq!(judged_gardens(&app), UltraGardens::ToCome, "{case}");
+        }
         app.update();
     }
 }
@@ -906,6 +940,8 @@ fn wait_a_second(app: &mut App) {
 fn home_without_room(scratch: &Scratch) -> App {
     let made_up = MadeUp::in_scratch(scratch);
     let mut app = unstarted_home(scratch, made_up.sources());
+    // Let the first camera initialise its pipelines before fitting the mock bed.
+    app.update();
     app.insert_resource(Card {
         free_bytes: Some(0),
         ..card()
@@ -1059,6 +1095,29 @@ fn plants_new_in_a_frame_are_waited_for_though_nothing_is_held_back_yet() {
 
 fn judged_gardens(app: &App) -> UltraGardens {
     *app.world().resource::<UltraGardens>()
+}
+
+#[test]
+fn plants_left_by_a_removed_bed_cannot_start_loading_a_recording() {
+    let mut app = App::new();
+    app.init_resource::<UltraGardens>()
+        .add_systems(PostUpdate, super::judge_the_gardens);
+    // The old bed is hidden and its root and fit are gone. Its plants
+    // remain for several frames while the next Ultra layout loads.
+    let old = app.world_mut().spawn(Visibility::Hidden).id();
+    app.world_mut()
+        .spawn((GardenDecoration("olive".into()), ChildOf(old)));
+    app.update();
+    assert_ne!(judged_gardens(&app), UltraGardens::Planted);
+    app.world_mut().spawn(FittedGarden { full_ultra: false });
+    app.update();
+    app.update();
+    assert_ne!(judged_gardens(&app), UltraGardens::Planted);
+    plant_garden(&mut app, "cypress");
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::ToCome);
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::Planted);
 }
 
 #[test]
@@ -1469,9 +1528,9 @@ fn the_opening_line_is_set_only_when_it_changes() {
 
 /// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.
 const SETTINGS_TAB_COUNT: usize = 5;
-const RECORDED_SAYS: &str = "Finer shadows of plants and houses in parts of the city, recorded \
-    beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 4 GB of free \
-    graphics memory and a recording made for this city. Not available on Mac.";
+const RECORDED_SAYS: &str = "Shows finer shadows of plants and houses in recorded areas and live \
+    shadows elsewhere. Needs Gardens on Ultra or Auto with the 16 GB preset, about 4 GB of free \
+    graphics memory and a recording made for this city. Unavailable on Mac.";
 
 fn shows(app: &mut App, line: &str) -> bool {
     let world = app.world_mut();
@@ -1496,6 +1555,7 @@ fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> 
     let mut app = live_home_app(scratch, |app| {
         keep_record_logs_on_this_thread(app);
         add_ui_layout(app);
+        app.init_asset::<WorldAsset>();
         app.add_plugins(ButtonPlugin);
         open_the_screen(app);
         app.insert_resource(sources);

@@ -47,7 +47,7 @@ QUIT = "Home: graphics memory moment=quit peak_mib=9001 first_budget_mib=14000 c
 LOGS = {
     "rows": [ON, STANDS, SHOWN, READY, OFF, ON, STANDS, QUIT],
     "changes": [ON, STANDS, SHOWN, READY, BATTLE, checker.HOME_SHOWN + "300 ms", QUIT],
-    "zoom": [UNKNOWN, ON, STANDS, SHOWN, READY, QUIT],
+    "zoom": [UNKNOWN, OFF, SHOWN, READY, ON, STANDS, QUIT],
     "without-maps": [NO_MAPS, SHOWN, READY, QUIT],
 }
 TODAYS_WATER, REAL_WATER, LATER_WATER = 90, 160, 170
@@ -119,6 +119,8 @@ class CheckerTests(unittest.TestCase):
             ("zoom", [ON, READY, STANDS], "expected one warning"),
             ("zoom", [UNKNOWN, UNKNOWN, ON, READY, STANDS], "expected one warning"),
             ("zoom", [UNKNOWN, ON, READY, STANDS, GAP], "did not stand throughout"),
+            ("zoom", [UNKNOWN, ON, READY, STANDS], "expected the row to go"),
+            ("zoom", [UNKNOWN, OFF, STANDS, SHOWN, READY, ON], "did not wait until On"),
             ("without-maps", [READY], "does not say once that the maps are missing"),
             ("without-maps", [NO_MAPS, ON, READY], "offered without maps"),
             ("without-maps", [NO_MAPS, READY, STANDS], "stood without maps"),
@@ -129,9 +131,9 @@ class CheckerTests(unittest.TestCase):
                 self.log(case, lines)
                 self.assertIn(reason, self.judge(case)[0])
 
-    def test_home_shown_before_the_fall_stands_fails_each_case_with_maps(self):
+    def test_home_waits_when_the_real_fall_starts_on(self):
         self.good(*CASES)
-        for case in ["rows", "changes", "zoom"]:
+        for case in ["rows", "changes"]:
             with self.subTest(case=case):
                 self.log(case, [SHOWN, *LOGS[case]])
                 self.assertIn("Home was shown before the real fall stood", self.judge(case)[0])
@@ -223,7 +225,7 @@ class LogLineTests(unittest.TestCase):
         self.assertIn(f'warn!("{checker.TODAYS_FALL}{{reason}}")', fall)
         self.assertIn(f'info!("{checker.NO_MAPS}{{reason}}")', row)
         self.assertIn(f'info!("{checker.ROW}{{chosen:?}}")', row)
-        unknown, counts = UNKNOWN.replace('"wild"', "{:?}").split("; it counts as on")
+        unknown, counts = UNKNOWN.replace('"wild"', "{:?}").split("; it counts as off")
         self.assertIn(f'"{unknown}"', row)
         self.assertEqual(counts, "")
         self.assertIn('"{unknown}; it counts as {}"', row)
@@ -374,8 +376,10 @@ class WalkTests(unittest.TestCase):
 
     def test_the_zoom_stores_the_value_nobody_knows(self):
         for case in CASES:
-            stored = "game.real_waterfall = wild" in sourced("waterfall_settings", case).splitlines()
-            self.assertEqual(stored, case == "zoom", case)
+            settings = sourced("waterfall_settings", case).splitlines()
+            self.assertEqual("game.real_waterfall = wild" in settings, case == "zoom", case)
+            self.assertEqual("game.gfx_memory = 4" in settings, case == "zoom", case)
+            self.assertEqual("game.real_waterfall = on" in settings, case in ("rows", "changes"), case)
 
     def test_verify_runs_it_in_a_group_of_its_own(self):
         verify = json.loads((REPO / "pwq.json").read_text())["phases"]["verify"]

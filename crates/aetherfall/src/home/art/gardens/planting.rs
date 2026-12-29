@@ -184,7 +184,11 @@ fn far_transition(from_m: f32, radius_m: f32) -> [FloatOrd; 2] {
 impl PlantReach {
     fn of(plant: &Plant, release: &GardenRelease, ranging: Ranging<'_>) -> Self {
         Self {
-            finest: ranging.finest_of(&plant.species),
+            finest: match release.base_tiers(&plant.species) {
+                [Tier::Detail] => Finest::DetailOnly,
+                [Tier::Distance] => Finest::Distance,
+                _ => ranging.finest_of(&plant.species),
+            },
             middle_until_m: release.middle_until_m(&plant.species).map(FloatOrd),
             class: SizeClass::of(projected_size(plant.radius, plant.height)),
             far_shape: release
@@ -370,13 +374,24 @@ impl GardenSpecies {
             .map(|((_, species), _)| species)
     }
 
-    /// Both maps are ordered, so waiting for the last check needs no temporary owned names.
-    pub(super) fn all_close_requested(&self, release: &GardenRelease) -> bool {
-        release
+    /// A handle can arrive well before decoding finishes. Keep the bed empty
+    /// until the optional geometry is here or fitting has dropped a failed form.
+    pub(super) fn ultra_meshes_ready(
+        &self,
+        release: &GardenRelease,
+        meshes: &Assets<Mesh>,
+    ) -> bool {
+        // Both maps are ordered, so this needs no temporary owned names.
+        let requested = release
             .species
             .keys()
             .filter(|species| release.has_usable_close(species))
-            .eq(self.close_species())
+            .eq(self.close_species());
+        requested
+            && self
+                .0
+                .iter()
+                .all(|((tier, _), model)| !tier.is_ultras_alone() || meshes.contains(&model.mesh))
     }
 
     /// The close mesh of `species`, if it has been asked for.
@@ -448,7 +463,9 @@ impl MeshRequests<'_> {
                 continue;
             }
             for name in release.species.keys() {
-                self.mesh(tier, name, None);
+                if release.base_tiers(name).contains(&tier) {
+                    self.mesh(tier, name, None);
+                }
             }
         }
     }
@@ -512,12 +529,13 @@ fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> G
 }
 
 /// Close bed sheets are static on every preset, so their zero wind weights fit in
-/// half precision. Other close plants on small cards keep their full wind weights.
+/// half precision. Small cards and Balanced Auto keep full wind weights on other plants.
 /// Preserve positions, tiled UVs and the range of colours brighter than white.
 pub(super) fn species_compression(
     tier: Tier,
     species: &str,
     graphics: StartupGraphics,
+    profile: StartupGraphics,
 ) -> Option<MeshCompressionArgs> {
     let quantize_attributes = if is_close_bed(tier, species) {
         (&[
@@ -525,7 +543,9 @@ pub(super) fn species_compression(
             (Mesh::ATTRIBUTE_UV_1.id, AttributeQuantization::Float16),
         ])
             .into()
-    } else if tier == Tier::Close && graphics <= StartupGraphics::Compact {
+    } else if tier == Tier::Close
+        && (graphics <= StartupGraphics::Compact || profile == StartupGraphics::Balanced)
+    {
         (&[(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16)]).into()
     } else {
         return None;

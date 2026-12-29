@@ -1603,6 +1603,10 @@ pub(in crate::home) mod stand_in {
     use super::*;
     use crate::home::{layout::builtin_table, text::HomeText};
 
+    pub(in crate::home) fn hold_first_picture(app: &mut App, held: bool) {
+        app.insert_resource(FirstPictureHold(held));
+    }
+
     /// Streams the made-up city written into `folder`, with every part's scene on the card.
     pub(in crate::home) fn stream_into(app: &mut App, folder: &Path) {
         files::fixtures::write_city(folder);
