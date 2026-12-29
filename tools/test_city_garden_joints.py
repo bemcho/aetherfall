@@ -12,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bake_walk_solid import Box, Obstacles, registered_parts, solid_surfaces
+from check_city_buildings import accessor
 from check_city_full_release import INSTALLED, glb_chunks, read, size_limit
 from test_sun_record import hits
 
@@ -118,11 +119,11 @@ class InstalledGardenEdges(unittest.TestCase):
         for tier in ("detail", "distance"):
             with self.subTest(tier=tier):
                 doc, binary = glb_chunks(model_bytes(self.city, tier, slopes), slopes["id"])
-                bands = []
+                bands = {"Sunwarmed rift | to rock-floor": [], "Sandstone courses | to bank-rock": []}
                 for mesh in doc["meshes"]:
                     for primitive in mesh["primitives"]:
                         material = doc["materials"][primitive["material"]]
-                        if material["name"] != "Sunwarmed rift | to rock-floor":
+                        if material["name"] not in bands:
                             continue
                         self.assertEqual(material.get("alphaMode", "OPAQUE"), "OPAQUE")
                         colours = doc["accessors"][primitive["attributes"]["COLOR_0"]]
@@ -131,13 +132,17 @@ class InstalledGardenEdges(unittest.TestCase):
                         offset = view.get("byteOffset", 0) + colours.get("byteOffset", 0)
                         rgba = np.ndarray((colours["count"], 4), "<f4", binary, offset,
                                           (view.get("byteStride", 16), 4))
-                        bands.append(rgba[:, 3])
-                self.assertTrue(bands, "no marked bank surface")
-                # The border shader decodes the signed distance from the edge in city units.
-                distance = (np.concatenate(bands) - 0.5) * 128
-                self.assertTrue(np.isfinite(distance).all())
-                self.assertTrue((distance < 0).any() and (distance > 0).any())
-                self.assertLessEqual(np.abs(distance).max(), 0.75)
+                        used = accessor(doc, binary, primitive["indices"], False).ravel()
+                        bands[material["name"]].append(rgba[used, 3])
+                for name, samples in bands.items():
+                    self.assertTrue(samples, name)
+                    # The shader reads signed distance in city units from the vertex alpha.
+                    distance = (np.concatenate(samples) - 0.5) * 128
+                    self.assertTrue(np.isfinite(distance).all(), name)
+                    self.assertTrue((distance < 0).any() and (distance > 0).any(), name)
+                    self.assertLessEqual(np.abs(distance).max(), 0.75)
+                    if name.startswith("Sandstone"):
+                        self.assertEqual(distance.max(), 0.75, "The wall must end in pure sandstone")
 
     def test_the_eight_joints_are_backed_and_the_west_garden_has_no_raised_blade(self):
         for tier, (faces, _) in self.surfaces.items():

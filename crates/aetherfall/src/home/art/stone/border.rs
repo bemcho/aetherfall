@@ -103,13 +103,15 @@ pub(super) enum Side {
     DarkRock(Family),
     /// The same, with the sand rock running out over it by the vertex alpha.
     SandyDarkRock(Family),
+    /// An upright wall. Its transition follows the measured distance along the masonry.
+    Sandstone,
 }
 
 impl Side {
     /// The stone across the border.
     pub(super) fn neighbour(self) -> Family {
         match self {
-            Self::Paving | Self::GreyRock => Family::BankRock,
+            Self::Paving | Self::GreyRock | Self::Sandstone => Family::BankRock,
             Self::Rock => Family::Flags,
             Self::Meets(family) | Self::DarkRock(family) | Self::SandyDarkRock(family) => family,
         }
@@ -133,6 +135,7 @@ impl Side {
             Self::Meets(_) => 3,
             Self::DarkRock(_) => 4,
             Self::SandyDarkRock(_) => 5,
+            Self::Sandstone => 6,
         }
     }
 
@@ -161,7 +164,7 @@ const MARKS: [(&str, &str, Side); 16] = [
     (
         "street-slopes-and-retaining-edges.glb",
         "Sandstone courses | to bank-rock",
-        Side::Meets(Family::BankRock),
+        Side::Sandstone,
     ),
     ("island.glb", "Sunwarmed rift | bank", Side::Rock),
     ("island.glb", "Basalt | sand", Side::GreyRock),
@@ -735,10 +738,7 @@ mod tests {
             app.update();
             let stone = &weathered(&app, wall).extension;
             assert_eq!(stone.laying, blocks(6, 12));
-            assert_eq!(
-                stone.seam.map(|seam| seam.side),
-                Some(Side::Meets(Family::BankRock))
-            );
+            assert_eq!(stone.seam.map(|seam| seam.side), Some(Side::Sandstone));
             assert_eq!(incoming_of(&app, wall), colour_map("bank-rock"));
             assert_eq!(wearing_border(&mut app), 1);
         }
@@ -1350,6 +1350,7 @@ mod tests {
             ("MEETS_SIDE", Side::Meets(Family::Rift)),
             ("DARK_SIDE", Side::DarkRock(Family::Flags)),
             ("SANDY_DARK_SIDE", Side::SandyDarkRock(Family::Flags)),
+            ("SANDSTONE_SIDE", Side::Sandstone),
         ] {
             let line = format!("const {name}: u32 = {}u;", side.in_shader());
             assert!(SOURCE.contains(&line), "{line}");
@@ -1395,7 +1396,7 @@ mod tests {
             Side::Rock => faded(paving, rock) * ((up - 0.15) * 1.75).clamp(0.0, 1.0),
             Side::Paving => faded(1.0 - paving, rock),
             Side::GreyRock => 0.0,
-            Side::Meets(_) | Side::DarkRock(_) | Side::SandyDarkRock(_) => {
+            Side::Meets(_) | Side::DarkRock(_) | Side::SandyDarkRock(_) | Side::Sandstone => {
                 panic!("a measured line has no fade")
             }
         }
@@ -1825,6 +1826,31 @@ mod tests {
                         "{rock:?} at {distance}: {by_floor} and {by_rock}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_straight_wall_crosses_the_blend_once_without_floor_noise() {
+        let wall = body_of("fn sandstone_amount(");
+        assert!(wall.contains("(alpha - 0.5) * ALPHA_SPAN"));
+        assert!(wall.contains("1.0 - smoothstep(-0.25 * BAND, 0.25 * BAND, distance)"));
+        for word in ["noise", "wear", "wave", "place", "pixel"] {
+            assert!(!wall.contains(word), "unexpected {word} on a wall");
+        }
+        let amount = body_of("fn measured_amount(");
+        let branch = "if stone.side == SANDSTONE_SIDE {\n        return sandstone_amount(alpha);";
+        let (before_noise, _) = amount.split_once("floor_share(").expect("the floor case");
+        assert!(before_noise.contains(branch));
+        let mut previous = 1.0;
+        for i in -75..=75 {
+            let distance = i as f32 * 0.01;
+            let t = (0.5 + distance / 0.6).clamp(0.0, 1.0);
+            let rock = 1.0 - t * t * (3.0 - 2.0 * t);
+            assert!(rock <= previous);
+            previous = rock;
+            if matches!(i, -75 | 0 | 75) {
+                assert!(near(rock, 0.5 - distance / 1.5));
             }
         }
     }
