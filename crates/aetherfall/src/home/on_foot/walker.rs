@@ -1336,7 +1336,7 @@ mod tests {
     #[test]
     fn falls_count_the_jump_apex_and_the_roll_stops_at_stone() {
         for rate in [20, 60, 144] {
-            for (drop, rolls) in [(4.31, false), (4.33, true)] {
+            for (drop, rolls) in [(4.31, false), (4.32, false), (4.33, true)] {
                 let mut walker = running();
                 jump(&mut walker, &terrace(drop), held(&RUN), rate);
                 assert_eq!(
@@ -1799,7 +1799,8 @@ mod tests {
 
     #[test]
     fn falls_after_a_jump_also_need_the_full_width_of_a_hole() {
-        let body = WalkRules::in_metres().body();
+        let rules = WalkRules::in_metres();
+        let body = rules.body();
         for rate in [20, 60, 144] {
             for half in [0.29, 0.32] {
                 let solid = opening(half);
@@ -1808,12 +1809,14 @@ mod tests {
                     ..default()
                 };
                 let frame = 1. / f32::from(rate);
-                go(
-                    &mut walker,
+                walker.follow_keys(
+                    Steering {
+                        jumps: true,
+                        ..forward()
+                    },
+                    0.,
                     &solid,
-                    &[KeyCode::KeyW, KeyCode::Space],
-                    rate,
-                    frame,
+                    &rules,
                 );
                 assert!(matches!(walker.posture, Posture::InTheAir(_)));
                 for _ in 0..rate * 2 {
