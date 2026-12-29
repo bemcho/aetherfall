@@ -1277,7 +1277,10 @@ mod tests {
             for rate in [20, 60, 144] {
                 let mut walker = running();
                 let (seconds, height) = jump(&mut walker, &solid, held(&RUN), rate);
-                assert_eq!(matches!(walker.posture, Posture::Rolling(_)), drop > 5.);
+                assert_eq!(
+                    matches!(walker.posture, Posture::Rolling(_)),
+                    drop + 0.68 >= 5.
+                );
                 assert!(
                     !matches!(walker.posture, Posture::InTheAir(_)),
                     "{rate} Hz, {drop} m"
@@ -1293,7 +1296,7 @@ mod tests {
     }
 
     #[test]
-    fn falls_trigger_a_forward_roll_only_after_more_than_five_metres() {
+    fn falls_trigger_a_forward_roll_from_five_metres_including_the_apex() {
         for rate in [20, 60, 144] {
             for drop in [4.99, 5., 5.01, 8.] {
                 let solid = terrace(drop);
@@ -1319,13 +1322,13 @@ mod tests {
                 );
                 assert_eq!(
                     matches!(walker.posture, Posture::Rolling(_)),
-                    drop > 5.,
+                    drop >= 5.,
                     "{drop} m at {rate} Hz"
                 );
                 let landed = walker.feet;
                 go(&mut walker, &solid, &[], rate, 0.75);
                 assert_eq!(walker.posture, Posture::Standing);
-                if drop > 5. {
+                if drop >= 5. {
                     assert!((landed.z - walker.feet.z - 2.).abs() < 0.1);
                     assert!((landed.x - walker.feet.x).abs() < 0.001);
                 }
@@ -1336,7 +1339,7 @@ mod tests {
     #[test]
     fn falls_count_the_jump_apex_and_the_roll_stops_at_stone() {
         for rate in [20, 60, 144] {
-            for (drop, rolls) in [(4.31, false), (4.32, false), (4.33, true)] {
+            for (drop, rolls) in [(4.31, false), (4.32, true), (4.33, true)] {
                 let mut walker = running();
                 jump(&mut walker, &terrace(drop), held(&RUN), rate);
                 assert_eq!(
