@@ -10,7 +10,6 @@ pub(super) struct Stop {
     duration: f32,
     age: f32,
     remaining: f32,
-    lead: usize,
 }
 
 fn smooth(t: f32) -> f32 {
@@ -40,7 +39,6 @@ impl Balance {
                 duration: speed / deceleration,
                 age: 0.,
                 remaining: 0.,
-                lead: self.lead_foot,
             });
         }
         let stop = self.brake.as_mut()?;
