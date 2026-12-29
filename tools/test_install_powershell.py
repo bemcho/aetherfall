@@ -79,6 +79,11 @@ $env:CARGO_BUILD_JOBS = '2'
 Build-Game $root
 Assert ($builds[-1].Custom -eq $env:RUSTFLAGS -and !$builds[-1].Flags -and $builds[-1].Jobs -eq 2) 'custom flags changed'
 Remove-Item Env:RUSTFLAGS
+$env:CARGO_BUILD_TARGET = 'aarch64-pc-windows-msvc'
+$rejected = $false
+try { Build-Game $root } catch { $rejected = $_.Exception.Message -like '*CARGO_BUILD_TARGET*' }
+Assert $rejected 'a target build could reuse the old host binary'
+Remove-Item Env:CARGO_BUILD_TARGET
 $fail = $true
 $failed = $false
 try { Build-Game $root } catch { $failed = $true }

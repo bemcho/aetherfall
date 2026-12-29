@@ -452,6 +452,22 @@ class InstallCases:
         self.assertNotIn("target-cpu=other",
                          (self.checkout / "target/release/.install-sh").read_text())
 
+    def test_explicit_cargo_target_cannot_reuse_an_old_host_executable(self):
+        self.assert_done(self.install())
+        self.environment.update(CARGO_BUILD_TARGET="aarch64-apple-darwin", FAKE_NO_PROGRAM="1")
+        self.assert_stopped(self.install(), "CARGO_BUILD_TARGET")
+        self.assertEqual(len(self.builds()), 1)
+
+    def test_cargo_build_and_encoded_flags_override_automatic_tuning(self):
+        self.environment.update(CARGO_BUILD_RUSTFLAGS="-Clink-arg=mine", CARGO_BUILD_JOBS="3")
+        self.assert_done(self.install())
+        del self.environment["CARGO_BUILD_RUSTFLAGS"]
+        self.environment["CARGO_ENCODED_RUSTFLAGS"] = "-C\x1fopt-level=2"
+        self.assert_done(self.install())
+        self.assertEqual(self.called("compiler "), [
+            "compiler -Clink-arg=mine|||3", "compiler ||-C\x1fopt-level=2|3",
+        ])
+
     def test_replaced_program_and_legacy_stamp_cannot_bypass_the_build(self):
         self.assert_done(self.install())
         release = self.checkout / "target/release"

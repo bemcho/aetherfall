@@ -675,7 +675,7 @@ build_identity() {
     features=
     if [ "${RUSTFLAGS+x}${CARGO_ENCODED_RUSTFLAGS+x}${CARGO_BUILD_RUSTFLAGS+x}" ]; then
         mode=custom
-    elif [ "$portable" = no ] && [ -n "$compiler" ] && [ -z "${CARGO_BUILD_TARGET:-}" ]; then
+    elif [ "$portable" = no ] && [ -n "$compiler" ]; then
         if [ "$system" = Darwin ] && { [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || :)" = 1 ] ||
             { [ "$machine" = arm64 ] && [ "${compiler#*x86_64-apple-darwin}" != "$compiler" ]; }; }; then
             say 'Rosetta or Intel Rust on Apple Silicon. Using a portable build. Use an arm64 terminal and native Rust to tune for Apple Silicon.'
@@ -686,7 +686,7 @@ build_identity() {
         fi
     fi
     identity=$(printf '%s\n' "$mode" "$compiler" "$native_cpu" "$features" \
-        "${CARGO_BUILD_TARGET:-}" "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
+        "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
         "${CARGO_BUILD_RUSTFLAGS:-}" | sum_of -)
     [ "${#identity}" -eq 64 ] || stop 'could not identify the compiler settings'
 }
@@ -705,6 +705,9 @@ compile_game() (
 )
 
 build_game() {
+    # A target build writes elsewhere and can leave an older host program here.
+    [ -z "${CARGO_BUILD_TARGET:-}" ] ||
+        stop 'unset CARGO_BUILD_TARGET to install for this computer. Use cargo build for a different target.'
     stamp=target/release/.install-sh
     program=target/release/aetherfall
     build_identity

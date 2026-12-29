@@ -412,7 +412,7 @@ function Get-BuildIdentity {
             (Test-Path Env:CARGO_BUILD_RUSTFLAGS)) {
             $mode = 'custom'
         }
-        elseif (!$Portable -and $compiler -and !$env:CARGO_BUILD_TARGET) {
+        elseif (!$Portable -and $compiler) {
             $features = (& rustc -Ctarget-cpu=native --print cfg 2>$null) -join "`n"
             if ($LASTEXITCODE -eq 0 -and $features) {
                 $cpuName = & rustc --print target-cpus 2>$null | Where-Object { $_ -match '^\s*native\s' }
@@ -420,7 +420,7 @@ function Get-BuildIdentity {
             }
         }
     } catch { $mode = 'portable' }
-    $inputs = @($mode, $compiler, $cpuName, $features, $env:CARGO_BUILD_TARGET,
+    $inputs = @($mode, $compiler, $cpuName, $features,
                 $env:RUSTFLAGS, $env:CARGO_ENCODED_RUSTFLAGS, $env:CARGO_BUILD_RUSTFLAGS) -join "`n"
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-', '') }
@@ -429,6 +429,9 @@ function Get-BuildIdentity {
 }
 
 function Build-Game([string]$Root) {
+    if ($env:CARGO_BUILD_TARGET) {
+        throw 'Clear CARGO_BUILD_TARGET to install for this computer. Use cargo build for a different target.'
+    }
     $program = Join-Path $Root 'target\release\aetherfall.exe'
     $stamp = Join-Path $Root 'target\release\.install-sh'
     $plan = Get-BuildIdentity
