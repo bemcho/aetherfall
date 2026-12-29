@@ -689,7 +689,7 @@ struct StoppingPlayer {
 impl StoppingPlayer {
     /// The way of one picture among the people whom the picture before showed. Gives the velocity.
     fn go(&mut self, scene: &Scene, wants_m_s: Vec2) -> Vec2 {
-        let people: Vec<(&Walker, Gait, Transform)> = scene
+        let people: Vec<(&Walker, LifeState, Transform)> = scene
             .life
             .walkers()
             .zip(scene.shown())
@@ -697,7 +697,7 @@ impl StoppingPlayer {
                 let altitude_m = walker_altitude_m(&scene.table, shown.at, || 0.0)?;
                 let stands = Transform::from_xyz(shown.at[0], altitude_m, shown.at[1]);
                 let stands = stands.with_rotation(facing(shown.facing));
-                Some((walker, shown.state.gait, stands))
+                Some((walker, shown.state, stands))
             })
             .collect();
         let along = wants_m_s * PICTURE_S;

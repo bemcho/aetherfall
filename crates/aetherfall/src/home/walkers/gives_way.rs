@@ -279,7 +279,7 @@ impl Sidestep {
 }
 
 fn walks(moment: &Moment) -> bool {
-    moment.state.speed_mps > 0.0 && moment.state.activity != Activity::Play
+    moment.state.is_on_the_way()
 }
 
 fn to_the_right([ahead_east, ahead_south]: Point) -> Vec2 {

@@ -189,6 +189,13 @@ pub struct LifeState {
     pub gait: Gait,
 }
 
+impl LifeState {
+    /// Whether the walker is on the way somewhere. Whoever plays stays about where they are.
+    pub fn is_on_the_way(&self) -> bool {
+        self.speed_mps > 0.0 && self.activity != Activity::Play
+    }
+}
+
 /// `table.ron`'s `walkers.life`. Shares are thousandths and ranges run from low to high.
 ///
 /// The heights, builds and `people_scale` are those of the Table's old figures. Residents are drawn
