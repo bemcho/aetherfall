@@ -143,12 +143,22 @@ struct Source {
 struct Held {
     mesh: SolidMesh,
     houses: Vec<Vec3>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    faces: Vec<[Vec3; 3]>,
+}
+
+#[derive(Debug)]
+struct TileGeometry {
+    mesh: SolidMesh,
+    // Keep exactly the checked triangles that the capsule walks on, including placed houses.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    faces: Vec<[Vec3; 3]>,
 }
 
 struct Coming {
     tile: Tile,
     houses: Vec<Vec3>,
-    read: Task<Result<SolidMesh, GroundError>>,
+    read: Task<Result<TileGeometry, GroundError>>,
 }
 
 /// Why a body can or cannot walk at a place.
@@ -673,6 +683,37 @@ impl Ground {
         Some(&self.held.get(&self.tile_of(at)?)?.mesh)
     }
 
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn nearby_faces(
+        &self,
+        at: Vec3,
+        radius: f32,
+        mut include: impl FnMut(&[[Vec3; 3]]),
+    ) {
+        let Some(tile) = self.tile_of(at) else { return };
+        let mut visit = |tile| {
+            if let Some(held) = self.held.get(&tile) {
+                include(&held.faces);
+            }
+        };
+        match tile {
+            // The interior replaces the exterior in this volume, including the doorway.
+            Tile::Rooms => visit(tile),
+            Tile::Cell(cell) => {
+                for next in cell.and_round_it(READ_RINGS) {
+                    let low = Vec2::new(next.east as f32, next.south as f32) * self.cell_units;
+                    if at
+                        .xz()
+                        .distance(at.xz().clamp(low, low + Vec2::splat(self.cell_units)))
+                        <= radius
+                    {
+                        visit(Tile::Cell(next));
+                    }
+                }
+            }
+        }
+    }
+
     fn take_the_finished_read(&mut self) {
         let Some(coming) = &mut self.coming else {
             return;
@@ -683,7 +724,15 @@ impl Ground {
         let (tile, houses) = (coming.tile, mem::take(&mut coming.houses));
         self.coming = None;
         match outcome {
-            Ok(mesh) => self.take(tile, Held { mesh, houses }),
+            Ok(read) => self.take(
+                tile,
+                Held {
+                    mesh: read.mesh,
+                    houses,
+                    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                    faces: read.faces,
+                },
+            ),
             Err(GroundError::Greenhouse(error)) => self.lose_the_greenhouse(&error),
             Err(error) => {
                 if let Some(source) = self.sources.get(&tile) {
@@ -943,13 +992,17 @@ fn read_tile(
     register: &str,
     root: f32,
     built: Option<&Built>,
-) -> Result<SolidMesh, GroundError> {
+) -> Result<TileGeometry, GroundError> {
     let mut faces = read_faces(source, register, root)?;
     if let Some(built) = built {
         let stone = built.faces(register);
         faces.extend(stone.map_err(|error| GroundError::Greenhouse(Box::new(error)))?);
     }
-    SolidMesh::new(&faces).map_err(GroundError::Mesh)
+    Ok(TileGeometry {
+        mesh: SolidMesh::new(&faces).map_err(GroundError::Mesh)?,
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        faces,
+    })
 }
 
 fn read_faces(source: &Source, register: &str, root: f32) -> Result<Vec<[Vec3; 3]>, GroundError> {

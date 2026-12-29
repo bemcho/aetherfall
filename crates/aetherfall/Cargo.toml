@@ -34,6 +34,11 @@ gt_stream = { workspace = true }
 gt_surface = { workspace = true }
 png = { workspace = true }
 
+# The on-foot trial owns a private physics world. Battles never install its plugins.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+avian3d = { workspace = true, optional = true }
+gt_ragdoll = { workspace = true, optional = true }
+
 # The free space of the disk a film is written to (`capture.rs`) and the limit of open files
 # (`main.rs`).
 [target.'cfg(unix)'.dependencies]
@@ -49,3 +54,4 @@ wesl = "0.6.0"
 
 [features]
 dev = ["bevy/dynamic_linking", "bevy/file_watcher"]
+walk-ragdoll = ["dep:avian3d", "dep:gt_ragdoll"]

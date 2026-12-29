@@ -1,0 +1,369 @@
+//! A private fixed-rate Avian world. Advancing Home's shared Fixed clock would also
+//! advance the battle and calendar. Nothing in this world belongs to a saved Month.
+use std::time::Duration;
+
+use avian3d::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*, time::TimeUpdateStrategy};
+use gt_ragdoll::RiseStep;
+
+use super::super::{Footing, HomeLook, People, people::Post, rooms::House, walker::Posture};
+use super::{
+    Launch, OnFoot, Skin, Stone,
+    body::Body,
+    drive::Drive,
+    heading,
+    recovery::Recovery,
+    terrain::{Street, Terrain},
+};
+
+const TICK: Duration = Duration::from_nanos(8_333_333);
+const STEP: f32 = 1. / 120.;
+
+#[derive(Default)]
+pub(in super::super) struct Stage {
+    player: Option<Entity>,
+    previous: Option<Vec<Transform>>,
+    fall: Option<Fall>,
+}
+
+pub(super) struct Fall {
+    pub app: App,
+    pub body: Body,
+    pub drive: Drive,
+    pub terrain: Terrain,
+    recovery: Recovery,
+    safe: Vec3,
+    left: f32,
+    age: f32,
+    touched: bool,
+    speed: f32,
+}
+
+#[derive(SystemParam)]
+pub(super) struct View<'w> {
+    stone: Option<Res<'w, Stone>>,
+    house: Option<Res<'w, House>>,
+    look: Option<Res<'w, HomeLook>>,
+    time: Res<'w, Time<Real>>,
+}
+
+impl View<'_> {
+    fn street<'a>(&'a self, walk: &OnFoot, people: &People) -> Option<Street<'a>> {
+        let stone = self.stone.as_deref()?;
+        let root = self
+            .look
+            .as_ref()
+            .map(|look| Vec3::Y * look.table.root_height_m());
+        let closed_gate = root.filter(|_| {
+            self.house
+                .as_ref()
+                .is_some_and(|h| !h.lets_a_body_through())
+        });
+        let near = walk.rules.scale.metres(4.);
+        let posts = people
+            .iter()
+            .filter(|&(_, _, pose, shown)| {
+                *shown != Visibility::Hidden
+                    && pose.translation.distance_squared(walk.walker.feet) < near * near
+            })
+            .flat_map(|(person, state, pose, _)| Post::row_of(person, state, pose))
+            .collect();
+        Some(Street {
+            stone,
+            rules: walk.rules,
+            posts,
+            closed_gate,
+        })
+    }
+}
+
+/// Run after clip evaluation on every frame, including a paused picture where the
+/// animation plugin might have put its unmodified locals back.
+pub(super) fn pose(
+    mut stage: NonSendMut<Stage>,
+    walk: Option<ResMut<OnFoot>>,
+    skins: Query<&Skin>,
+    view: View,
+    mut entities: ParamSet<(Query<&mut Transform>, People)>,
+) {
+    let Some(mut walk) = walk else {
+        if stage.player.is_some() {
+            *stage = Stage::default();
+        }
+        return;
+    };
+    if stage.player != Some(walk.figure) {
+        *stage = Stage {
+            player: Some(walk.figure),
+            ..default()
+        };
+    }
+    let Ok(skin) = skins.get(walk.figure) else {
+        return;
+    };
+    let Some(mut clip) = skin.read(&entities.p0()) else {
+        walk.walker.balance.ready = false;
+        if stage.fall.is_some() {
+            walk.leave = true;
+        }
+        return;
+    };
+    let dt = if walk.active {
+        view.time.delta_secs().min(0.25)
+    } else {
+        0.
+    };
+    if !walk.walker.balance.down() {
+        if !walk.active {
+            stage.previous = None;
+            return;
+        }
+        skin.loading(&mut clip, walk.walker.balance, walk.walker.facing);
+        skin.write(&mut entities.p0(), &clip);
+        stage.previous = Some(clip);
+        return;
+    }
+    let Some(street) = view.street(&walk, &entities.p1()) else {
+        walk.leave = true;
+        return;
+    };
+    let actor = walk.figure;
+    if let Some(launch) = walk.walker.balance.launch.take() {
+        let root =
+            super::super::figure_place(walk.walker.feet, walk.walker.facing, walk.walker.slope, 1.);
+        stage.fall = Fall::new(
+            skin,
+            &street,
+            launch,
+            root,
+            &clip,
+            stage.previous.as_deref(),
+            dt,
+        );
+        stage.previous = None;
+        if stage.fall.is_none() {
+            walk.walker.balance.finish();
+            return;
+        }
+        walk.walker.posture = Posture::Crouched;
+        walk.walker.velocity_m_s = Vec2::ZERO;
+        walk.walker.slope = default();
+    }
+    let Some(fall) = stage.fall.as_mut() else {
+        walk.walker.balance.finish();
+        return;
+    };
+    let intent = heading(walk.steering, walk.eye.way_yaw()).extend(0.).xzy();
+    let w = &mut walk.walker;
+    w.balance.impact = None;
+    let result = fall.advance(skin, &street, w, &clip, intent, dt);
+    let mut transforms = entities.p0();
+    if result == Outcome::Unsafe {
+        // A missing piece of ground, a non-finite solve or deep water uses the same
+        // recovery as a failed jump, but never inside a newly occupied standing spot.
+        if let Some(at) = street.supported(fall.safe, Posture::Standing) {
+            w.feet = at;
+            w.posture = Posture::Standing;
+            w.balance.finish();
+            if let Ok(mut root) = transforms.get_mut(actor) {
+                *root = super::super::figure_place(
+                    at,
+                    w.facing,
+                    w.slope,
+                    street.rules.scale.metres(1.),
+                );
+            }
+        } else {
+            walk.leave = true;
+        }
+        stage.fall = None;
+        return;
+    }
+    fall.display(actor, skin, &mut transforms);
+    if result == Outcome::Up {
+        w.balance.finish();
+        stage.fall = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Down,
+    Up,
+    Unsafe,
+}
+
+fn physics(gravity: f32) -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin, PhysicsPlugins::default()))
+        .insert_resource(Time::<Fixed>::from_duration(TICK))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+        .insert_resource(SubstepCount(6))
+        .insert_resource(Gravity(Vec3::NEG_Y * gravity));
+    app.finish();
+    app.cleanup();
+    app.update();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+    app
+}
+
+impl Fall {
+    pub fn new(
+        skin: &Skin,
+        street: &Street,
+        launch: Launch,
+        actor: Transform,
+        clip: &[Transform],
+        previous: Option<&[Transform]>,
+        dt: f32,
+    ) -> Option<Self> {
+        let mut app = physics(street.rules.jump.gravity_m_s2());
+        let world = app.world_mut();
+        let terrain = Terrain::spawn(world, street, actor.translation)?;
+        let mut body = skin.copy_into(world)?;
+        world.get_mut::<Transform>(body.root)?.rotation = actor.rotation;
+        let mut local = clip.to_vec();
+        skin.fit_hinges(&mut local);
+        body.set(world, &local);
+        body.rig
+            .activate(world, launch.velocity, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+        let drive = Drive::start(world, &body, skin, launch, previous, dt);
+        info!(
+            "Walk fall: {} active parts, {:.2} m/s",
+            body.bodies().count(),
+            launch.velocity.length()
+        );
+        Some(Self {
+            app,
+            body,
+            drive,
+            terrain,
+            recovery: default(),
+            safe: launch.safe,
+            left: 0.,
+            age: 0.,
+            touched: false,
+            speed: launch.velocity.length(),
+        })
+    }
+
+    pub fn advance(
+        &mut self,
+        skin: &Skin,
+        street: &Street,
+        w: &mut super::Walker,
+        goal: &[Transform],
+        intent: Vec3,
+        dt: f32,
+    ) -> Outcome {
+        if dt <= 0. {
+            return Outcome::Down;
+        }
+        if self
+            .terrain
+            .update(self.app.world_mut(), street, w.feet)
+            .is_none()
+        {
+            return Outcome::Unsafe;
+        }
+        self.left += dt.min(8. * STEP);
+        while self.left + 1e-7 >= STEP {
+            self.left = (self.left - STEP).max(0.);
+            self.age += STEP;
+            if let Some(rise) = &mut self.recovery.rising {
+                match rise.advance(
+                    &self.body,
+                    self.app.world_mut(),
+                    &self.terrain,
+                    street,
+                    STEP,
+                ) {
+                    RiseStep::Reached => {
+                        w.feet = rise.feet;
+                        w.facing = rise.facing;
+                        w.posture = Posture::Crouched;
+                        info!("Walk fall: control after {:.3} s", self.age);
+                        return Outcome::Up;
+                    }
+                    RiseStep::Approaching => continue,
+                    RiseStep::Blocked => {
+                        // Re-enter at the last clear pose. Never replay the original impact.
+                        let world = self.app.world_mut();
+                        self.body.rig.activate(
+                            world,
+                            Vec3::ZERO,
+                            Vec3::ZERO,
+                            Vec3::ZERO,
+                            Vec3::ZERO,
+                        );
+                        let still = Launch {
+                            velocity: Vec3::ZERO,
+                            shove: Vec3::ZERO,
+                            safe: self.safe,
+                        };
+                        self.drive = Drive::start(world, &self.body, skin, still, None, 0.);
+                        self.recovery = default();
+                    }
+                }
+            }
+            if self.tick(street, w, goal, intent).is_none() {
+                return Outcome::Unsafe;
+            }
+        }
+        if self.recovery.rising.is_none() {
+            self.body
+                .rig
+                .write_pose(self.app.world_mut(), self.left / STEP);
+        }
+        Outcome::Down
+    }
+
+    fn tick(
+        &mut self,
+        street: &Street,
+        w: &mut super::Walker,
+        goal: &[Transform],
+        intent: Vec3,
+    ) -> Option<()> {
+        let space = self.terrain.space;
+        let world = self.app.world_mut();
+        let supported = self.body.support(world);
+        self.drive.step(world, intent, supported, STEP);
+        self.app.update();
+        let world = self.app.world_mut();
+        self.body.rig.sample(world);
+        let hips = self.body.rig.hips(world)?.translation;
+        let at = space.city(hips);
+        if !at.is_finite() || hips.y < -12. || !street.stone.knows(at) {
+            return None;
+        }
+        let floor = street.stone.floor(at, 0.04 * space.unit, 1.35 * space.unit);
+        let feet = at.with_y(floor.map_or(at.y - 0.65 * space.unit, |(h, _)| h));
+        if street.stone.is_in_deep_water(feet, street.rules.limits()) {
+            return None;
+        }
+        w.feet = feet;
+        if self.body.support(world) && !self.touched {
+            self.touched = true;
+            w.balance.impact = Some((feet, (0.38 + 0.10 * self.speed).min(1.1)));
+        }
+        let quiet = !w.balance.held && self.body.support(world) && self.drive.core_quiet(world);
+        if self.recovery.supported(hips, quiet, STEP) {
+            self.recovery
+                .begin(&mut self.body, world, &self.terrain, street, goal);
+        }
+        Some(())
+    }
+
+    fn display(&self, actor: Entity, skin: &Skin, transforms: &mut Query<&mut Transform>) {
+        let world = self.app.world();
+        let root = world.get::<Transform>(self.body.root).unwrap();
+        let space = self.terrain.space;
+        if let Ok(mut shown) = transforms.get_mut(actor) {
+            *shown = Transform::from_translation(space.city(root.translation))
+                .with_rotation(root.rotation)
+                .with_scale(Vec3::splat(space.unit));
+        }
+        skin.write(transforms, &self.body.pose(world));
+    }
+}

@@ -607,6 +607,11 @@ fn bind(
     roots: Query<(Entity, &WorldInstance, &PendingRig)>,
     players: Query<(), With<AnimationPlayer>>,
     skins: Query<(), With<SkinnedMesh>>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))] joints: Query<(
+        &Name,
+        &Transform,
+        &ChildOf,
+    )>,
 ) {
     for (root, instance, rig) in &roots {
         if !spawner.instance_is_ready(**instance) {
@@ -645,6 +650,17 @@ fn bind(
             None => "without a crouch, rolls, a crawl and a jump, so it stays upright",
         };
         info!("Walk figure: {}, {run}, {crouch}", rig.figure.file());
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if rig.figure.has_every_move() {
+            let bones = spawner.iter_instance_entities(**instance);
+            if let Some(skin) = super::ragdoll::Skin::bind(bones, &joints, rig.figure.scale()) {
+                commands.entity(walk.figure).insert(skin);
+                walk.walker.balance.ready = true;
+                info!("Walk figure: active ragdoll ready");
+            } else {
+                warn!("Walk figure: no matching physical rig. Keeping ordinary landings.");
+            }
+        }
         walk.walker.has_climb = rig.clips.climb.is_some();
         if walk.walker.has_climb {
             info!("Walk figure: ClimbUp ready");

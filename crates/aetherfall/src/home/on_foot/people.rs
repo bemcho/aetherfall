@@ -63,6 +63,15 @@ pub(super) struct Post {
 }
 
 impl Post {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn cylinder(self) -> (Vec3, f32, f32) {
+        (
+            Vec3::new(self.at.x, (self.top + self.soles) * 0.5, self.at.y),
+            self.radius,
+            self.top - self.soles,
+        )
+    }
+
     /// The posts of somebody whose feet are at `stands`. A dog is longer than wide, and whoever sits
     /// is behind the place where they stood.
     pub(super) fn row_of(

@@ -43,6 +43,8 @@ pub(in super::super) fn obstacle(height: f32, depth: f32, drop: f32) -> Vec<Face
 pub(in super::super) fn stone(faces: &[Face]) -> Stone {
     Stone::Square(Square {
         mesh: SolidMesh::new(faces).unwrap(),
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        faces: faces.to_vec(),
         bounds: Rect::from_center_size(Vec2::ZERO, Vec2::splat(12.)),
         rooms: None,
     })

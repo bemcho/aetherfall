@@ -1,0 +1,19 @@
+(
+    // Metres, seconds, kilograms. The walk's CityScale converts only at the boundary.
+    mass_kg: 75.0,
+    fall_from_m: 2.2,
+    look_ahead_s: 0.14,
+    catch_m: 0.28,
+    catch_s: 0.32,
+    brace_s: 0.55,
+    settle_s: 0.22,
+    rise_s: 0.92,
+    // At rest Z gives way under gravity. Shift + Z tests a sideways shove.
+    shove_ns: 45.0,
+    // Peak torques in N m. The head and small end joints use lower caps.
+    trunk_nm: 48.0,
+    limb_nm: 23.0,
+    extremity_nm: 5.0,
+    stiffness: 85.0,
+    damping: 9.0,
+)

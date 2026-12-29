@@ -17,6 +17,15 @@ const HEIGHT: f32 = 28.7;
 const HIGH_FROM: f32 = 3.;
 /// From the glass to the front of the handles.
 const HALF_DEPTH: f32 = 1.6;
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+pub(super) fn closed_solid() -> (Vec3, Vec3) {
+    let [west, east] = GATEWAY.vertices;
+    (
+        GATEWAY.center() + Vec3::Y * (0.5 * HEIGHT),
+        Vec3::new(east.x - west.x, HEIGHT, 2. * HALF_DEPTH),
+    )
+}
 /// How far the box of the opening reaches past the leaves' frame. The stone round it is the city's
 /// and the rooms' models, not this frame: a sky drawn that need not be costs one picture's time, a
 /// sky that is missing beside a jamb is seen.

@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 bevy = { version = "0.20.1", default-features = false }
+avian3d = { version = "=0.8.0", default-features = false, features = ["3d", "parry-f32", "xpbd_joints"] }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 sha2 = "0.10"
@@ -38,6 +39,7 @@ gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "5fa5935d
 gt_splash = { git = "https://github.com/bemcho/rust-game-template", rev = "5fa5935d5eb1cc86503e2abe2db159f7f815c834" }
 gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "5fa5935d5eb1cc86503e2abe2db159f7f815c834" }
 gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "5fa5935d5eb1cc86503e2abe2db159f7f815c834" }
+gt_ragdoll = { git = "https://github.com/bemcho/rust-game-template", rev = "5fa5935d5eb1cc86503e2abe2db159f7f815c834" }
 gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "5fa5935d5eb1cc86503e2abe2db159f7f815c834" }
 gt_stream = { git = "https://github.com/bemcho/rust-game-template", rev = "5fa5935d5eb1cc86503e2abe2db159f7f815c834" }
 gt_surface = { git = "https://github.com/bemcho/rust-game-template", rev = "5fa5935d5eb1cc86503e2abe2db159f7f815c834" }

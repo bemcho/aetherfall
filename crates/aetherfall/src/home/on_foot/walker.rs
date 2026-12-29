@@ -138,7 +138,7 @@ impl WalkRules {
         self.body_in(Posture::Standing)
     }
 
-    fn body_in(self, posture: Posture) -> BodySize {
+    pub(super) fn body_in(self, posture: Posture) -> BodySize {
         let height_m = match posture {
             Posture::Standing | Posture::InTheAir(_) | Posture::Climbing(_) => self.height_m,
             // As high as the crouch, so that whoever gets up from a roll fits there.
@@ -210,7 +210,7 @@ pub(super) fn turn_between(from: f32, to: f32) -> f32 {
 }
 
 /// The level direction that the keys mean, of length 1, or nothing.
-fn heading(steering: Steering, view_yaw: f32) -> Vec2 {
+pub(super) fn heading(steering: Steering, view_yaw: f32) -> Vec2 {
     let local = Vec2::new(steering.right, -steering.forward).normalize_or_zero();
     Vec2::from_angle(-view_yaw).rotate(local)
 }
@@ -254,6 +254,8 @@ fn changed_pace(from: Vec2, wanted: Vec2, rules: &WalkRules, seconds: f32) -> (V
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Walker {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) balance: super::ragdoll::Balance,
     pub(super) feet: Vec3,
     pub(super) facing: f32,
     pub(super) walked_m: f32,

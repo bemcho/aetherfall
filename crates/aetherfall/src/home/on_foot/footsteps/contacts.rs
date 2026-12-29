@@ -119,6 +119,18 @@ impl Personal {
         out: &mut Vec<Contact>,
     ) {
         let walker = &walk.walker;
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if walker.balance.down() {
+            self.last = None;
+            if let Some((at, gain)) = walker.balance.impact {
+                out.push(Contact {
+                    at,
+                    ground: surface_at(at - root),
+                    gain,
+                });
+            }
+            return;
+        }
         let marks = walk.rules.foot_plants;
         let (phase, run) = gait.unwrap_or_default();
         let (plants_at, gain) = match walker.posture {

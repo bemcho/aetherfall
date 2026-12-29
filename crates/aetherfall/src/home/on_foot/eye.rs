@@ -76,6 +76,8 @@ pub(super) struct Eye {
     aside: Gaze,
     /// The distance that the wheel has chosen.
     pub(super) arm_m: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    outside_for_fall: bool,
     /// How much of it the room allows, where the person is in one.
     room_m: Option<f32>,
     limited_m: Option<f32>,
@@ -113,7 +115,14 @@ impl Eye {
     }
 
     fn reach_m(&self) -> f32 {
-        self.arm_m.min(self.room_m.unwrap_or(f32::INFINITY))
+        let wanted = self.arm_m;
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        let wanted = if self.outside_for_fall {
+            wanted.max(2.6)
+        } else {
+            wanted
+        };
+        wanted.min(self.room_m.unwrap_or(f32::INFINITY))
     }
 
     fn keeps_close(&self) -> bool {
@@ -271,6 +280,10 @@ impl Eye {
     }
 
     pub(super) fn hides_figure(&self) -> bool {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.outside_for_fall {
+            return self.limited_m.unwrap_or(self.reach_m()) < 0.6;
+        }
         self.limited_m.unwrap_or(self.arm_m) < 0.6 || self.arm_m < 0.6
     }
 }
@@ -309,6 +322,15 @@ pub(super) fn place(
     };
     let reduced = reduced.is_some_and(|motion| motion.on());
     let wanted_m = walk.rules.eye_height_m(walk.walker.posture);
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let wanted_m = {
+        walk.eye.outside_for_fall = walk.walker.balance.down();
+        if walk.eye.outside_for_fall {
+            0.65
+        } else {
+            wanted_m
+        }
+    };
     let height_m = walk.eye.follow_height(wanted_m, seconds, reduced);
     let eyes = walk.walker.feet + Vec3::Y * scale.metres(height_m);
     let behind_m = walk.eye.trail(walk.walker.flown_up_m, seconds, reduced);
