@@ -60,6 +60,17 @@ impl Skin {
     ) {
         let legs = self.layout().legs;
         let ankles = legs.map(|leg| self.joint(local, leg[2]));
+        // While the jump clip is still visible, keep its bend plane.
+        // Pointing both knees straight ahead on the first grounded
+        // picture can move a bent knee sideways faster than the ankle.
+        let knees = legs.map(|leg| {
+            if phase.jump <= 0. {
+                return Vec3::Z;
+            }
+            let pole = self.knee_pole(local, leg);
+            let flex = smooth(pole.z / 0.06);
+            Vec3::Z.lerp(pole.normalize_or_zero(), smooth(phase.jump) * flex)
+        });
         let mut load = *balance;
         let mut settle = smooth(phase.idle * 1.6);
         let mut plant = 0.;
@@ -85,7 +96,7 @@ impl Skin {
             balance.lead_foot = usize::from(ankles[1].translation.z > ankles[0].translation.z);
         }
         self.loading(local, load, yaw);
-        if settle <= 0. {
+        if settle <= 0. && phase.jump <= 0. {
             return;
         }
         for (i, (leg, ankle)) in legs.into_iter().zip(ankles).enumerate() {
@@ -100,7 +111,7 @@ impl Skin {
                 local,
                 leg,
                 goal,
-                Vec3::Z,
+                knees[i],
                 ankle.rotation.slerp(rest.rotation, plant),
             );
         }

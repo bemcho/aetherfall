@@ -18,6 +18,41 @@ fn over_lip(at: Vec3, edge: Vec2, phase: f32) -> Vec3 {
     at.lerp(goal, carrying)
 }
 
+/// A two-link reach fixes the elbow and wrist but leaves the roll around
+/// each bone unconstrained. Reaching overhead from an arm at the side
+/// can otherwise spin the sleeve almost half a turn.
+/// Align the elbow's bend plane with its own bind frame on both links.
+fn follow_elbow(
+    bind: &[Transform],
+    pose: &mut [Transform],
+    [upper, elbow, hand]: [usize; 3],
+    weight: f32,
+) {
+    let planes = |p: &[Transform]| {
+        let joint = p[elbow];
+        let normal = joint
+            .translation
+            .cross(joint.rotation * p[hand].translation);
+        let n = normal.try_normalize()?;
+        Some([n, joint.rotation.inverse() * n])
+    };
+    let (Some(rest), Some(current)) = (planes(bind), planes(pose)) else {
+        return;
+    };
+    let turn = |child: usize, link: usize| {
+        let axis = pose[child].translation.normalize();
+        let (a, b) = (rest[link], current[link]);
+        let angle = axis.dot(a.cross(b)).atan2(a.dot(b));
+        Quat::from_axis_angle(axis, smooth(weight) * angle)
+    };
+    let (arm_roll, forearm_roll) = (turn(elbow, 0), turn(hand, 1));
+    // Undo each roll in the child. Both joint positions and the glove's
+    // orientation are unchanged, including at a partial grip.
+    pose[upper].rotation = (pose[upper].rotation * arm_roll).normalize();
+    pose[elbow].rotation = (arm_roll.inverse() * pose[elbow].rotation * forearm_roll).normalize();
+    pose[hand].rotation = (forearm_roll.inverse() * pose[hand].rotation).normalize();
+}
+
 impl Skin {
     pub(in super::super) fn arm_reach(&self) -> ArmReach {
         let shoulders = self.layout().arms.map(|arm| {
@@ -114,5 +149,42 @@ impl Skin {
         for (j, from) in arm.into_iter().zip(old) {
             local[j].rotation = from.slerp(local[j].rotation, blend).normalize();
         }
+        follow_elbow(&self.bind, local, arm, weight);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn elbow_roll_preserves_the_grip_through_the_whole_reach() {
+        let bind = [
+            Transform::IDENTITY,
+            Transform::from_xyz(0., -0.31, 0.),
+            Transform::from_xyz(0., -0.25, 0.11),
+        ];
+        let mut wound = bind;
+        wound[0].rotation = Quat::from_rotation_y(2.15);
+        wound[1].rotation = wound[0].rotation.inverse() * Quat::from_rotation_x(-0.74);
+        wound[2].rotation = Quat::from_rotation_x(-1.28);
+        let elbow = wound[0] * wound[1];
+        let palm = elbow * wound[2];
+        for weight in [0., 0.35, 0.80, 1.] {
+            let mut shown = wound;
+            follow_elbow(&bind, &mut shown, [0, 1, 2], weight);
+            let held = shown[0] * shown[1];
+            let after = held * shown[2];
+            assert!(held.translation.distance(elbow.translation) < 1e-5);
+            assert!(after.translation.distance(palm.translation) < 1e-5);
+            assert!(after.rotation.dot(palm.rotation).abs() > 0.99999);
+            if weight == 1. {
+                assert!(shown[0].rotation.dot(bind[0].rotation).abs() > 0.99999);
+            }
+        }
+        let mut straight = bind;
+        straight[2].translation.z = 0.;
+        let before = straight;
+        follow_elbow(&bind, &mut straight, [0, 1, 2], 1.);
+        assert_eq!(straight, before);
     }
 }

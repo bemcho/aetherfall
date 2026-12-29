@@ -32,6 +32,7 @@ pub(super) use motion::MotionSource;
 #[derive(Clone, Copy, Default)]
 pub(super) struct ContactPhase {
     pub(super) idle: f32,
+    pub(super) jump: f32,
     pub(super) phase: f32,
     pub(super) moving: f32,
     pub(super) prone: f32,

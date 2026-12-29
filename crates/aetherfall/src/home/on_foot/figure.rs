@@ -545,6 +545,7 @@ impl Gait {
     pub(super) fn contact_phase(&self) -> super::ragdoll::ContactPhase {
         super::ragdoll::ContactPhase {
             idle: self.weights().idle,
+            jump: 1. - self.jump.leaves(),
             phase: self.phase,
             moving: self.weight,
             prone: self.lain * self.on_foot(),
