@@ -187,7 +187,7 @@ impl Aim {
         }
     }
 
-    fn from_the_way(self, facing: Point) -> Vec2 {
+    fn offset(self, facing: Point) -> Vec2 {
         self.right.unwrap_or_else(|| to_the_right(facing)) * self.right_m
     }
 }
@@ -215,7 +215,7 @@ impl Sidestep {
         } else {
             0.0
         };
-        let to_go = self.aim.from_the_way(moment.facing) - self.by;
+        let to_go = self.aim.offset(moment.facing) - self.by;
         let left_m = to_go.length();
         let gain_m_s2 = rules.slant * residents.pace_m_s / EASES_FOR_S;
         let wanted_m_s = (rules.slant * speed_m_s).min((2.0 * gain_m_s2 * left_m).sqrt());
@@ -1402,8 +1402,6 @@ pub(in crate::home) mod tests {
     /// round a corner, as on a [`Route`].
     #[derive(Clone, Copy)]
     struct RoundACorner {
-        /// How far to the right of the middle each walks.
-        files_m: &'static [f32],
         /// 1 to the east, -1 to the west.
         turns_right: f32,
     }
@@ -1511,10 +1509,7 @@ pub(in crate::home) mod tests {
         const ABREAST: &[f32] = &[-0.35, 0.35];
         for (files_m, beyond_m) in [(ALONE, 0.7), (ALONE, 1.0), (ABREAST, 0.7), (ABREAST, 0.9)] {
             for turns_right in [1.0, -1.0] {
-                let party = RoundACorner {
-                    files_m,
-                    turns_right,
-                };
+                let party = RoundACorner { turns_right };
                 let stands_at = Vec2::new(turns_right * beyond_m, 0.0);
                 let at = |file_m, walked_m| party.at(file_m, walked_m);
                 let into_m = walk_past_the_player(files_m, at, stands_at).into_the_player_m;
