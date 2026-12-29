@@ -115,6 +115,60 @@ fn a_fence_gap_low_roof_tall_wall_or_crouch_has_no_automatic_way_up() {
     assert_eq!(w.posture, Posture::Standing);
 }
 
+/// The far edge is less than one metre from the end of the climb.
+/// Holding the original input must be enough to walk straight off it.
+#[test]
+fn held_forward_carries_the_player_off_the_top_but_releasing_leaves_them_there() {
+    let rules = WalkRules::in_metres();
+    let height = 1.05;
+    let width = 1.65;
+    let ledge = stone(&obstacle(height, width, 1.90));
+    for rate in [20, 60, 144] {
+        let dt = 1. / rate as f32;
+        for keep in [false, true] {
+            let mut w = ready();
+            w.balance.ready = true;
+            let mut on_top = false;
+            let mut over = false;
+            for _ in 0..4 * rate {
+                let keys = if on_top && !keep {
+                    Steering::default()
+                } else {
+                    forward()
+                };
+                w.follow_keys(keys, 0., &ledge, &rules);
+                let way = w.pace(keys, 0., ANY_VELOCITY, &rules, dt);
+                w.step(&ledge, way, &rules, dt);
+                if matches!(w.posture,Posture::Climbing(c) if c.landed()) {
+                    on_top = true;
+                }
+                if let Posture::InTheAir(fall) = w.posture {
+                    assert!(on_top && keep && fall.rises_m_s <= 0., "{w:?}");
+                    assert!(
+                        w.feet.z <= -(FRONT + width) + 0.01 && w.velocity_m_s.y < -1.,
+                        "{w:?}"
+                    );
+                    let before = w.feet;
+                    let travel = w.velocity_m_s * dt;
+                    w.step(&ledge, travel, &rules, dt);
+                    assert!(
+                        w.feet.z < before.z && w.feet.y <= before.y,
+                        "lost the stride {w:?}"
+                    );
+                    over = true;
+                    break;
+                }
+            }
+            assert!(on_top, "did not reach the upper surface at {rate} Hz");
+            assert_eq!(over, keep, "{rate} Hz {w:?}");
+            if !keep {
+                assert_eq!(w.posture, Posture::Standing);
+                assert!((w.feet.y - height).abs() < 0.005 && w.feet.z > -(FRONT + width));
+            }
+        }
+    }
+}
+
 #[test]
 fn manual_space_keeps_the_higher_hand_climb_and_the_right_to_jump() {
     for (height, climb) in [(0.56, false), (1.05, true), (1.35, true), (1.55, false)] {
