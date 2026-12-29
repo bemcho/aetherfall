@@ -320,7 +320,10 @@ class Installation(unittest.TestCase):
             if prompt:
                 answered = prompt.end()
                 reply = next((reply for key, reply in answers.items() if key in prompt[0]), "")
-                os.write(master, reply if isinstance(reply, bytes) else f"{reply}\n".encode())
+                if isinstance(reply, signal.Signals):
+                    process.send_signal(reply)
+                else:
+                    os.write(master, reply if isinstance(reply, bytes) else f"{reply}\n".encode())
 
     def install_without_terminal(self, *options, script=None, cwd=None):
         process = self.start(self.command(options, script), "", cwd=cwd or self.scratch / "elsewhere",
@@ -971,6 +974,16 @@ class CleaningUp(Installation):
         self.assertTrue(run.terminal_reads_lines)
         self.assertTrue(all(self.what_is_left().values()), run.output)
         self.assertEqual(self.snapshot(), self.protected, run.output)
+
+    def test_signalling_only_the_installer_at_a_question_releases_the_lock(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(signal=sig):
+                run = self.install(answers={ARCHIVE_QUESTION: sig})
+                self.assertEqual(run.code, 128 + sig, run.output)
+                self.assertFalse((self.data / ".install-lock").exists())
+                self.assertTrue(run.terminal_reads_lines)
+                self.assertTrue(all(self.what_is_left().values()), run.output)
+                self.assertEqual(self.snapshot(), self.protected, run.output)
 
     def test_a_lock_of_another_run_keeps_the_downloaded_files(self):
         (self.data / ".install-lock").mkdir()

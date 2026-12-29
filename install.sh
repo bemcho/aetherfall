@@ -36,6 +36,10 @@ finish() {
     status=$?
     # A closed window sends its signal twice, and the second one would stop this.
     trap '' HUP INT TERM
+    if [ -n "$prompt_reader" ]; then
+        kill -TERM "$prompt_reader" 2>/dev/null || :
+        wait "$prompt_reader" 2>/dev/null || :
+    fi
     release_lock
     [ -z "$temporary" ] || rm -f -- "${temporary:?}"
     restore_terminal
@@ -98,19 +102,24 @@ discard_typed_input() {
     return "$discarded"
 }
 
-# Keep the prompt and the read in the same foreground subshell. A single
-# Ctrl+C can then end the read even between the prompt and the blocking
-# system call. The parent owns the exit trap and releases the install lock.
-read_yes() (
-    trap - INT HUP TERM
+# A signal just as the shell enters read can leave it waiting for a key.
+# Waiting on the reader lets the installer run its traps immediately, even
+# when only the installer received the signal. Only an explicit yes succeeds.
+read_yes() {
     printf '%s [y/N] ' "$1" > /dev/tty
-    answer=
-    read -r answer < /dev/tty || return 1
-    case $answer in
-        [Yy] | [Yy][Ee][Ss]) return 0 ;;
-    esac
-    return 1
-)
+    (
+        read -r answer < /dev/tty || exit 1
+        case $answer in
+            [Yy] | [Yy][Ee][Ss]) exit 0 ;;
+            *) exit 1 ;;
+        esac
+    ) &
+    prompt_reader=$!
+    reply_status=0
+    wait "$prompt_reader" || reply_status=$?
+    prompt_reader=
+    return "$reply_status"
+}
 
 ask() {
     [ "$terminal" = yes ] || return 1
@@ -768,6 +777,7 @@ main() {
     unset CDPATH
     temporary=
     lock_held=
+    prompt_reader=
     terminal_settings=
     trap finish EXIT
     trap 'exit 129' HUP
