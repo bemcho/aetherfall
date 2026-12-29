@@ -1066,6 +1066,10 @@ fn garden_switch_cancelled_by_off_drops_the_pending_files() {
     choose(&mut app, GardenChoice::Off);
     app.update();
     assert!(app.world().resource::<GardenState>().shared.is_none());
+    assert!(matches!(
+        app.world().resource::<GardenState>().release,
+        ReleaseCheck::NotAsked
+    ));
     assert_the_city_is_as_it_was(&mut app);
     request_profile(&mut app, StartupGraphics::Full);
     fit(&mut app);

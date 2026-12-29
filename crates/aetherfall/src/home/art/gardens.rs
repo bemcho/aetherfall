@@ -116,7 +116,7 @@ pub(super) use self::warming::three_corners;
 use self::{
     far::FarGreen,
     layout::{
-        GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
+        GardenError, GardenRelease, Tier, discover_gardens_folder, read_for_planting, species_file,
     },
     planting::{GardenChunk, GardenSpecies, MeshRequests},
     swap::{CloseLoad, Fitted, GardenScenes, Superseded},
@@ -276,7 +276,7 @@ struct GardenBed(GardenChoice);
 /// The release is checked again when switching between a reduced and a full layout.
 enum ReleaseCheck {
     NotAsked,
-    Checking(Task<Result<GardenRelease, GardenError>>),
+    Checking(Task<Result<(GardenRelease, CloseLoad), GardenError>>),
     Ready(Box<GardenRelease>),
     Refused(GardenError),
 }
@@ -288,8 +288,6 @@ struct SharedFiles {
     manifest: [u8; 32],
     species: GardenSpecies,
     scenes: GardenScenes,
-    /// A fresh check of the close maps, usable only if the manifest still matches.
-    close: CloseLoad,
 }
 
 #[derive(Resource)]
@@ -571,8 +569,8 @@ fn read_the_gardens_row(
     mut state: ResMut<GardenState>,
     mut row: ResMut<GardenRow>,
     mut close: ResMut<CloseLoad>,
-    folder: Res<GardenFolder>,
-    (mut species, mut scenes): (ResMut<GardenSpecies>, ResMut<GardenScenes>),
+    mut species: ResMut<GardenSpecies>,
+    mut scenes: ResMut<GardenScenes>,
 ) {
     let value = settings
         .as_deref()
@@ -611,7 +609,6 @@ fn read_the_gardens_row(
                     manifest: release.manifest,
                     species: shared,
                     scenes: std::mem::take(&mut *scenes),
-                    close: CloseLoad::for_switch(&folder, release, choice),
                 })
             }
             _ => None,
@@ -701,6 +698,10 @@ fn drop_the_files(
     mut scenes: ResMut<GardenScenes>,
     samples: Query<Entity, With<PipelineSample>>,
 ) {
+    // A check left by a cancelled Ultra choice must not validate a subsequent visit.
+    if row.0 == GardenChoice::Off && matches!(state.release, ReleaseCheck::Checking(_)) {
+        state.release = ReleaseCheck::NotAsked;
+    }
     if state.shared.is_some()
         && (row.0 == GardenChoice::Off || matches!(&state.release, ReleaseCheck::Refused(_)))
     {
@@ -890,7 +891,11 @@ fn raise_the_line_once(alerts: &mut HomeAlerts, line: &str, day: Day) {
 }
 
 /// Starts the release check the first time the gardens are wanted.
-fn ask_for_the_release(folder: Res<GardenFolder>, mut state: ResMut<GardenState>) {
+fn ask_for_the_release(
+    folder: Res<GardenFolder>,
+    row: Res<GardenRow>,
+    mut state: ResMut<GardenState>,
+) {
     if !matches!(state.release, ReleaseCheck::NotAsked) {
         return;
     }
@@ -898,8 +903,15 @@ fn ask_for_the_release(folder: Res<GardenFolder>, mut state: ResMut<GardenState>
         Ok(path) => {
             let path = path.clone();
             let profile = state.profile;
+            let ultra = row.0 == GardenChoice::Ultra;
             ReleaseCheck::Checking(AsyncComputeTaskPool::get().spawn(async move {
-                read_release(&path).map(|release| release.for_profile(profile))
+                let mut close = CloseLoad::default();
+                let release = read_for_planting(&path, profile, |pins| {
+                    if ultra {
+                        close.start_maps(&path, pins);
+                    }
+                })?;
+                Ok((release, close))
             }))
         }
         Err(error) => refused(error.clone()),
@@ -921,7 +933,10 @@ fn finish_the_check(
     };
     let shared = state.shared.take();
     state.release = match checked {
-        Ok(release) => {
+        Ok((release, pending)) => {
+            if row.0 == GardenChoice::Ultra {
+                *close = pending;
+            }
             if let Some(shared) = shared
                 && shared.manifest == release.manifest
             {
@@ -932,9 +947,6 @@ fn finish_the_check(
                 );
                 *species = shared.species;
                 *scenes = shared.scenes;
-                if row.0 == GardenChoice::Ultra {
-                    *close = shared.close;
-                }
             }
             log_what_the_check_left_out(&release);
             ReleaseCheck::Ready(Box::new(release))
