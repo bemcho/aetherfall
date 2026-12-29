@@ -111,14 +111,19 @@ def require_named_materials(city, part):
         raise BakeError(f"{part['id']}: a piece without a material, water or not")
 
 
-def surfaces(faces, square, steepest):
-    """Every surface over a square's columns: column east and south, height.
-    `steepest` is the smallest upward share of a surface's normal that still counts."""
+def supporting_faces(faces, steepest):
+    """Keep faces whose normal has at least this vertical share, in either winding."""
     faces = faces.astype(float)
     a, b, c = faces.transpose(1, 0, 2)
     normal = np.cross(b - a, c - a)
     length = np.linalg.norm(normal, axis=1)
-    faces = faces[(np.abs(normal[:, 1]) >= steepest * length) & (length > 0)]
+    return faces[(np.abs(normal[:, 1]) >= steepest * length) & (length > 0)]
+
+
+def surfaces(faces, square, steepest):
+    """Every surface over a square's columns: column east and south, height.
+    `steepest` is the smallest upward share of a surface's normal that still counts."""
+    faces = supporting_faces(faces, steepest)
     plan = faces[:, :, [0, 2]]
     first = (square.west, square.north)
     low = np.maximum(np.ceil(plan.min(1) - PROBE), first).astype(int)
@@ -129,14 +134,20 @@ def surfaces(faces, square, steepest):
     step = np.arange(len(which)) - np.repeat(np.cumsum(copies) - copies, copies)
     east = low[which, 0] + step % span[which, 0]
     south = low[which, 1] + step // span[which, 0]
-    a, b, c = faces[which].transpose(1, 0, 2)
-    u, v, p = b - a, c - a, np.stack([east + PROBE, south + PROBE], 1) - a[:, [0, 2]]
+    inside, height = heights_at(faces[which], np.stack([east + PROBE, south + PROBE], 1))
+    return east[inside], south[inside], height[inside]
+
+
+def heights_at(faces, plan):
+    """Pair each supporting triangle with one (east, south) point. Ignore heights outside it."""
+    a, b, c = faces.transpose(1, 0, 2)
+    u, v, p = b - a, c - a, plan - a[:, [0, 2]]
     area = u[:, 0] * v[:, 2] - u[:, 2] * v[:, 0]
     s = (p[:, 0] * v[:, 2] - p[:, 1] * v[:, 0]) / area
     t = (u[:, 0] * p[:, 1] - u[:, 2] * p[:, 0]) / area
     inside = (s >= -1e-4) & (t >= -1e-4) & (s + t <= 1 + 1e-4)
     height = a[:, 1] + s * u[:, 1] + t * v[:, 1]
-    return east[inside], south[inside], height[inside]
+    return inside, height
 
 
 def fine_surfaces(faces, square, steepest):

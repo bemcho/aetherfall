@@ -11,9 +11,9 @@ here as in the bake: look at a new city's pools by eye.
 
 The body stands on a floor of at most 45 degrees where there is room for it between a step's height
 and its own: no stone there nearer to its middle than its radius, as walk_clearance.py measures it. It
-goes on to the next column of the grid where the floors differ by at most a step. The grid is one unit,
-a third of a real metre: a gap narrower than about a real metre may be missed. So a place that is reached
-can be walked to; one that is not needs a look at the place.
+connects adjacent columns by their height difference and distance. A column is one unit wide,
+a third of a real metre. The graph can miss a gap or connect two clear positions across a corner
+that obstructs the walker between them. Use walk_links.sample_links for a closer local comparison.
 
 Where the tiles have the Weigh House's rooms, the feet change to their file as in the game, and the
 hall is one more place to reach.
