@@ -288,6 +288,8 @@ struct SharedFiles {
     manifest: [u8; 32],
     species: GardenSpecies,
     scenes: GardenScenes,
+    /// A fresh check of the close maps, usable only if the manifest still matches.
+    close: CloseLoad,
 }
 
 #[derive(Resource)]
@@ -569,8 +571,8 @@ fn read_the_gardens_row(
     mut state: ResMut<GardenState>,
     mut row: ResMut<GardenRow>,
     mut close: ResMut<CloseLoad>,
-    mut species: ResMut<GardenSpecies>,
-    mut scenes: ResMut<GardenScenes>,
+    folder: Res<GardenFolder>,
+    (mut species, mut scenes): (ResMut<GardenSpecies>, ResMut<GardenScenes>),
 ) {
     let value = settings
         .as_deref()
@@ -609,6 +611,7 @@ fn read_the_gardens_row(
                     manifest: release.manifest,
                     species: shared,
                     scenes: std::mem::take(&mut *scenes),
+                    close: CloseLoad::for_switch(&folder, release, choice),
                 })
             }
             _ => None,
@@ -907,6 +910,8 @@ fn finish_the_check(
     mut state: ResMut<GardenState>,
     mut species: ResMut<GardenSpecies>,
     mut scenes: ResMut<GardenScenes>,
+    row: Res<GardenRow>,
+    mut close: ResMut<CloseLoad>,
 ) {
     let ReleaseCheck::Checking(task) = &mut state.release else {
         return;
@@ -927,6 +932,9 @@ fn finish_the_check(
                 );
                 *species = shared.species;
                 *scenes = shared.scenes;
+                if row.0 == GardenChoice::Ultra {
+                    *close = shared.close;
+                }
             }
             log_what_the_check_left_out(&release);
             ReleaseCheck::Ready(Box::new(release))
