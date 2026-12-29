@@ -70,11 +70,12 @@ fi
 unzip_file() {
     /usr/bin/env unzip "$@"
 }
-unzip_file -Z -h > /dev/null 2>&1 ||
-    fail 'needs unzip with -Z (Info-ZIP). On Debian and Ubuntu: sudo apt install unzip. On Alpine: apk add unzip'
 [ -f "$archive" ] || fail "no archive at $archive. Name it: sh tools/install_city.sh ARCHIVE"
-[ "$(unzip_file -Z1 "$archive" | sed 's|/.*||' | sort -u)" = "$release" ] ||
+listing=$(unzip_file -Z1 "$archive" 2> /dev/null) ||
+    fail "cannot list $archive. Check the archive and install unzip with -Z1 support (Info-ZIP)."
+[ "$(printf '%s\n' "$listing" | sed 's|/.*||' | sort -u)" = "$release" ] ||
     fail "$archive does not hold $release, the city that this version of the game needs"
+unset listing
 
 mkdir -p "$data"
 unpacked=
@@ -114,7 +115,7 @@ if [ "${AETHERFALL_LOCK_HELD:-}" != "$lock" ]; then
         fail "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it, and any folder $data/.install-city.* too, and run this again."
 fi
 # Unpacked beside its final place, so that the last step is one rename.
-unpacked=$(mktemp -d "$data/.install-city.XXXXXX")
+unpacked=$(trap '' HUP INT QUIT TERM; exec mktemp -d "$data/.install-city.XXXXXX")
 printf 'install-city: unpacking %s\n' "$archive"
 unzip_file -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
 chmod -R u+rwX "$unpacked"

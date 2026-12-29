@@ -91,6 +91,22 @@ class InstallCity(unittest.TestCase):
         self.assert_refused(run, "unzip with -Z")
         self.assertFalse(self.data.exists())
 
+    def test_unzip_only_needs_to_list_and_extract_the_archive(self):
+        write_archive(self.archive)
+        programs = self.home / "bin"
+        programs.mkdir()
+        unpack = programs / "unzip"
+        unpack.write_text('''#!/bin/sh
+case "$1" in
+    -Z1|-q) exec "$REAL_UNZIP" "$@" ;;
+    *) exit 1 ;;
+esac
+''')
+        unpack.chmod(0o755)
+        run = self.install(PATH=f"{programs}{os.pathsep}{os.environ['PATH']}",
+                           REAL_UNZIP=shutil.which("unzip"))
+        self.assert_installed(run, self.data)
+
     def test_a_named_archive_goes_to_the_mac_folder(self):
         archive = self.home / "my city.zip"
         write_archive(archive)

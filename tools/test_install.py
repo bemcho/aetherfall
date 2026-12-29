@@ -540,9 +540,17 @@ class InstallCases:
             "git clone https://github.com/bemcho/aetherfall.git ./aetherfall"])
 
     def test_ctrl_c_at_the_folder_question_stops_before_cloning(self):
-        run = self.install(piped=True, answers={"Where shall the game go": b"\x03"})
-        self.assertEqual(run.code, 130, run.output)
-        self.assertTrue(run.terminal_reads_lines)
+        # A single try can miss the signal arriving just as read begins.
+        for _ in range(20):
+            run = self.install(piped=True, answers={"Where shall the game go": b"\x03"})
+            self.assertEqual(run.code, 130, run.output)
+            self.assertTrue(run.terminal_reads_lines)
+        self.assertEqual(self.called("git clone"), [])
+        self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
+
+    def test_ctrl_d_at_the_folder_question_does_not_clone(self):
+        run = self.install(piped=True, answers={"Where shall the game go": b"\x04"})
+        self.assert_stopped(run, "no folder was named")
         self.assertEqual(self.called("git clone"), [])
         self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
 
@@ -786,23 +794,56 @@ class SafeStops(Installation):
         self.assertTrue(lock.is_dir())
         self.assertEqual(self.server.requests, [])
 
+    def wrap_tool(self, name, body):
+        wrapper = self.programs / name
+        self.environment[f"REAL_{name.upper()}"] = str(wrapper.resolve())
+        wrapper.unlink()
+        wrapper.write_text("#!/bin/sh\n" + body)
+        wrapper.chmod(0o755)
+
+    def test_interrupting_mktemp_leaves_no_folder_answer_or_partial_city(self):
+        self.wrap_tool("mktemp", r'''name=$("$REAL_MKTEMP" "$@") || exit
+kill -INT 0
+printf '%s\n' "$name"
+''')
+        for piped in (True, False):
+            with self.subTest(piped=piped):
+                run = self.install(piped=piped)
+                self.assertEqual(run.code, 130, run.output)
+                self.assertEqual(self.called("git clone"), [])
+                if piped:
+                    self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
+                else:
+                    self.assertEqual(list(self.data.glob(".install*")), [])
+
+    def test_interrupt_during_release_leaves_the_next_installers_lock_alone(self):
+        self.wrap_tool("rmdir", '''"$REAL_RMDIR" "$@" || exit
+if [ "$1" = "$LOCK" ] && [ ! -e "$SCRATCH/next" ]; then
+    mkdir "$LOCK" || exit
+    : > "$SCRATCH/next"
+    kill -INT "$PPID"
+fi
+''')
+        lock = self.data / ".install-lock"
+        self.environment["LOCK"] = str(lock)
+        run = self.install()
+        self.assertEqual(run.code, 130, run.output)
+        self.assertTrue((self.scratch / "next").exists())
+        self.assertTrue(lock.is_dir(), run.output)
+
     def test_interrupting_mkdir_releases_only_a_lock_this_run_created(self):
         lock = self.data / ".install-lock"
-        wrapper = self.programs / "mkdir"
-        self.environment["REAL_MKDIR"] = str(wrapper.resolve())
-        wrapper.unlink()
-        wrapper.write_text('''#!/bin/sh
-"$REAL_MKDIR" "$@"
+        self.wrap_tool("mkdir", '''"$REAL_MKDIR" "$@"
 code=$?
-case "$1" in */.install-lock) kill -INT "$PPID" ;; esac
+case "$1" in */.install-lock) kill -INT "${SIGNAL_GROUP:-$PPID}" ;; esac
 exit "$code"
 ''')
-        wrapper.chmod(0o755)
         local = self.home / "Downloads" / ARCHIVE
         local.write_bytes(self.archive)
         for script in ("install.sh", "tools/install_city.sh"):
-            for already_taken in (False, True):
-                with self.subTest(script=script, already_taken=already_taken):
+            for group, already_taken in ((False, False), (False, True), (True, False), (True, True)):
+                with self.subTest(script=script, group=group, already_taken=already_taken):
+                    self.environment["SIGNAL_GROUP"] = "0" if group else ""
                     if already_taken:
                         lock.mkdir(exist_ok=True)
                     run = self.install(script=self.checkout / script)

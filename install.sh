@@ -258,7 +258,7 @@ install_packages() {
 install_rust() {
     may_install "Install Rust now with rustup, its official installer (https://rustup.rs)?" ||
         stop 'install Rust from https://rustup.rs, then run this again.'
-    temporary=$(mktemp "${TMPDIR:-/tmp}/aetherfall-rustup.XXXXXX")
+    temporary=$(trap '' HUP INT QUIT TERM; exec mktemp "${TMPDIR:-/tmp}/aetherfall-rustup.XXXXXX")
     curl --proto '=https' --tlsv1.2 -sSf -o "$temporary" https://sh.rustup.rs < /dev/null ||
         give_up $? 'the Rust installer could not be downloaded. Check the connection and run this again.'
     sh "$temporary" -y < /dev/null ||
@@ -280,7 +280,9 @@ choose_place_to_clone() {
     place=$into
     if [ -z "$place" ]; then
         discard_typed_input || say 'Keys pressed before this question may answer it.'
-        temporary=$(mktemp "${TMPDIR:-/tmp}/aetherfall-folder.XXXXXX")
+        # A signal must leave mktemp time to tell finish which file to remove.
+        temporary=$(trap '' HUP INT QUIT TERM; exec mktemp "${TMPDIR:-/tmp}/aetherfall-folder.XXXXXX") ||
+            stop 'cannot make a private answer file. Check TMPDIR or use --into FOLDER.'
         read_prompt 'Where shall the game go? Press Enter for ./aetherfall:' "$temporary" &&
             read -r place < "$temporary" || stop 'no folder was named. Run this again.'
         rm -f -- "$temporary"
@@ -570,9 +572,9 @@ find_archive() {
     download_archive
 }
 
-# If a signal arrives during mkdir, finish needs to know whether we got the lock.
+# Finish must know who owns the lock after either mkdir or rmdir.
 interrupted() {
-    [ -n "$taking_lock" ] || exit "$1"
+    [ -n "$changing_lock" ] || exit "$1"
     pending_exit=$1
 }
 
@@ -580,18 +582,24 @@ interrupted() {
 # as its lock when it runs alone. mkdir makes the folder or fails: two runs cannot both get it.
 try_lock() {
     pending_exit=
-    taking_lock=yes
+    changing_lock=yes
     if (trap '' HUP INT QUIT TERM; exec mkdir "$lock" 2> /dev/null); then
         lock_held=$lock
     fi
-    taking_lock=
+    changing_lock=
     [ -z "$pending_exit" ] || exit "$pending_exit"
     [ -n "$lock_held" ]
 }
 
 release_lock() {
-    [ -z "$lock_held" ] || rmdir "$lock_held" || say "Delete the folder $lock_held by hand." || :
+    [ -n "$lock_held" ] || return 0
+    pending_exit=
+    changing_lock=yes
+    (trap '' HUP INT QUIT TERM; exec rmdir "$lock_held") ||
+        say "Delete the folder $lock_held by hand." || :
     lock_held=
+    changing_lock=
+    [ -z "$pending_exit" ] || exit "$pending_exit"
 }
 
 # tools/install_city.sh owns the city: it unpacks, checks every file and leaves a good city alone.
@@ -802,7 +810,7 @@ main() {
     unset CDPATH
     temporary=
     lock_held=
-    taking_lock=
+    changing_lock=
     before_reader=
     terminal_settings=
     trap finish EXIT
