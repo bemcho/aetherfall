@@ -110,7 +110,9 @@ impl Skin {
         let (palm, knee, toe) = if self.roadside {
             ([0.068, 0.068], [0.111, 0.111], [0.238, 0.238])
         } else {
-            ([0.030, 0.038], [0.139, 0.132], [0.209, 0.199])
+            // The compact knee pads cross-fade into the opposite thigh's
+            // cloth. The loaded centres sit lower than the bind outline.
+            ([0.030, 0.038], [0.113, 0.110], [0.209, 0.199])
         };
         let walk = phase.moving;
         for side in 0..2 {
@@ -138,12 +140,18 @@ impl Skin {
                 pose[shin].translation.length() * self.scale,
                 knee[side] + swing(knee_phase) * 0.088 * walk,
             );
-            // The heel follows while the toe drags. At rest leave only one toe loaded.
-            let relax = if side == 0 {
+            // The heel follows while the toe drags. On the compact rig
+            // both knees can carry weight together. Unload the trailing
+            // toe while both palms are down, before the next reach.
+            let mut relax = if side == 0 {
                 0.052 * (1. - smooth(walk * 3.))
             } else {
                 0.
             };
+            if !self.roadside {
+                let transfer = (hand_phase - 0.50).abs();
+                relax = relax.max(0.048 * smooth((0.083 - transfer) / 0.044) * smooth(walk * 3.));
+            }
             let back = Vec3::new(-sign * 0.11, 0., -1.).normalize();
             let ankle = floor.joint(
                 bend,
