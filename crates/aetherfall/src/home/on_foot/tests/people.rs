@@ -108,7 +108,11 @@ impl Somebody {
     }
 
     fn posts(&self) -> Vec<Post> {
-        Post::row_of(&self.who, self.gait, &self.stands)
+        let state = LifeState {
+            gait: self.gait,
+            ..crew_state(false, 0., 1., 1.)
+        };
+        Post::row_of(&self.who, &state, &self.stands)
     }
 
     fn away_from(&self, feet: Vec3) -> f32 {

@@ -7,10 +7,13 @@
 //! and some on the right. A party that another one's sidestep crowds does the same, by less. Where
 //! only people who walk are in the way past, they are asked for room in the same look.
 //!
+//! A sidestep lies beside the way as it goes now. Round a corner it would have to be walked anew, so
+//! a party that passes the player after one also looks for ways beside the way as it goes there.
+//!
 //! Whoever sits on a bench stays there. Who comes to one beside their own line, or while the player
 //! stands where they would sit, stays on their feet for that visit.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, iter};
 
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -51,6 +54,8 @@ const OVERTAKES_BY_M_S: f32 = 1.0;
 const ROOM_TO_A_STRANGER_M: f32 = 0.05;
 /// Who comes to a bench farther than this beside their seat does not sit on it. In real metres.
 const OFF_SEAT_M: f32 = 0.05;
+/// The cosine of 15°. A way that turns by less until the party passes the player goes straight on.
+const STRAIGHT_ON_COS: f32 = 0.966;
 /// What two distances may lose to rounding.
 const ROUNDING_M: f32 = 1e-3;
 
@@ -164,13 +169,35 @@ impl Surroundings<'_> {
     }
 }
 
+/// Where somebody who steps aside wants to be, from the place their timetable gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Aim {
+    /// How far to the right.
+    right_m: f32,
+    /// Where on the map the right is for a corner ahead. Else it is to the right of the way they face.
+    right: Option<Vec2>,
+}
+
+impl Aim {
+    /// `right_m` to the `right`. Who steps nowhere aside has no side.
+    fn beside(right_m: f32, right: Option<Vec2>) -> Self {
+        Self {
+            right_m,
+            right: right.filter(|_| right_m != 0.0),
+        }
+    }
+
+    fn offset(self, facing: Point) -> Vec2 {
+        self.right.unwrap_or_else(|| to_the_right(facing)) * self.right_m
+    }
+}
+
 /// How far somebody is from the place their timetable gives, and how that changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Sidestep {
     by: Vec2,
     velocity_m_s: Vec2,
-    /// How far to their right they want to be.
-    aim_m: f32,
+    aim: Aim,
     /// Where they stand while the others of their party sit, until they walk on.
     stays_up_at: Option<Vec2>,
 }
@@ -188,7 +215,7 @@ impl Sidestep {
         } else {
             0.0
         };
-        let to_go = to_the_right(moment.facing) * self.aim_m - self.by;
+        let to_go = self.aim.offset(moment.facing) - self.by;
         let left_m = to_go.length();
         let gain_m_s2 = rules.slant * residents.pace_m_s / EASES_FOR_S;
         let wanted_m_s = (rules.slant * speed_m_s).min((2.0 * gain_m_s2 * left_m).sqrt());
@@ -252,7 +279,7 @@ impl Sidestep {
 }
 
 fn walks(moment: &Moment) -> bool {
-    moment.state.speed_mps > 0.0 && moment.state.activity != Activity::Play
+    moment.state.is_on_the_way()
 }
 
 fn to_the_right([ahead_east, ahead_south]: Point) -> Vec2 {
@@ -486,8 +513,8 @@ impl Companion {
         walks(&self.planned[0])
     }
 
-    fn way_with(&self, aim_m: f32, residents: &ResidentRules) -> Way {
-        Way::of(Sidestep { aim_m, ..self.now }, &self.planned, residents)
+    fn way_with(&self, aim: Aim, residents: &ResidentRules) -> Way {
+        Way::of(Sidestep { aim, ..self.now }, &self.planned, residents)
     }
 }
 
@@ -568,7 +595,8 @@ struct Nearby {
 }
 
 /// A party that parts round somebody.
-struct PartedWay {
+struct PartedWay<'a> {
+    among: &'a WeighedSteps,
     /// How many go to the left, from the left.
     cut: usize,
     /// How far those on the left go, and those on the right, in steps.
@@ -577,27 +605,42 @@ struct PartedWay {
 }
 
 impl Nearby {
-    /// How far to their right each wants to be now.
-    fn aims_m(&self) -> Vec<f32> {
-        self.companions.iter().map(|one| one.now.aim_m).collect()
+    /// Where each wants to be now.
+    fn aims(&self) -> Vec<Aim> {
+        self.companions.iter().map(|one| one.now.aim).collect()
     }
 
-    fn take(&mut self, aims_m: &[f32], residents: &ResidentRules) {
-        for (companion, &aim_m) in self.companions.iter_mut().zip(aims_m) {
-            if companion.now.aim_m.to_bits() != aim_m.to_bits() {
-                companion.now.aim_m = aim_m;
+    fn take(&mut self, aims: &[Aim], residents: &ResidentRules) {
+        for (companion, &aim) in self.companions.iter_mut().zip(aims) {
+            if companion.now.aim != aim {
+                companion.now.aim = aim;
                 companion.way = Way::of(companion.now, &companion.planned, residents);
             }
         }
     }
 
+    /// How far to the right of the map's middle a companion is now, seen along the party's way.
+    fn right_m(&self, seat: usize) -> f32 {
+        let right = to_the_right(self.companions[0].planned[0].facing);
+        self.companions[seat].way.places[0].dot(right)
+    }
+
     /// Its companions from its left to its right.
     fn left_to_right(&self) -> Vec<usize> {
-        let right = to_the_right(self.companions[0].planned[0].facing);
-        let right_m = |&seat: &usize| self.companions[seat].way.places[0].dot(right);
         let mut seats: Vec<usize> = (0..self.companions.len()).collect();
-        seats.sort_by(|one, other| right_m(one).total_cmp(&right_m(other)));
+        seats.sort_by(|&one, &other| self.right_m(one).total_cmp(&self.right_m(other)));
         seats
+    }
+
+    /// Whether the party can part before the `cut`th of `seats` with one side going ahead and the
+    /// other back, as before a corner: not between two in one file, who would walk into each other.
+    fn can_shear_at(&self, seats: &[usize], cut: usize) -> bool {
+        if cut == 0 || cut == seats.len() {
+            return true;
+        }
+        let [left, right] = [seats[cut - 1], seats[cut]];
+        let bodies_m = self.companions[left].reach_m + self.companions[right].reach_m;
+        self.right_m(right) - self.right_m(left) >= bodies_m
     }
 }
 
@@ -635,6 +678,10 @@ impl Weighed {
 struct WeighedSteps {
     /// The companions from the left to the right. The rows are in the same order.
     seats: Vec<usize>,
+    /// Where the party can part: how many of the seats go to the left.
+    cuts: Vec<usize>,
+    /// Which way the right is, as in [`Aim`].
+    right: Option<Vec2>,
     most_m: f32,
     to_the_left: Vec<Vec<Weighed>>,
     to_the_right: Vec<Vec<Weighed>>,
@@ -687,16 +734,21 @@ impl LookAhead<'_> {
         } else {
             0.0
         };
-        let home = vec![0.0; party.companions.len()];
+        let home = vec![Aim::default(); party.companions.len()];
         if self.crowding(index, &home, room_m).is_free() {
             self.take(index, &home);
             return Crowding::default();
         }
-        self.crowding(index, &party.aims_m(), 0.0)
+        self.crowding(index, &party.aims(), 0.0)
     }
 
     /// The party takes the best way past if it is better than `now`. Gives how crowded it is then.
-    fn take_a_better_way(&mut self, index: usize, now: Crowding, steps: &WeighedSteps) -> Crowding {
+    fn take_a_better_way(
+        &mut self,
+        index: usize,
+        now: Crowding,
+        steps: &[WeighedSteps],
+    ) -> Crowding {
         let (best, crowding) = self.best_way_past(steps, LooksOutFor::Everybody);
         if !crowding.is_better_than(now, self.as_good_m()) {
             return now;
@@ -708,50 +760,50 @@ impl LookAhead<'_> {
     /// Lets the party numbered `index` take the way past that is free but for people who walk, if
     /// each of them can make room without being worse off than now. Else all stays as it is, for
     /// which the party is as crowded as `alone`.
-    fn ask_who_walks(&mut self, index: usize, alone: Crowding, steps: &WeighedSteps) {
+    fn ask_who_walks(&mut self, index: usize, alone: Crowding, steps: &[WeighedSteps]) {
         let as_good_m = self.as_good_m();
-        let (aims_m, crowding) = self.best_way_past(steps, LooksOutFor::WhoStands);
+        let (aims, crowding) = self.best_way_past(steps, LooksOutFor::WhoStands);
         if !crowding.is_better_than(alone, as_good_m) {
             return;
         }
-        let ways = self.ways_with(index, &aims_m);
+        let ways = self.ways_with(index, &aims);
         let asked: Vec<usize> = (0..self.parties.len())
             .filter(|&other| other != index && self.is_in_the_way(other, &ways))
             .collect();
-        let before: Vec<(usize, Vec<f32>, Crowding)> = asked
+        let before: Vec<(usize, Vec<Aim>, Crowding)> = asked
             .iter()
             .map(|&party| {
-                let aims_m = self.parties[party].aims_m();
-                let crowding = self.crowding(party, &aims_m, 0.0);
-                (party, aims_m, crowding)
+                let aims = self.parties[party].aims();
+                let crowding = self.crowding(party, &aims, 0.0);
+                (party, aims, crowding)
             })
             .collect();
-        let own_before = self.parties[index].aims_m();
-        self.take(index, &aims_m);
+        let own_before = self.parties[index].aims();
+        self.take(index, &aims);
         for &party in &asked {
             let (reply, _) = self.best_way_past(&self.weigh_steps(party), LooksOutFor::Everybody);
             self.take(party, &reply);
         }
         let helps = self
-            .crowding(index, &aims_m, 0.0)
+            .crowding(index, &aims, 0.0)
             .is_better_than(alone, as_good_m)
             && before.iter().all(|(party, _, was)| {
-                let now = self.crowding(*party, &self.parties[*party].aims_m(), 0.0);
+                let now = self.crowding(*party, &self.parties[*party].aims(), 0.0);
                 !was.is_better_than(now, as_good_m)
             });
         if !helps {
             self.take(index, &own_before);
-            for (party, aims_m, _) in &before {
-                self.take(*party, aims_m);
+            for (party, aims, _) in &before {
+                self.take(*party, aims);
             }
         }
     }
 
-    /// The companions of the party numbered `index`, each with their way with `aims_m`.
-    fn ways_with(&self, index: usize, aims_m: &[f32]) -> Vec<(&Companion, Way)> {
-        let companions = self.parties[index].companions.iter().zip(aims_m);
+    /// The companions of the party numbered `index`, each with their way with `aims`.
+    fn ways_with(&self, index: usize, aims: &[Aim]) -> Vec<(&Companion, Way)> {
+        let companions = self.parties[index].companions.iter().zip(aims);
         companions
-            .map(|(companion, &aim_m)| (companion, companion.way_with(aim_m, self.residents)))
+            .map(|(companion, &aim)| (companion, companion.way_with(aim, self.residents)))
             .collect()
     }
 
@@ -767,21 +819,52 @@ impl LookAhead<'_> {
         })
     }
 
-    fn take(&mut self, index: usize, aims_m: &[f32]) {
-        self.parties[index].take(aims_m, self.residents);
+    fn take(&mut self, index: usize, aims: &[Aim]) {
+        self.parties[index].take(aims, self.residents);
     }
 
-    /// Weighs every step of the party numbered `index` to either side.
-    fn weigh_steps(&self, index: usize) -> WeighedSteps {
-        let party = &self.parties[index];
+    /// Weighs every step of the party numbered `index` to either side of its way as it goes now,
+    /// and before a corner also as it goes past the player.
+    fn weigh_steps(&self, index: usize) -> Vec<WeighedSteps> {
         let most_m = self.farthest_m(index);
+        let past_the_player = self.right_past_the_player(index).map(Some);
+        iter::once(None)
+            .chain(past_the_player)
+            .map(|right| self.weigh_steps_beside(index, right, most_m))
+            .collect()
+    }
+
+    /// Where on the map the right is as the party numbered `index` passes the player, if its way
+    /// turns before that.
+    fn right_past_the_player(&self, index: usize) -> Option<Vec2> {
+        let player = self.player?;
+        let who_heed = self.parties[index].companions.iter();
+        let looks = who_heed.filter(|one| one.heeds_the_player).flat_map(|one| {
+            let looks = one.planned.iter().enumerate();
+            looks.map(move |(look, there)| {
+                let away_m = Vec2::from(there.at).distance(player.at_look(look));
+                (away_m, one.planned[0].facing, there.facing)
+            })
+        });
+        let (_, now, there) =
+            looks.min_by(|(one_m, ..), (other_m, ..)| one_m.total_cmp(other_m))?;
+        let goes_straight_on = Vec2::from(now).dot(there.into()) >= STRAIGHT_ON_COS;
+        (!goes_straight_on).then(|| to_the_right(there))
+    }
+
+    fn weigh_steps_beside(&self, index: usize, right: Option<Vec2>, most_m: f32) -> WeighedSteps {
+        let party = &self.parties[index];
         let seats = party.left_to_right();
+        let cuts = (0..=seats.len())
+            .filter(|&cut| right.is_none() || party.can_shear_at(&seats, cut))
+            .collect();
         let weigh_to = |side: f32| -> Vec<Vec<Weighed>> {
             let steps = |&seat: &usize| {
                 let companion = &party.companions[seat];
                 (0..=AIMS_A_SIDE)
                     .map(|step| {
-                        let way = companion.way_with(side * aim_at_m(step, most_m), self.residents);
+                        let aim = Aim::beside(side * aim_at_m(step, most_m), right);
+                        let way = companion.way_with(aim, self.residents);
                         self.weigh(index, companion, &way, 0.0)
                     })
                     .collect()
@@ -791,6 +874,8 @@ impl LookAhead<'_> {
         let [to_the_left, to_the_right] = [-1.0, 1.0].map(weigh_to);
         WeighedSteps {
             seats,
+            cuts,
+            right,
             most_m,
             to_the_left,
             to_the_right,
@@ -799,13 +884,16 @@ impl LookAhead<'_> {
 
     /// The aims with which a party gets by best, some to the left and the rest to the right, and
     /// how crowded it is then. Of ways as good as each other, the one with the shortest sidestep.
-    fn best_way_past(&self, steps: &WeighedSteps, whom: LooksOutFor) -> (Vec<f32>, Crowding) {
-        let seats = &steps.seats;
-        let ways: Vec<PartedWay> = (0..=seats.len())
-            .map(|cut| {
+    fn best_way_past(&self, steps: &[WeighedSteps], whom: LooksOutFor) -> (Vec<Aim>, Crowding) {
+        let cuts = steps
+            .iter()
+            .flat_map(|steps| steps.cuts.iter().map(move |&cut| (steps, cut)));
+        let ways: Vec<PartedWay> = cuts
+            .map(|(steps, cut)| {
                 let left = self.least_sidestep(&steps.to_the_left[..cut], whom);
                 let right = self.least_sidestep(&steps.to_the_right[cut..], whom);
                 PartedWay {
+                    among: steps,
                     cut,
                     steps: [left.1, right.1],
                     crowding: left.0.worst_of(right.0),
@@ -816,7 +904,7 @@ impl LookAhead<'_> {
         let least_into_m = ways.iter().map(|way| way.crowding.into_strangers_m);
         let least_into_m = least_into_m.fold(f32::INFINITY, f32::min);
         let worth = |way: &PartedWay| {
-            let sidestep_m = steps.aim_m(way.steps[0].max(way.steps[1]));
+            let sidestep_m = way.among.aim_m(way.steps[0].max(way.steps[1]));
             way.crowding.too_near_m.max(as_good_m) + sidestep_m * SIDESTEP_WEIGHT
         };
         let best = ways
@@ -824,15 +912,17 @@ impl LookAhead<'_> {
             .filter(|way| way.crowding.into_strangers_m <= least_into_m + as_good_m)
             .min_by(|one, other| worth(one).total_cmp(&worth(other)))
             .expect("a party goes by whole at least");
-        let mut aims_m = vec![0.0; seats.len()];
+        let WeighedSteps { seats, right, .. } = best.among;
+        let mut aims = vec![Aim::default(); seats.len()];
         for (place, &seat) in seats.iter().enumerate() {
-            aims_m[seat] = if place < best.cut {
-                -steps.aim_m(best.steps[0])
+            let right_m = if place < best.cut {
+                -best.among.aim_m(best.steps[0])
             } else {
-                steps.aim_m(best.steps[1])
+                best.among.aim_m(best.steps[1])
             };
+            aims[seat] = Aim::beside(right_m, *right);
         }
-        (aims_m, best.crowding)
+        (aims, best.crowding)
     }
 
     /// The least sidestep of a group among those that are as good as its best, for companions who
@@ -859,20 +949,23 @@ impl LookAhead<'_> {
     }
 
     /// How far the party numbered `index` steps aside at the most: far only for the player, and to
-    /// get round somebody who stands on its way and cannot make room.
+    /// get round somebody who stands on its way and cannot make room. Who had to go that far has
+    /// the same choice until they are back, for the way on may lie out there.
     fn farthest_m(&self, index: usize) -> f32 {
         let rules = &self.residents.gives_way;
         let strangers = self.strangers_of(index).filter(|other| !other.walks());
         let strangers: Vec<&Companion> = strangers.collect();
         let meets_who_makes_no_room = |companion: &Companion| {
-            let way = companion.way_with(0.0, self.residents);
+            let way = companion.way_with(Aim::default(), self.residents);
             self.crowded_by_the_player_m(companion, &way, 0.0) > 0.0
                 || strangers
                     .iter()
                     .any(|other| !self.crowding_by(companion, &way, other).is_free())
         };
+        let far_m = rules.neighbour_m + ROUNDING_M;
+        let is_far_aside = |companion: &Companion| companion.now.by.length() > far_m;
         let mut companions = self.parties[index].companions.iter();
-        if companions.any(meets_who_makes_no_room) {
+        if companions.any(|one| is_far_aside(one) || meets_who_makes_no_room(one)) {
             rules.most_m
         } else {
             rules.neighbour_m
@@ -886,16 +979,16 @@ impl LookAhead<'_> {
             .flat_map(|(_, party)| &party.companions)
     }
 
-    /// How crowded the party numbered `index` is with `aims_m`. `room_m` more is asked for to the
+    /// How crowded the party numbered `index` is with `aims`. `room_m` more is asked for to the
     /// player.
-    fn crowding(&self, index: usize, aims_m: &[f32], room_m: f32) -> Crowding {
-        let companions = self.parties[index].companions.iter().zip(aims_m);
+    fn crowding(&self, index: usize, aims: &[Aim], room_m: f32) -> Crowding {
+        let companions = self.parties[index].companions.iter().zip(aims);
         companions
-            .map(|(companion, &aim_m)| {
-                if companion.now.aim_m.to_bits() == aim_m.to_bits() {
+            .map(|(companion, &aim)| {
+                if companion.now.aim == aim {
                     return self.weigh(index, companion, &companion.way, room_m);
                 }
-                let way = companion.way_with(aim_m, self.residents);
+                let way = companion.way_with(aim, self.residents);
                 self.weigh(index, companion, &way, room_m)
             })
             .map(|weighed| weighed.by_everybody)
@@ -994,6 +1087,7 @@ pub(in crate::home) mod tests {
 
     use super::*;
     use crate::home::{
+        crowd::Route,
         layout::builtin_table,
         walkers::life::{LifeState, Side, Talk},
     };
@@ -1039,7 +1133,7 @@ pub(in crate::home) mod tests {
                 pace_m_s: 0.0,
                 now: Sidestep {
                     by: BY,
-                    aim_m: BY.x,
+                    aim: Aim::beside(BY.x, None),
                     ..Sidestep::default()
                 },
             }
@@ -1058,7 +1152,7 @@ pub(in crate::home) mod tests {
             Self {
                 now: Sidestep {
                     by: Vec2::new(aside_m, 0.0),
-                    aim_m,
+                    aim: Aim::beside(aim_m, None),
                     ..Sidestep::default()
                 },
                 ..Self::who_walks(0.0)
@@ -1143,18 +1237,18 @@ pub(in crate::home) mod tests {
     }
 
     fn aim_m(look: &LookAhead, party: usize) -> f32 {
-        look.parties[party].aims_m()[0]
+        look.parties[party].aims()[0].right_m
     }
 
     /// Lets a party that is not free choose for itself. Gives how crowded it is then.
-    fn choose_alone(look: &mut LookAhead, party: usize) -> (Crowding, WeighedSteps) {
+    fn choose_alone(look: &mut LookAhead, party: usize) -> (Crowding, Vec<WeighedSteps>) {
         let now = look.crowding_at_home_or_as_now(party);
         let steps = look.weigh_steps(party);
         (look.take_a_better_way(party, now, &steps), steps)
     }
 
     fn is_past(look: &LookAhead, party: usize) -> bool {
-        let crowding = look.crowding(party, &look.parties[party].aims_m(), 0.0);
+        let crowding = look.crowding(party, &look.parties[party].aims(), 0.0);
         crowding.is_as_good_as_free(look.as_good_m())
     }
 
@@ -1238,9 +1332,9 @@ pub(in crate::home) mod tests {
         ];
         for (player_east, makes_room) in [(2.5, true), (1.7, false)] {
             with_a_look(&people, Some([player_east, 3.3]), |look| {
-                let alone = look.crowding(0, &[0.0], 0.0);
+                let alone = look.crowding(0, &[Aim::default()], 0.0);
                 assert!(!alone.is_as_good_as_free(look.as_good_m()), "{alone:?}");
-                assert!(look.crowding(1, &[0.0], 0.0).is_free());
+                assert!(look.crowding(1, &[Aim::default()], 0.0).is_free());
 
                 let steps = look.weigh_steps(0);
                 look.ask_who_walks(0, alone, &steps);
@@ -1299,92 +1393,113 @@ pub(in crate::home) mod tests {
         });
     }
 
-    /// People abreast who walk north to a corner and round it to the east or the west, level on both
-    /// legs. The corner of the middle one is at 0.
+    /// How far people walk north before they come to the corner, which is at 0.
+    const TO_THE_CORNER_M: f32 = 6.0;
+
+    /// People who walk north to a corner and round it to the east or the west, each the length of
+    /// their own line. They come abreast, and behind the corner the inner one is ahead by twice the
+    /// room between their lines: 1.4 m for two who walk 0.7 m apart. Parties of the game stay level
+    /// round a corner, as on a [`Route`].
     #[derive(Clone, Copy)]
     struct RoundACorner {
-        /// How far to the right of the middle each walks.
-        files_m: &'static [f32],
         /// 1 to the east, -1 to the west.
         turns_right: f32,
     }
 
     impl RoundACorner {
-        const FIRST_LEG_M: f32 = 6.0;
-        /// As the city's ways swing round a corner.
-        const SWING_M: f32 = 0.6;
-
         fn at(self, file_m: f32, walked_m: f32) -> Vec2 {
             let corner = Vec2::new(file_m, self.turns_right * file_m);
-            let to_the_corner_m = Self::FIRST_LEG_M - corner.y - walked_m;
+            let to_the_corner_m = TO_THE_CORNER_M - corner.y - walked_m;
             if to_the_corner_m > 0.0 {
                 corner + Vec2::new(0.0, to_the_corner_m)
             } else {
                 corner - Vec2::new(self.turns_right * to_the_corner_m, 0.0)
             }
         }
+    }
 
-        fn moment(self, file_m: f32, clock_s: f32) -> Moment {
-            let walked_m = PACE_M_S * clock_s;
-            let [behind, ahead] =
-                [-Self::SWING_M, Self::SWING_M].map(|by_m| self.at(file_m, walked_m + by_m));
-            Moment {
-                at: self.at(file_m, walked_m).into(),
-                facing: (ahead - behind).normalize().into(),
-                ..Someone::who_walks(0.0).planned(0)[0]
+    /// Somebody who walks a line that has them `at` a place after so many metres, at `clock_s`.
+    fn moment_on(at: impl Fn(f32) -> Vec2, clock_s: f32) -> Moment {
+        /// As the city's ways swing round a corner.
+        const SWING_M: f32 = 0.6;
+        let walked_m = PACE_M_S * clock_s;
+        let [behind, ahead] = [-SWING_M, SWING_M].map(|by_m| at(walked_m + by_m));
+        Moment {
+            at: at(walked_m).into(),
+            facing: (ahead - behind).normalize().into(),
+            ..Someone::who_walks(0.0).planned(0)[0]
+        }
+    }
+
+    /// How far the deepest of a party comes into the player, and into another of them. Less than 0
+    /// is room.
+    struct Deepest {
+        into_the_player_m: f32,
+        into_each_other_m: f32,
+    }
+
+    /// Walks a party past a player who stands at `stands_at`, from long before they see them until
+    /// all are past. `at` has the place of whoever walks in a file after so many metres.
+    fn walk_past_the_player(
+        files_m: &[f32],
+        at: impl Fn(f32, f32) -> Vec2,
+        stands_at: Vec2,
+    ) -> Deepest {
+        const PICTURE_S: f32 = 1.0 / 30.0;
+        const PICTURES_A_LOOK: u16 = 3;
+        let table = builtin_table();
+        let residents = ResidentRules::as_written();
+        let rules = &residents.gives_way;
+        let player = Player {
+            at: stands_at,
+            altitude_m: table.root_height_m(),
+            goes_m_s: Vec2::ZERO,
+        };
+        let moment = |file_m, clock_s| moment_on(|walked_m| at(file_m, walked_m), clock_s);
+        let looks = (rules.looks_ahead_s / LOOK_STEP_S).ceil() as u16;
+        let mut sidesteps = vec![Sidestep::default(); files_m.len()];
+        let mut deepest = Deepest {
+            into_the_player_m: f32::NEG_INFINITY,
+            into_each_other_m: f32::NEG_INFINITY,
+        };
+        for picture in 0..240_u16 {
+            let clock_s = f32::from(picture) * PICTURE_S;
+            if picture.is_multiple_of(PICTURES_A_LOOK) {
+                let companions = (0..).zip(files_m).zip(&sidesteps);
+                let companions = companions.map(|((number, &file_m), &now)| {
+                    let planned = (0..=looks)
+                        .map(|look| moment(file_m, clock_s + f32::from(look) * LOOK_STEP_S))
+                        .collect();
+                    let around = (&table, &residents);
+                    Companion::who_goes((number, REACH_M), now, planned, around, Some(player))
+                });
+                let mut look = LookAhead {
+                    table: &table,
+                    residents: &residents,
+                    player: Some(player),
+                    parties: vec![Nearby {
+                        companions: companions.collect(),
+                    }],
+                };
+                look.decide(0);
+                let companions = &look.parties[0].companions;
+                sidesteps = companions.iter().map(|one| one.now).collect();
+            }
+            let mut places: Vec<Vec2> = Vec::with_capacity(files_m.len());
+            for (&file_m, sidestep) in files_m.iter().zip(&mut sidesteps) {
+                let moment = moment(file_m, clock_s);
+                let place = Vec2::from(moment.at) + sidestep.by;
+                let into_the_player_m = REACH_M + rules.player_m - place.distance(player.at);
+                deepest.into_the_player_m = deepest.into_the_player_m.max(into_the_player_m);
+                for other in &places {
+                    let into_the_other_m = 2.0 * REACH_M - place.distance(*other);
+                    deepest.into_each_other_m = deepest.into_each_other_m.max(into_the_other_m);
+                }
+                places.push(place);
+                *sidestep = sidestep.later(&moment, PICTURE_S, &residents);
             }
         }
-
-        /// How far the deepest of them comes into a player who stands `beyond_m` after the corner,
-        /// from long before they see them until all are past. Less than 0 is room.
-        fn deepest_into_the_player_m(self, beyond_m: f32) -> f32 {
-            const PICTURE_S: f32 = 1.0 / 30.0;
-            const PICTURES_A_LOOK: u16 = 3;
-            let table = builtin_table();
-            let residents = ResidentRules::as_written();
-            let rules = &residents.gives_way;
-            let player = Player {
-                at: Vec2::new(self.turns_right * beyond_m, 0.0),
-                altitude_m: table.root_height_m(),
-                goes_m_s: Vec2::ZERO,
-            };
-            let looks = (rules.looks_ahead_s / LOOK_STEP_S).ceil() as u16;
-            let mut sidesteps = vec![Sidestep::default(); self.files_m.len()];
-            let mut deepest_m = f32::NEG_INFINITY;
-            for picture in 0..240_u16 {
-                let clock_s = f32::from(picture) * PICTURE_S;
-                if picture.is_multiple_of(PICTURES_A_LOOK) {
-                    let companions = (0..).zip(self.files_m).zip(&sidesteps);
-                    let companions = companions.map(|((number, &file_m), &now)| {
-                        let planned = (0..=looks)
-                            .map(|look| {
-                                self.moment(file_m, clock_s + f32::from(look) * LOOK_STEP_S)
-                            })
-                            .collect();
-                        let around = (&table, &residents);
-                        Companion::who_goes((number, REACH_M), now, planned, around, Some(player))
-                    });
-                    let mut look = LookAhead {
-                        table: &table,
-                        residents: &residents,
-                        player: Some(player),
-                        parties: vec![Nearby {
-                            companions: companions.collect(),
-                        }],
-                    };
-                    look.decide(0);
-                    let companions = &look.parties[0].companions;
-                    sidesteps = companions.iter().map(|one| one.now).collect();
-                }
-                for (&file_m, sidestep) in self.files_m.iter().zip(&mut sidesteps) {
-                    let moment = self.moment(file_m, clock_s);
-                    let away_m = (Vec2::from(moment.at) + sidestep.by).distance(player.at);
-                    deepest_m = deepest_m.max(REACH_M + rules.player_m - away_m);
-                    *sidestep = sidestep.later(&moment, PICTURE_S, &residents);
-                }
-            }
-            deepest_m
-        }
+        deepest
     }
 
     /// Fails if a sidestep taken before a corner does not lead past the player behind it.
@@ -1394,17 +1509,58 @@ pub(in crate::home) mod tests {
         const ABREAST: &[f32] = &[-0.35, 0.35];
         for (files_m, beyond_m) in [(ALONE, 0.7), (ALONE, 1.0), (ABREAST, 0.7), (ABREAST, 0.9)] {
             for turns_right in [1.0, -1.0] {
-                let party = RoundACorner {
-                    files_m,
-                    turns_right,
-                };
-                let into_m = party.deepest_into_the_player_m(beyond_m);
+                let party = RoundACorner { turns_right };
+                let stands_at = Vec2::new(turns_right * beyond_m, 0.0);
+                let at = |file_m, walked_m| party.at(file_m, walked_m);
+                let into_m = walk_past_the_player(files_m, at, stands_at).into_the_player_m;
                 assert!(
                     into_m <= 0.0,
                     "{files_m:?} turn {turns_right}, {beyond_m} m on: {into_m} m into the player"
                 );
             }
         }
+    }
+
+    /// Fails if two abreast, as far apart as a party walks on the city's own way round a corner,
+    /// touch the player behind it or each other.
+    #[test]
+    fn two_abreast_on_a_route_round_a_corner_touch_neither_the_player_nor_each_other() {
+        const BEHIND_THE_CORNER_M: f32 = 10.0;
+        let shoulders_m = ResidentRules::as_written().body_room.shoulders_m;
+        let files_m = [-0.5, 0.5].map(|share: f32| share * (2.0 * REACH_M + shoulders_m));
+        for turns_right in [1.0, -1.0] {
+            let route = Route::through(vec![
+                [0.0, TO_THE_CORNER_M],
+                [0.0, 0.0],
+                [turns_right * BEHIND_THE_CORNER_M, 0.0],
+            ]);
+            let at = |file_m, walked_m| Vec2::from(route.at(walked_m, file_m).0);
+            for beyond_m in [0.7, 0.9] {
+                let stands_at = Vec2::new(turns_right * beyond_m, 0.0);
+                let Deepest {
+                    into_the_player_m,
+                    into_each_other_m,
+                } = walk_past_the_player(&files_m, at, stands_at);
+                assert!(
+                    into_the_player_m <= 0.0 && into_each_other_m <= 0.0,
+                    "turn {turns_right}, {beyond_m} m on: {into_the_player_m} m into the player, \
+                     {into_each_other_m} m into each other"
+                );
+            }
+        }
+    }
+
+    /// Fails if of two in one file the one could go back and the other ahead before a corner.
+    #[test]
+    fn a_party_parts_before_a_corner_only_between_people_abreast() {
+        let mut behind = Someone::who_walks(0.0);
+        behind.at.y = 1.2;
+        let party = [Someone::who_walks(0.0), behind, Someone::who_walks(0.7)];
+        with_parties([&party[..]].into_iter(), None, |look| {
+            let cuts = |right| look.weigh_steps_beside(0, right, 0.9).cuts;
+            assert_eq!(cuts(Some(Vec2::Y)), [0, 2, 3]);
+            assert_eq!(cuts(None), [0, 1, 2, 3]);
+        });
     }
 
     /// The look ahead with every way built and weighed anew for each question, once for everybody
@@ -1432,26 +1588,20 @@ pub(in crate::home) mod tests {
 
         fn ask_who_walks(look: &mut LookAhead, index: usize, alone: Crowding) {
             let as_good_m = look.as_good_m();
-            let (aims_m, crowding) = best_way_past(look, index, LooksOutFor::WhoStands);
+            let (aims, crowding) = best_way_past(look, index, LooksOutFor::WhoStands);
             if !crowding.is_better_than(alone, as_good_m) {
                 return;
             }
             let is_asked = |&other: &usize| {
-                other != index && look.is_in_the_way(other, &look.ways_with(index, &aims_m))
+                other != index && look.is_in_the_way(other, &look.ways_with(index, &aims))
             };
             let asked: Vec<usize> = (0..look.parties.len()).filter(is_asked).collect();
-            let before: Vec<(usize, Vec<f32>, Crowding)> = asked
+            let before: Vec<(usize, Vec<Aim>, Crowding)> = asked
                 .iter()
-                .map(|&party| {
-                    (
-                        party,
-                        look.parties[party].aims_m(),
-                        crowding_of(look, party),
-                    )
-                })
+                .map(|&party| (party, look.parties[party].aims(), crowding_of(look, party)))
                 .collect();
-            let own_before = look.parties[index].aims_m();
-            look.take(index, &aims_m);
+            let own_before = look.parties[index].aims();
+            look.take(index, &aims);
             for &party in &asked {
                 let (reply, _) = best_way_past(look, party, LooksOutFor::Everybody);
                 look.take(party, &reply);
@@ -1462,8 +1612,8 @@ pub(in crate::home) mod tests {
                 });
             if !helps {
                 look.take(index, &own_before);
-                for (party, aims_m, _) in &before {
-                    look.take(*party, aims_m);
+                for (party, aims, _) in &before {
+                    look.take(*party, aims);
                 }
             }
         }
@@ -1472,14 +1622,15 @@ pub(in crate::home) mod tests {
             look: &LookAhead,
             index: usize,
             whom: LooksOutFor,
-        ) -> (Vec<f32>, Crowding) {
+        ) -> (Vec<Aim>, Crowding) {
             let most_m = look.farthest_m(index);
             let seats = look.parties[index].left_to_right();
             let weigh_to = |side: f32| {
                 let row = |&seat: &usize| {
                     let companion = &look.parties[index].companions[seat];
                     let weigh = |step| {
-                        let way = companion.way_with(side * aim_at_m(step, most_m), look.residents);
+                        let aim = Aim::beside(side * aim_at_m(step, most_m), None);
+                        let way = companion.way_with(aim, look.residents);
                         let crowding = crowding_on(look, index, companion, &way, whom);
                         Weighed {
                             by_who_stands: crowding,
@@ -1494,9 +1645,11 @@ pub(in crate::home) mod tests {
                 to_the_left: weigh_to(-1.0),
                 to_the_right: weigh_to(1.0),
                 most_m,
+                cuts: (0..=seats.len()).collect(),
+                right: None,
                 seats: seats.clone(),
             };
-            look.best_way_past(&steps, whom)
+            look.best_way_past(&[steps], whom)
         }
 
         /// How crowded a party is as it goes now.
@@ -1550,7 +1703,7 @@ pub(in crate::home) mod tests {
             if draw(4) < 0.5 {
                 let aside_m = 0.3 * draw(3) - 0.15;
                 someone.now.by.x = aside_m;
-                someone.now.aim_m = aside_m;
+                someone.now.aim = Aim::beside(aside_m, None);
             }
             someone
         });
@@ -1566,25 +1719,24 @@ pub(in crate::home) mod tests {
         let (mut bits, mut asked) = (Vec::new(), 0);
         with_parties(people.chunks(1 + scene as usize % 2), player, |look| {
             for index in 0..look.parties.len() {
-                let aims_m = |look: &LookAhead| -> Vec<Vec<f32>> {
-                    look.parties.iter().map(Nearby::aims_m).collect()
+                let aims = |look: &LookAhead| -> Vec<Vec<Aim>> {
+                    look.parties.iter().map(Nearby::aims).collect()
                 };
-                let before = aims_m(look);
+                let before = aims(look);
                 decide(look, index);
-                let after = aims_m(look);
+                let after = aims(look);
                 let others = before.iter().zip(&after).enumerate();
                 asked += u32::from(
                     others
                         .filter(|(other, _)| *other != index)
                         .any(|(_, (a, b))| a != b),
                 );
-                for (party, aims_m) in after.iter().enumerate() {
+                for (party, aims) in after.iter().enumerate() {
                     let crowding = anew::crowding_of(look, party);
                     let crowding = [crowding.into_strangers_m, crowding.too_near_m];
                     bits.extend(
-                        aims_m
-                            .iter()
-                            .map(|aim_m| [*aim_m, crowding[0], crowding[1]].map(f32::to_bits)),
+                        aims.iter()
+                            .map(|aim| [aim.right_m, crowding[0], crowding[1]].map(f32::to_bits)),
                     );
                 }
             }
