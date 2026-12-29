@@ -1,18 +1,5 @@
 # Open issues
 
-## Clear endpoints can hide stone on the path between them
-
-On 29/12/2026, the first private works fit on r18 kept all 208 standing
-positions and 411 grid links in `tools/check_walk_tiles.py`. Sampling the
-actual support between two previously clear pairs showed new intrusions of
-46.81 and 49.36 mm after tile rounding. See the measured cases in
-`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/df-orc-1-disk-2026-12-28/works-lead-ground-all.csv`.
-
-Add a local comparison for selected links that checks the actual floor and
-body room between the endpoints. Preserve the existing citywide graph and
-the 30 cm radius, 35 cm step and 1.74 m height. Cover unsupported spans,
-stacked floors and paths where only the middle hits the new stone.
-
 ## A signal before the first exit-trap command can interrupt installer cleanup
 
 The 29/12/2026 review of `2b740439` found a smaller, earlier window in
