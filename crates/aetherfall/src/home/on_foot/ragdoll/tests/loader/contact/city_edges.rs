@@ -168,6 +168,7 @@ fn jump_from_the_paving_between_the_trees_without_the_left_stone() {
             let mut apex = 0_f32;
             let mut worst = (0_f32, 0);
             let mut depth = (0_f32, 0);
+            let mut rising = 0_f32;
             for tick in 0..235 {
                 let last = app.world().resource::<OnFoot>().walker.feet;
                 frame(
@@ -193,6 +194,9 @@ fn jump_from_the_paving_between_the_trees_without_the_left_stone() {
                     for p in mesh.displayed(world).step_by(5) {
                         let inside = (p.x - wall).min(top - p.y);
                         let d = rules.scale.real(inside.max(ground_y - p.y));
+                        if tick < 100 {
+                            rising = rising.max(d);
+                        }
                         if d > depth.0 {
                             depth = (d, tick);
                         }
@@ -202,7 +206,7 @@ fn jump_from_the_paving_between_the_trees_without_the_left_stone() {
             }
             let w = app.world().resource::<OnFoot>().walker;
             println!(
-                "paving {source:?} at {at:?} held {held}, apex {apex:.4} m, step {worst:?}, depth {depth:?}, end {:?}",
+                "paving {source:?} at {at:?} held {held}, apex {apex:.4} m, step {worst:?}, approach {rising:.4}, depth {depth:?}, end {:?}",
                 w.feet
             );
             if held < 25

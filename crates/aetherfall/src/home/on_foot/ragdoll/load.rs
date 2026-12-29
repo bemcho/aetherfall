@@ -89,6 +89,33 @@ impl Skin {
         local[b].rotation = second;
     }
 
+    /// A jump from touching distance can swing a bent knee through
+    /// the wall before the fingers reach it. Probe the padded knee in
+    /// the actor's forward direction and tuck the leg back at the hip.
+    /// The hand targets, pelvis and collision body stay where they are.
+    pub(super) fn tuck_at_wall(&self, pose: &mut [Transform], actor: Transform, stone: &Stone) {
+        let radius = 0.085 * actor.scale.x;
+        for [thigh, shin, _] in self.layout().legs {
+            let hip = self.joint(pose, thigh);
+            let knee = self.joint(pose, shin).translation;
+            let leg = knee - hip.translation;
+            if knee.z <= 0. || leg.z <= 0. || leg.y >= 0. {
+                continue;
+            }
+            let from = actor.transform_point(knee.with_z(0.));
+            let to = actor.transform_point(knee);
+            let way = stone.ball_way(from, to, radius);
+            if way >= 1. {
+                continue;
+            }
+            let forward = (knee.z * way - hip.translation.z).clamp(0., leg.z);
+            let current = leg.z.atan2(-leg.y);
+            let safe = (forward / leg.yz().length()).asin();
+            let turn = Quat::from_rotation_x(current - safe);
+            self.face(pose, thigh, turn * hip.rotation);
+        }
+    }
+
     /// Keep a planted knee in its current bend plane while its foot
     /// is moved clear of a surface. A straight leg has no reliable pole.
     pub(super) fn knee_pole(&self, local: &[Transform], leg: [usize; 3]) -> Vec3 {

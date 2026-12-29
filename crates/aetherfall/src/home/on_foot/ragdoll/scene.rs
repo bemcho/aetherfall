@@ -215,16 +215,27 @@ pub(super) fn pose(
                 stage.release = None;
             }
         }
-        let on_stone = matches!(walk.walker.posture, Posture::Standing | Posture::Crouched)
-            || matches!(walk.walker.posture,Posture::Climbing(climb) if climb.is_high_step());
-        if on_stone && let Some(stone) = view.stone.as_deref() {
+        let posture = walk.walker.posture;
+        // A held climb can have landed while its last clip is still
+        // blending. The tread already carries the boots in that interval.
+        let on_stone = matches!(posture, Posture::Standing | Posture::Crouched)
+            || matches!(posture,Posture::Climbing(c) if c.is_high_step() || c.landed());
+        let reaching = matches!(posture,Posture::InTheAir(j) if j.may_grab)
+            || matches!(posture,Posture::Climbing(c) if c.hanging());
+        if (on_stone || reaching)
+            && let Some(stone) = view.stone.as_deref()
+        {
             let actor = super::super::figure_place(
                 walk.walker.shown_feet(&walk.rules),
                 walk.walker.facing,
                 walk.walker.slope,
                 walk.rules.scale.metres(1.),
             );
-            skin.seat_boots(&mut clip, stone, &walk.rules, actor);
+            if on_stone {
+                skin.seat_boots(&mut clip, stone, &walk.rules, actor);
+            } else {
+                skin.tuck_at_wall(&mut clip, actor, stone);
+            }
         }
         if let Some(brace) = walk.walker.balance.brace {
             let yaw = walk.walker.facing + std::f32::consts::PI;
