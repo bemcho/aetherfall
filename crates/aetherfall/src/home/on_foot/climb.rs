@@ -447,9 +447,10 @@ impl Climb {
             }
             _ => return None,
         }
-        // A contact can be a fraction of a millimetre inside level stone.
-        // Compare the confirmed footing with the same strict limit as launch.
-        (self.from.y - landed.y <= rules.scale.metres(rules.jump.deepest_fall_m)).then_some(landed)
+        // Launch held this landing to the strict depth limit. A contact can be
+        // a fraction of a millimetre inside the stone, so measuring the depth
+        // again could refuse the only way down and leave the walker in the air.
+        (self.landing.y - landed.y <= rules.scale.metres(FIT_M)).then_some(landed)
     }
 
     /// The air cast can stop a fraction of a millimetre inside level paving.
