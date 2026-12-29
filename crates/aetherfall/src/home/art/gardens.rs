@@ -996,6 +996,7 @@ fn uproot_changed_gardens(
 fn read_the_far_files(
     state: Res<GardenState>,
     row: Res<GardenRow>,
+    graphics: Res<StartupGraphics>,
     server: Res<AssetServer>,
     mut far: ResMut<FarGreen>,
 ) {
@@ -1003,7 +1004,7 @@ fn read_the_far_files(
         && row.0.draws_far_shapes()
         && far.is_unread(release)
     {
-        far.read_the_files(release, &server);
+        far.read_the_files(release, *graphics, &server);
     }
 }
 
