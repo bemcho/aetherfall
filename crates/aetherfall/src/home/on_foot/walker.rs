@@ -544,6 +544,9 @@ impl Walker {
         self.posture = if climb.finished() {
             self.velocity_m_s = Vec2::ZERO;
             Posture::Standing
+        } else if let Some(fall) = climb.long_fall(feet, rules) {
+            self.velocity_m_s = Vec2::ZERO;
+            Posture::InTheAir(fall)
         } else {
             Posture::Climbing(climb)
         };

@@ -1,17 +1,19 @@
 //! What a handhold needs of the stone, whatever it is. Each hand looks for
 //! its own face and its own top, from the top of the arm's reach down, so a
 //! rounded lip has no single height or level to answer to. The finish is a
-//! standing place found on the real surface beyond.
+//! standing place found on the real surface beyond, or, behind a bar or a
+//! thin wall, on the floor there however far down.
 use super::{grip::face_at, *};
 
-/// How far past the face plane a palm may rest: the length of a hand.
-const PALM_DEPTHS_M: [f32; 5] = [FIRST_PALM_M, 0.08, 0.12, 0.16, 0.20];
+/// How far past the face plane a palm may rest: the length of a hand, in the
+/// order tried. The last is for a bar thinner than the first.
+const PALM_DEPTHS_M: [f32; 6] = [FIRST_PALM_M, 0.08, 0.12, 0.16, 0.20, 0.02];
 pub(super) const FIRST_PALM_M: f32 = 0.048;
 /// One hand may rest this much lower than the other: the elbows take it up.
 pub(super) const HANDS_APART_M: f32 = 0.20;
-/// The face is looked for this often, from the reach down, so that nothing a
-/// body could hit goes unseen between two looks.
-const FACE_STEP_M: f32 = 0.06;
+/// The face is looked for this often, from the reach down, with a ball as wide
+/// as the step, so that not even a thin bar goes unseen between two looks.
+const FACE_STEP_M: f32 = 0.05;
 /// And this far down, but never under the shins.
 const FACE_DEPTH_M: f32 = 1.6;
 const SHIN_M: f32 = 0.3;
@@ -21,6 +23,8 @@ const DIP_M: f32 = 0.20;
 const BEHIND_RISE_M: f32 = 0.35;
 /// Each boot's place beside the middle of the standing place.
 const BOOT_ASIDE_M: f32 = 0.14;
+/// A top is looked for this often, from the clip's own spot inward.
+const PLACE_STEP_M: f32 = 0.05;
 
 /// The point of one column's face nearest the body: the stone it must hang in
 /// front of. `column` is at the feet; nothing is looked at above `high_y` nor
@@ -39,7 +43,7 @@ pub(super) fn nearest_face(
     (0..=looks)
         .filter_map(|n| {
             let y = high_y - f32::from(n) * m(FACE_STEP_M);
-            face_at(stone, column.with_y(y), along, range, m(0.012))
+            face_at(stone, column.with_y(y), along, range, m(FACE_STEP_M / 2.))
         })
         .min_by(|a, b| {
             (*a - column)
@@ -49,9 +53,11 @@ pub(super) fn nearest_face(
 }
 
 /// Where one palm rests: the first spot past the face, between the two
-/// heights, that a walker could stand on and that nothing covers. Also how
-/// far past the face it lies, in real metres. `face` is at the column's feet,
-/// moved forward to the face plane.
+/// heights, that a walker could stand on and that nothing covers. A spot
+/// that stands higher than any walkable slope would is another thing, such as
+/// a rail over a wall, and is held instead. Also how far past the face it
+/// lies, in real metres. `face` is at the column's feet, moved forward to the
+/// face plane.
 pub(super) fn palm(
     stone: &Stone,
     face: Vec3,
@@ -63,25 +69,30 @@ pub(super) fn palm(
     let m = |v| rules.scale.metres(v);
     let steepest = rules.limits().steepest_rad.cos();
     let mut sloped = None;
-    for depth in PALM_DEPTHS_M {
+    let holds = PALM_DEPTHS_M.into_iter().filter_map(|depth| {
         let at = face + forward * m(depth);
-        let Some((y, normal)) = stone.floor(at.with_y(high_y), 0., high_y - low_y) else {
-            continue;
-        };
+        let (y, normal) = stone.floor(at.with_y(high_y), 0., high_y - low_y)?;
         if normal.y < steepest {
             sloped = Some(normal.y);
-            continue;
+            return None;
         }
         // A floor found from inside the stone, or under a lid, holds no hand.
         let above = at.with_y(high_y + m(0.03));
-        if stone.ball_way(above, at.with_y(y + m(0.015)), m(0.01)) >= 1. {
-            return Some((at.with_y(y), depth));
-        }
-    }
-    refuse(|| match sloped {
-        Some(normal_y) => Refusal::SlopedTop { normal_y },
-        None => Refusal::NoPalmTop { side },
-    })
+        let open = stone.ball_way(above, at.with_y(y + m(0.015)), m(0.01)) >= 1.;
+        open.then_some((at.with_y(y), depth))
+    });
+    let slope = rules.limits().steepest_rad.tan();
+    holds
+        .reduce(|held, next| {
+            let another = next.0.y - held.0.y > m((next.1 - held.1).abs()) * slope;
+            if another { next } else { held }
+        })
+        .or_else(|| {
+            refuse(|| match sloped {
+                Some(normal_y) => Refusal::SlopedTop { normal_y },
+                None => Refusal::NoPalmTop { side },
+            })
+        })
 }
 
 /// Where the walker goes once the arms have it: `exit` is over the standing
@@ -91,7 +102,9 @@ pub(super) struct Finish {
     pub(super) landing: Vec3,
 }
 
-/// The standing place past the lip at `edge`, found on the real surface.
+/// The standing place past the lip at `edge`, found on the real surface. Only
+/// where there is no top to stand on, as behind a bar or a thin wall, is it on
+/// the floor behind.
 pub(super) fn finish(
     stone: &Stone,
     edge: Vec3,
@@ -104,7 +117,12 @@ pub(super) fn finish(
     let top = |at: Vec3, down: f32| stone.floor(at.with_y(edge.y + m(0.40)), 0., m(0.40) + down);
     let past = TRAVEL_M - FRONT_M;
     let far = edge + forward * m(past);
-    let (floor, normal) = top(far, m(DIP_M)).or_else(|| refuse(|| Refusal::NoFloorPastTheLip))?;
+    let down = if has_a_top(stone, edge, forward, rules) {
+        DIP_M
+    } else {
+        deepest_drop_m(rules)
+    };
+    let (floor, normal) = top(far, m(down)).or_else(|| refuse(|| Refusal::NoFloorPastTheLip))?;
     if normal.y < steepest {
         return refuse(|| Refusal::SteepExit { normal_y: normal.y });
     }
@@ -124,6 +142,20 @@ pub(super) fn finish(
         });
     }
     let exit = far.with_y(crest);
+    // A floor found behind a wall is no place: it cannot be reached.
+    let lift = Vec3::Y * m(CLEAR_M);
+    let way = unobstructed(
+        stone,
+        edge.with_y(crest) + lift,
+        exit + lift,
+        rules.body(),
+        rules,
+    );
+    if !require(way, || Refusal::NoPull {
+        part: "stone across the top",
+    }) {
+        return None;
+    }
     let landing = comes_down(stone, exit, floor, rules)?;
     for aside in [-BOOT_ASIDE_M, BOOT_ASIDE_M] {
         let boot = landing + side * m(aside);
@@ -135,6 +167,21 @@ pub(super) fn finish(
         }
     }
     Some(Finish { exit, landing })
+}
+
+/// Whether there is a top to stand on anywhere from the body's radius past the
+/// lip to the clip's own spot.
+fn has_a_top(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> bool {
+    let m = |v| rules.scale.metres(v);
+    let nearest = rules.scale.real(rules.body().radius_m);
+    (0_u8..)
+        .map(|n| TRAVEL_M - FRONT_M - f32::from(n) * PLACE_STEP_M)
+        .take_while(|&past| past >= nearest)
+        .any(|past| {
+            let at = edge + forward * m(past);
+            let high = at.with_y(edge.y + m(0.40));
+            stone.floor(high, 0., m(0.40 + DIP_M)).is_some()
+        })
 }
 
 /// Where a body let down from over `exit` comes to stand. On level stone this

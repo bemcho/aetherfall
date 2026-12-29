@@ -19,6 +19,7 @@ use refusal::{Refusal, note, refuse, require};
 pub(super) use refusal::{Refusal as ClimbRefusal, take as take_refusals};
 
 use super::{
+    jump::Jump,
     roll::MELT_S,
     stone::{ClimbCheck, Footing, Stone},
     walker::WalkRules,
@@ -57,6 +58,8 @@ const BACK_M: f32 = 0.73;
 const TOE_M: f32 = 1.325;
 const ABOVE_M: f32 = 1.65;
 const FIRST_HAND: f32 = 0.24;
+/// Deeper than any floor under the island.
+const ANY_DROP_M: f32 = 1_000.;
 // The figure cannot lower its root more than 22 cm by the first planted pose.
 const LOWEST_FIT_M: f32 = 0.78;
 const LIFTED_AT: f32 = 0.5;
@@ -113,7 +116,7 @@ impl Climb {
             highest_m: body.height_m * climb.height_share,
             bent_m: scale.metres(ABOVE_M),
             thickest_m: scale.metres(climb.thickest_m),
-            deepest_m: scale.metres(rules.jump.deepest_fall_m),
+            deepest_m: scale.metres(deepest_drop_m(rules)),
             stand,
         };
         let side = Vec3::new(-direction.y, 0., direction.x);
@@ -185,17 +188,13 @@ impl Climb {
         let exit = top + forward * m(TRAVEL_M - FRONT_M);
         let deep = (over.landing.y - height).abs() <= m(FIT_M);
         let (floor, normal) = stone
-            .floor(
-                exit,
-                m(FIT_M),
-                height - from.y + m(rules.jump.deepest_fall_m),
-            )
+            .floor(exit, m(FIT_M), height - from.y + m(deepest_drop_m(rules)))
             .or_else(|| refuse(|| Refusal::NoFloorAtExit))?;
         let landing = exit.with_y(floor);
         if normal.y < rules.limits().steepest_rad.cos() {
             return refuse(|| Refusal::SteepExit { normal_y: normal.y });
         }
-        if from.y - floor > m(rules.jump.deepest_fall_m) {
+        if from.y - floor > m(deepest_drop_m(rules)) {
             return refuse(|| Refusal::DeepDrop {
                 drop_m: scale.real(from.y - floor),
             });
@@ -412,7 +411,7 @@ impl Climb {
             - m(if self.is_high_step() {
                 FIT_M
             } else {
-                rules.jump.deepest_fall_m
+                deepest_drop_m(rules)
             });
         let samples = (TRAVEL_M / PROBE_M).ceil() as u16;
         (0..=samples).all(|n| {
@@ -538,7 +537,7 @@ impl Climb {
         } else {
             feet
         };
-        if left <= 0. {
+        if left <= 0. || self.falls_far(rules) {
             return Some(at);
         }
         let gravity = 8. * rules.jump.height_m / rules.jump.seconds.powi(2);
@@ -597,6 +596,22 @@ impl Climb {
         } else {
             feet
         }
+    }
+
+    /// Down farther than a hand-assisted crossing carries a body.
+    fn falls_far(&self, rules: &WalkRules) -> bool {
+        self.from.y - self.landing.y > rules.scale.metres(rules.jump.deepest_fall_m)
+    }
+
+    /// Over the standing place of a long way down, the rest is a fall like any
+    /// other. One that cannot end goes back to where the climb began.
+    pub(super) fn long_fall(&self, feet: Vec3, rules: &WalkRules) -> Option<Jump> {
+        let over = self.elapsed_s >= self.approach_s + self.rise_s && self.landed_s.is_none();
+        (over && self.falls_far(rules)).then(|| {
+            let mut fall = Jump::fall(feet, Vec2::ZERO, rules);
+            fall.from = self.from;
+            fall
+        })
     }
 
     pub(super) fn landed(&self) -> bool {
@@ -725,6 +740,16 @@ fn landing_lift(seconds: f32) -> f32 {
 
 /// Probe the actual palm and heel positions. A deep step must also be long
 /// enough for the toe of the other boot. A short shelf is neither exit.
+/// How far under its takeoff a climb may come down. The trial takes any
+/// depth, and the body falls by its own rules; without it the old limit holds.
+fn deepest_drop_m(rules: &WalkRules) -> f32 {
+    if cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))) {
+        ANY_DROP_M
+    } else {
+        rules.jump.deepest_fall_m
+    }
+}
+
 fn holds_the_pose(
     stone: &Stone,
     front: Vec3,
