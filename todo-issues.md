@@ -1,5 +1,30 @@
 # Open issues
 
+## Rock survey can change a distant score after an unrelated mesh edit
+
+On 29/12/2026, moving bench 09-B1-1 changed two rock scores even though the
+camera rays and their first faces matched r18. Four intersections had a front
+and a back at equal single-precision distance. The traversal order in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/torn-rock/src/rays.c`
+decides the result. See the controlled comparisons in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-river-mark/rock-comparison/`.
+For a future scanner, compare tied hits at higher precision and define an
+order independent of the tree. Recheck the sealed baseline and use a real
+changed face as a negative control. Keep the original raw verdicts.
+
+## Splitting a seating pad can delete upright faces on its boundary
+
+On 29/12/2026 the west pond trial exposed missing stone courses after a
+cut through an upright face. The shared helper is
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/places-r15/grade_pads.py`.
+Also, two simultaneous `Rays` instances in the local comparison can both
+use the most recently built tree. The corrected trial in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/prep/`
+keeps the faces, uses one tree at a time and rejects the broken output.
+Before future grading, port the split correction and its negative control
+to a new version of the shared helper. Give each ray index its own storage
+or reject a stale instance. Preserve the programs pinned by previous seals.
+
 ## A signal before the first exit-trap command can interrupt installer cleanup
 
 The 29/12/2026 review of `2b740439` found a smaller, earlier window in
