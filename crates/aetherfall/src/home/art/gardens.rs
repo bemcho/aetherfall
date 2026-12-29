@@ -12,8 +12,8 @@
 //! - **Ultra** is High with more, from a release that has a close tier: the close files are checked
 //!   and loaded when it is chosen, and held until it is left. A species whose close mesh can be had
 //!   draws it where its plants stand large on screen, and Ultra's distances follow the lines of the
-//!   picture drawn (`tiers.rs`). Planting waits until every such mesh is asked for. A later load
-//!   failure replants without it. Light passes through the leaves by the release's shares, with
+//!   picture drawn (`tiers.rs`). Planting waits for close and middle geometry. If a form fails
+//!   its checks or cannot load, the remaining forms can be planted without it. Light passes through the leaves by the release's shares, with
 //!   the back of a leaf shaded by the sun's shadows. A release without a close tier is planted at
 //!   Ultra exactly as at High.
 //! - **A bad close file** refuses nothing, and Low and High never read one. It may have no line
@@ -990,7 +990,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         );
         commands.spawn((GardenBed(row.0), ChildOf(city))).id()
     });
-    if row.0 == GardenChoice::Ultra && !species.all_close_requested(release) {
+    if row.0 == GardenChoice::Ultra && !species.ultra_meshes_ready(release, &meshes) {
         return;
     }
     planting::plant(&mut commands, bed, release, row.0, *lines, &species, &far);
