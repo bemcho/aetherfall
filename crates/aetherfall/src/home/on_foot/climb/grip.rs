@@ -103,6 +103,34 @@ struct Hold {
     offset: f32,
 }
 
+/// Keep the closest placement on each distinct shelf. Trying at most
+/// four per side bounds the pair checks even on very broken stone.
+fn alternatives(
+    first: Hold,
+    others: impl Iterator<Item = Hold>,
+    forward: Vec3,
+    rules: &WalkRules,
+) -> Vec<Hold> {
+    let same = rules.scale.metres(FIT_M);
+    let mut holds = vec![first];
+    for next in others {
+        if let Some(old) = holds.iter_mut().find(|old| {
+            let d = next.at - old.at;
+            d.y.abs() <= same && d.dot(forward).abs() <= same
+        }) {
+            if next.offset.abs() < old.offset.abs() {
+                *old = next;
+            }
+        } else {
+            holds.push(next);
+            if holds.len() == 4 {
+                break;
+            }
+        }
+    }
+    holds
+}
+
 impl ArmReach {
     /// Low and high palm position at this horizontal reach, in metres above
     /// the feet. Leave the elbow slightly bent even at full extension.
@@ -124,7 +152,7 @@ impl ArmReach {
     /// Look first along the shoulder, then inward and outward by half a
     /// palm. A candidate needs a shelf under both sides of the glove and
     /// enough arm left after the sideways reach to reach it vertically.
-    fn hand(
+    fn holds(
         self,
         stone: &Stone,
         feet: Vec3,
@@ -132,16 +160,16 @@ impl ArmReach {
         sign: f32,
         (low, high): (f32, f32),
         rules: &WalkRules,
-    ) -> Option<Hold> {
+    ) -> impl Iterator<Item = Hold> {
         let scale = rules.scale;
-        let m = |v| scale.metres(v);
+        let m = move |v| scale.metres(v);
         let side = Vec3::Y.cross(forward);
         let range = m(rules
             .climb
             .grip_distance_m
             .max(self.length_m + WRIST_BEHIND_M));
         let close = scale.real(rules.body().radius_m) + 0.025;
-        let try_at = |offset: f32| {
+        let try_at = move |offset: f32| {
             let width = self.half_m + offset;
             if width < PALM_HALF_M || self.palm_range(close, offset).is_none() {
                 return None;
@@ -150,8 +178,9 @@ impl ArmReach {
             // A single cast can rule out an empty column before sampling
             // the face at every height. Keep the extra search cheap in air.
             if offset != 0. {
-                let radius = range * 0.5 + m(PALM_HALF_M);
-                let mid = column + forward * (range * 0.5);
+                let near = rules.body().radius_m - m(TOUCHING_M);
+                let radius = (range - near) * 0.5 + m(PALM_HALF_M);
+                let mid = column + forward * ((range + near) * 0.5);
                 if stone.ball_way(mid.with_y(high + radius), mid.with_y(low), radius) >= 1. {
                     return None;
                 }
@@ -171,16 +200,34 @@ impl ArmReach {
             if at.y > feet.y + m(up) {
                 return None;
             }
-            let supported = [-1., 1.].into_iter().all(|edge| {
-                let p = at + side * m(edge * PALM_HALF_M);
-                stone
-                    .floor(p, m(PALM_HALF_M), m(PALM_HALF_M))
-                    .is_some_and(|(_, normal)| normal.y > 0.)
-            });
-            supported.then_some(Hold {
+            Some(Hold {
                 at,
                 distance,
                 offset,
+            })
+        };
+        let support = move |hold: Hold| {
+            [-1., 1.].map(|edge| {
+                let p = hold.at + side * m(edge * PALM_HALF_M);
+                stone
+                    .floor(p, m(PALM_HALF_M), m(PALM_HALF_M))
+                    .is_some_and(|(_, normal)| normal.y > 0.)
+            })
+        };
+        // A 70 mm palm has only 10 mm of play on an 80 mm post.
+        // If a pad straddles the boundary, refine toward the supported
+        // side in quarter steps. Recheck the face and both edges there.
+        let fit = move |offset| {
+            let hold = try_at(offset)?;
+            let shift = match support(hold) {
+                [true, true] => return Some(hold),
+                [true, false] => -sign,
+                [false, true] => sign,
+                [false, false] => return None,
+            };
+            (1..=3).find_map(|i| {
+                let next = try_at(offset + shift * PALM_HALF_M * (i as f32 / 4.))?;
+                (support(next) == [true, true]).then_some(next)
             })
         };
         let steps = (self.length_m / PALM_HALF_M).ceil() as u16;
@@ -189,8 +236,7 @@ impl ArmReach {
                 let d = f32::from(i) * PALM_HALF_M;
                 [-d, d]
             }))
-            .find_map(try_at)
-            .or_else(|| refuse(|| Refusal::NoFace { side: sign }))
+            .filter_map(fit)
     }
 
     /// Each arm limits the height of the same pair of shoulders. Moving
@@ -363,10 +409,53 @@ impl Climb {
             });
         }
         let low = takeoff.y + rules.limits().up_m;
-        let hand = |sign| reach.hand(stone, w.feet, forward, sign, (low, high), rules);
-        let palms = [hand(1.)?, hand(-1.)?];
-        let [left, right] = palms.map(|hold| hold.at);
+        let hand = |sign| reach.holds(stone, w.feet, forward, sign, (low, high), rules);
+        let mut left = hand(1.);
+        let mut right = hand(-1.);
+        let a = left
+            .next()
+            .or_else(|| refuse(|| Refusal::NoFace { side: 1. }))?;
+        let b = right
+            .next()
+            .or_else(|| refuse(|| Refusal::NoFace { side: -1. }))?;
         let middle = nearest_face(stone, w.feet, forward, high, range, rules);
+        let attempt = |pair| Self::fit_pair(w, takeoff, stone, forward, middle, pair, rules);
+        // Keep the ordinary shoulder-width grab free of allocations.
+        if a.offset == 0.
+            && b.offset == 0.
+            && let Some(grip) = attempt([a, b])
+        {
+            return Some(grip);
+        }
+        let left = alternatives(a, left, forward, rules);
+        let right = alternatives(b, right, forward, rules);
+        let mut pairs = Vec::with_capacity(left.len() * right.len());
+        for &one in &left {
+            for &two in &right {
+                let travel = one.offset.abs() + two.offset.abs();
+                if travel > 0. {
+                    pairs.push((travel, [one, two]));
+                }
+            }
+        }
+        pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+        pairs.into_iter().find_map(|(_, pair)| attempt(pair))
+    }
+
+    fn fit_pair(
+        w: &Walker,
+        takeoff: Vec3,
+        stone: &Stone,
+        forward: Vec3,
+        middle: Option<Vec3>,
+        palms: [Hold; 2],
+        rules: &WalkRules,
+    ) -> Option<Self> {
+        let scale = rules.scale;
+        let m = |v| scale.metres(v);
+        let reach = w.balance.reach;
+        let close = scale.real(rules.body().radius_m) + 0.025;
+        let [left, right] = palms.map(|hold| hold.at);
         let mut distance = palms[0].distance.min(palms[1].distance);
         if let Some(face) = middle {
             distance = distance.min(scale.real((face - w.feet).dot(forward)));
