@@ -190,7 +190,8 @@ fn pull_up_at(
     let at = |seconds: f32| (seconds * f32::from(rate)).round() as u32;
     let (press, pull) = (at(0.27), at(1.5));
     let mut held = 0;
-    let mut limb_deepest = [0_f32; 4];
+    let mut limb_deepest = [(0_f32, press); 4];
+    let mut takeoff = Vec::new();
     let mut worst: Vec<(f32, u32, Vec<Mat4>)> = Vec::new();
     for tick in 0..at(5.) {
         frame_of(
@@ -213,11 +214,20 @@ fn pull_up_at(
         for (i, p) in sampled.displayed(world).enumerate() {
             let depth = depth_in_stone(stone, p, ahead, feet.y, &rules);
             deepest = deepest.max(depth);
-            if let Some(limb) = limbs[i] {
-                limb_deepest[limb] = limb_deepest[limb].max(depth);
+            if let Some(limb) = limbs[i]
+                && depth > limb_deepest[limb].0
+            {
+                limb_deepest[limb] = (depth, tick);
             }
         }
-        worst.push((deepest, tick, sampled.palette(world)));
+        let frame = (deepest, tick, sampled.palette(world));
+        // A step can catch the outgoing boot for just one update. Check
+        // every vertex there even if the pull has six deeper contacts.
+        if tick <= press + 1 {
+            takeoff.push(frame);
+            continue;
+        }
+        worst.push(frame);
         worst.sort_by(|a, b| b.0.total_cmp(&a.0));
         worst.truncate(6);
     }
@@ -225,7 +235,7 @@ fn pull_up_at(
     let rose = rules.scale.real(w.feet.y - feet.y);
     let stone = app.world().resource::<Stone>();
     let mut deepest = 0_f32;
-    for (seen, tick, palette) in worst {
+    for (seen, tick, palette) in takeoff.into_iter().chain(worst) {
         let (all, index, point) = whole
             .placed(palette)
             .enumerate()
@@ -244,8 +254,8 @@ fn pull_up_at(
         );
         deepest = deepest.max(all);
     }
-    for (name, depth) in LIMBS.iter().zip(limb_deepest) {
-        println!("PULL {source:?} {rate} Hz {name}: {depth:.4} m");
+    for (name, (depth, tick)) in LIMBS.iter().zip(limb_deepest) {
+        println!("PULL {source:?} {rate} Hz {name}: {depth:.5} m at tick {tick}");
         deepest = deepest.max(depth);
     }
     println!(
@@ -300,9 +310,8 @@ fn limbs(world: &World, skin: &Soles) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// How far a point is inside stone, in real metres: under a top, however high,
-/// and behind a face that the body came to from the front, or sunk in the
-/// ground.
+/// A point behind the front face or sunk in the ground may lie next to
+/// a riser. Measure the shortest exit up, back or across the stair.
 fn depth_in_stone(stone: &Stone, p: Vec3, ahead: Vec3, ground: f32, rules: &WalkRules) -> f32 {
     let m = |v| rules.scale.metres(v);
     let roof = ground + m(3.);
@@ -320,7 +329,7 @@ fn depth_in_stone(stone: &Stone, p: Vec3, ahead: Vec3, ground: f32, rules: &Walk
     }
     let outside = p - ahead * m(1.);
     let way = stone.ball_way(outside, p, m(0.001));
-    if way < 1. {
+    let depth = if way < 1. {
         under.min(1. - way)
     } else if p.y < ground + m(0.3) {
         // With no face ahead, only count a boot below the nearby ground.
@@ -330,8 +339,26 @@ fn depth_in_stone(stone: &Stone, p: Vec3, ahead: Vec3, ground: f32, rules: &Walk
             .floor(p.with_y(low), 0., low - below)
             .map_or(0., |(floor, _)| rules.scale.real(floor - p.y).max(0.))
     } else {
-        0.
+        return 0.;
+    };
+    if depth <= 0. {
+        return 0.;
     }
+    // Cast inward from each side. Start one probe radius beyond the
+    // current depth. The distance travelled is how much shorter that
+    // exit is, including when the edge is less than a millimetre away.
+    let radius = 0.001;
+    let span = depth + radius;
+    let across = Vec3::Y.cross(ahead) * m(span);
+    let sideways = |offset: Vec3| {
+        let way = stone.ball_way(p + offset, p, m(radius));
+        if way < 1. {
+            (depth - span * way).max(0.)
+        } else {
+            depth
+        }
+    };
+    sideways(across).min(sideways(-across))
 }
 
 #[test]
@@ -373,13 +400,33 @@ fn the_higher_tread_beside_a_boot_does_not_count_as_ground_under_it() {
     };
     assert_eq!(depth(0.0049, 0.008), 0., "in air beside the higher tread");
     assert!(
-        (depth(-0.0049, 0.008) - 0.047).abs() < 0.0001,
-        "inside the higher tread"
+        (depth(-0.0049, 0.008) - 0.0049).abs() < 0.0001,
+        "inside the higher tread, close to the side"
     );
     assert!(
         (depth(0.0049, -0.05) - 0.05).abs() < 0.0001,
         "inside the lower tread"
     );
+}
+
+#[test]
+fn the_depth_at_a_riser_uses_either_side_without_hiding_a_sunk_boot() {
+    let rules = WalkRules::in_metres();
+    // A 10 cm high, 10 cm wide step. Approach along the step, then
+    // turn round. The near and far sides must give the same reading.
+    let stone = climb::stone(&climb::obstacle(0.10, 0.10, 0.));
+    for ahead in [Vec3::X, Vec3::NEG_X] {
+        for inside in [0.00003, 0.0036, 0.05] {
+            for z in [-0.79 - inside, -0.89 + inside] {
+                let p = Vec3::new(0., 0.05, z);
+                let measured = depth_in_stone(&stone, p, ahead, 0., &rules);
+                assert!(
+                    (measured - inside).abs() < 0.00002,
+                    "{p} facing {ahead}: {measured} m, expected {inside} m"
+                );
+            }
+        }
+    }
 }
 
 fn feet_under(stone: &Stone, focus: Vec3, rules: &WalkRules) -> Vec3 {
