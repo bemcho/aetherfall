@@ -65,9 +65,12 @@ fn report(mut clock: ResMut<Clock>) {
 }
 
 pub(super) fn add(app: &mut App, active: AppState) {
-    if !bevy::log::tracing::enabled!(target: "frame_cost", bevy::log::Level::DEBUG) {
-        return;
+    if bevy::log::tracing::enabled!(target: "frame_cost", bevy::log::Level::DEBUG) {
+        install(app, active);
     }
+}
+
+fn install(app: &mut App, active: AppState) {
     let Some(render) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
@@ -119,4 +122,42 @@ pub(super) fn add(app: &mut App, active: AppState) {
             Last,
             trace_row.before(FrameTraceSystems).run_if(in_state(active)),
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::app::SubApp;
+
+    #[test]
+    fn headless_traces_do_not_need_render_timing_resources() {
+        let mut app = App::new();
+        install(&mut app, AppState::Home);
+        assert!(!app.world().contains_resource::<Clock>());
+    }
+
+    #[test]
+    fn the_render_sample_keeps_its_source_frame_and_skips_untraced_states() {
+        let mut app = App::new();
+        let mut render = SubApp::new();
+        render.set_extract(|main, render| {
+            render.insert_resource(*main.resource::<FrameCount>());
+        });
+        app.insert_sub_app(RenderApp, render);
+        install(&mut app, AppState::Home);
+
+        for (frame, state, expected) in [
+            (10, AppState::Home, Some(10)),
+            (11, AppState::Match, None),
+            (12, AppState::Home, Some(12)),
+        ] {
+            app.insert_resource(FrameCount(frame))
+                .insert_resource(State::new(state));
+            app.update();
+            let render = app.sub_app(RenderApp).world();
+            assert_eq!(render.resource::<Clock>().frame, expected);
+            // The original extractor still runs, even outside the trace.
+            assert_eq!(render.resource::<FrameCount>().0, frame);
+        }
+    }
 }
