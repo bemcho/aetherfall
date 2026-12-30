@@ -104,6 +104,7 @@ pub(super) fn palm(
 pub(super) struct Finish {
     pub(super) exit: Vec3,
     pub(super) landing: Vec3,
+    pub(super) compact: bool,
 }
 
 /// The standing place past the lip at `edge`, found on the real surface: the
@@ -126,6 +127,37 @@ pub(super) fn finish(
         (clip_spot, deepest_drop_m(rules))
     };
     standing_place(stone, edge, forward, (past, down), rules)
+        .or_else(|| close_finish(stone, edge, forward, rules))
+}
+
+/// When the last stride runs into a wall, try a short pull. The heels
+/// can project over the near lip, but both ankles and toes must be on rock.
+fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> Option<Finish> {
+    let m = |v| rules.scale.metres(v);
+    let body = rules.body();
+    let stand = rules.limits();
+    let fits = |past: f32| {
+        let centre = edge + forward * m(past);
+        let (y, _) = stone.floor(centre, m(DIP_M), m(DIP_M))?;
+        if !stone.is_clear(centre.with_y(y + m(CLEAR_M)), body)
+            || !supports_boots(stone, centre, forward, 0., rules)
+        {
+            return None;
+        }
+        let mut finish = standing_place(stone, edge, forward, (past, DIP_M), rules)?;
+        let at = finish.landing;
+        finish.compact = true;
+        (stone.is_clear(at, body)
+            && !stone.step(at, Vec2::ZERO, body, stand).blocked
+            && !stone.is_in_deep_water(at, stand))
+        .then_some(finish)
+    };
+    // Refine to centimetres near the lip where the chest just clears.
+    (1..=16_u8)
+        .rev()
+        .map(|n| f32::from(n) * PLACE_STEP_M)
+        .chain([0.04, 0.03, 0.02])
+        .find_map(fits)
 }
 
 /// Check each sole on its own surface. The two boots may take different
@@ -216,7 +248,11 @@ fn standing_place(
             return None;
         }
     }
-    Some(Finish { exit, landing })
+    Some(Finish {
+        exit,
+        landing,
+        compact: false,
+    })
 }
 
 /// Whether there is a floor `past` the lip, no lower than a dip under it.

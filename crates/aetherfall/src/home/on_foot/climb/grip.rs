@@ -50,6 +50,7 @@ pub(super) struct Grip {
     palms: [Vec3; 2],
     caught: Vec3,
     crouch_m: f32,
+    compact: bool,
     age: f32,
     pulling: bool,
     wait_for_w: bool,
@@ -309,12 +310,17 @@ impl Climb {
             .map(|y| (edge - forward * m(gap)).with_y(y))
             .find(|&at| unobstructed(stone, w.feet, at, rules.body(), rules))
             .or_else(|| refuse(|| Refusal::WayToGripBlocked))?;
-        let Finish { exit, landing } = finish(stone, edge, forward, rules)?;
+        let Finish {
+            exit,
+            landing,
+            compact,
+        } = finish(stone, edge, forward, rules)?;
         Some(Self {
             lead_foot: None,
             grip: Some(Grip {
                 edge,
                 palms: [left, right],
+                compact,
                 caught: w.feet,
                 crouch_m: scale.real(at.y - feet_max).max(0.),
                 age: 0.,
@@ -448,7 +454,18 @@ impl Climb {
         if self.hanging() || (self.phase() >= 1. && self.drops(rules)) {
             return feet;
         }
-        let edge = self.grip.unwrap().edge;
+        let grip = self.grip.unwrap();
+        if grip.compact {
+            // Press up outside the sill before bringing the boots in.
+            let t = self.phase();
+            let rise = smooth(t / 0.88);
+            let across = smooth((t - 0.66) / 0.34);
+            return self
+                .start
+                .lerp(self.exit, across)
+                .with_y(self.start.y.lerp(self.exit.y, rise));
+        }
+        let edge = grip.edge;
         let t = self.stroke();
         // Where the top rises behind the lip, so does the way of the body.
         // The clip walks on. Where the standing place is nearer than the clip
@@ -470,7 +487,11 @@ impl Climb {
         }
         let landing_s = self.landed_s.unwrap_or_default();
         let arrive = smooth(landing_s / FADE_S);
-        let up = smooth((self.phase() - 0.30) / 0.24) * (1. - arrive);
+        let mut up = smooth((self.phase() - 0.30) / 0.24) * (1. - arrive);
+        if self.grip.is_some_and(|g| g.compact) {
+            // The authored stride extends through a wall behind the sill.
+            up *= 1. - smooth((self.phase() - JOIN) / 0.21);
+        }
         let falling_s = (self.elapsed_s - self.approach_s - self.rise_s).max(0.);
         let drop = self.drops(rules);
         let air = if drop { smooth(falling_s / FADE_S) } else { 0. };
@@ -496,6 +517,31 @@ impl Climb {
         )
     }
 
+    /// Lift each toe over the edge before turning the sole flat. Lead
+    /// with the left foot, then transfer weight and bring in the right.
+    fn plant_on_sill(
+        &self,
+        skin: &Skin,
+        pose: &mut [Transform],
+        shown: Vec3,
+        edge: Vec3,
+        rules: &WalkRules,
+    ) {
+        let phase = self.phase();
+        let at = self.lip_from(self.exit, shown, rules);
+        let weight = smooth((phase - JOIN) / 0.12)
+            * (1. - smooth(self.landed_s.unwrap_or_default() / LAND_S));
+        let lip = self.lip_from(edge, shown, rules);
+        let steps = [(0., 0.10), (0.09, -0.10)].map(|(delay, side)| {
+            let t = smooth((phase - 0.69 - delay) / 0.19);
+            let up = smooth((phase - 0.55 - delay) / 0.18);
+            let z = (lip.x - 0.235).lerp(at.x, t);
+            let y = at.y - (1. - up) * 0.48 + 0.09 * (std::f32::consts::PI * t).sin();
+            Vec3::new(side, y, z)
+        });
+        skin.on_tread(pose, steps, weight, at.y.max(0.));
+    }
+
     pub(in super::super) fn hands_at_edge(
         &self,
         skin: &Skin,
@@ -506,10 +552,13 @@ impl Climb {
         let grip = self.grip?;
         let phase = self.phase();
         let weight = smooth(grip.age / REACH_S) * (1. - smooth((phase - 0.50) / 0.13));
+        let shown = self.shown(feet, rules);
+        if grip.compact && phase > JOIN {
+            self.plant_on_sill(skin, pose, shown, grip.edge, rules);
+        }
         if weight <= 0. {
             return None;
         }
-        let shown = self.shown(feet, rules);
         let lips = Lips {
             edge: self.lip_from(grip.edge, shown, rules),
             crouch_m: grip.crouch_m,

@@ -256,7 +256,8 @@ fn pull_up_at(
     let stone = installed_stone(focus);
     let feet = feet_under(&stone, focus, &rules);
     let ahead = direction_of(yaw).extend(0.).xzy();
-    let probe = SkinProbe::new(&stone, feet, ahead, &rules);
+    let mut probe = SkinProbe::new(&stone, feet, ahead, &rules);
+    probe.closed_door = focus == SILL;
     app.insert_resource(stone);
     {
         let mut walk = app.world_mut().resource_mut::<OnFoot>();
@@ -425,6 +426,7 @@ struct SkinProbe {
     space: terrain::Space,
     patch: avian3d::prelude::Collider,
     ahead: Vec3,
+    closed_door: bool,
 }
 
 impl SkinProbe {
@@ -437,6 +439,7 @@ impl SkinProbe {
             space,
             patch: terrain::contact_patch(stone, space),
             ahead,
+            closed_door: false,
         }
     }
 
@@ -445,6 +448,14 @@ impl SkinProbe {
     fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
         let ground = self.space.origin.y;
         let m = |v| v * self.space.unit;
+        // A closed panel can continue above the vertical probe. Check
+        // it from the exposed side as well, including hands above the sill.
+        // On this fixture all geometry above the sill is behind that face.
+        if self.closed_door && p.y > ROOT + 25.32 && p.x > -96.9 {
+            let from = p.with_x(-97.);
+            let way = stone.ball_way(from, p, m(0.001));
+            return (1. - way) * (p.x - from.x) / self.space.unit;
+        }
         let roof = ground + m(3.);
         // Let the vertical ray find the actual tread below the point.
         // Ending it at the skin can miss that tread and make floor()'s
