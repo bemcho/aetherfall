@@ -1,5 +1,7 @@
 //! Frame trace columns for Home and the match, and simulation event logging for the match.
 
+mod frame_cost;
+
 use af_sim::LEN_PER_DM;
 use bevy::{
     ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
@@ -41,6 +43,7 @@ pub(crate) fn add_show(app: &mut App) {
     else {
         return;
     };
+    frame_cost::add(app, traced_state);
     let fill_trace: ScheduleConfigs<ScheduleSystem> = if traced_state == AppState::Home {
         fill_home_trace.into_configs()
     } else {
