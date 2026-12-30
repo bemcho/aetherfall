@@ -7,7 +7,12 @@ use bevy::{ecs::system::SystemParam, prelude::*, time::TimeUpdateStrategy};
 use gt_ragdoll::RiseStep;
 
 use super::super::{
-    Footing, HomeLook, People, people::Post, roll::MELT_S, rooms::House, walker::Posture,
+    Footing, HomeLook, People,
+    fixtures::{MovingBox, MovingSolids},
+    people::Post,
+    roll::MELT_S,
+    rooms::House,
+    walker::Posture,
 };
 use super::{
     Launch, Lips, OnFoot, Skin, Stone,
@@ -63,6 +68,8 @@ pub(super) struct Fall {
     pub body: Body,
     pub drive: Drive,
     pub terrain: Terrain,
+    /// What moves in the city round the body.
+    moving: Vec<Entity>,
     recovery: Recovery,
     safe: Vec3,
     left: f32,
@@ -91,6 +98,7 @@ pub(super) struct View<'w> {
     stone: Option<Res<'w, Stone>>,
     house: Option<Res<'w, House>>,
     look: Option<Res<'w, HomeLook>>,
+    moving: Option<Res<'w, MovingSolids>>,
     time: Res<'w, Time<Real>>,
 }
 
@@ -120,6 +128,12 @@ impl View<'_> {
             rules: walk.rules,
             posts,
             closed_gate,
+            moving: self
+                .moving
+                .iter()
+                .flat_map(|moving| moving.near(walk.walker.feet))
+                .copied()
+                .collect(),
         })
     }
 }
@@ -330,6 +344,7 @@ pub(super) fn pose(
     let w = &mut walk.walker;
     w.balance.impact = None;
     let before = w.feet.y;
+    fall.stand_among(&street.moving);
     let result = fall.advance(skin, &street, w, &clip, intent, dt);
     w.flown_up_m = street.rules.scale.real(w.feet.y - before);
     let mut transforms = entities.p0();
@@ -413,6 +428,7 @@ impl Fall {
             body,
             drive,
             terrain,
+            moving: Vec::new(),
             recovery: default(),
             safe: launch.safe,
             left: 0.,
@@ -421,6 +437,29 @@ impl Fall {
             #[cfg(test)]
             trace: Trace::default(),
         })
+    }
+
+    /// The boxes push the body and it does not push them back.
+    fn stand_among(&mut self, boxes: &[MovingBox]) {
+        let space = self.terrain.space;
+        let world = self.app.world_mut();
+        for entity in self.moving.drain(..) {
+            world.despawn(entity);
+        }
+        for one in boxes {
+            let size = one.half * (2. / space.unit);
+            let placed = one
+                .placed
+                .with_translation(space.metres(one.placed.translation));
+            let entity = world.spawn((
+                RigidBody::Kinematic,
+                Collider::cuboid(size.x, size.y, size.z),
+                placed,
+                LinearVelocity(one.velocity / space.unit),
+                AngularVelocity(Vec3::Y * one.spin_rad_s),
+            ));
+            self.moving.push(entity.id());
+        }
     }
 
     pub fn advance(
@@ -541,10 +580,11 @@ impl Fall {
         self.body.rig.sample(world);
         let hips = self.body.rig.hips(world)?.translation;
         let at = space.city(hips);
-        if !at.is_finite() || hips.y < -12. || !street.stone.knows(at) {
+        let has_sunk_away = hips.y < -12. && !street.is_carried(at);
+        if !at.is_finite() || has_sunk_away || !street.stone.knows(at) {
             return None;
         }
-        let floor = street.stone.floor(at, 0.04 * space.unit, 1.35 * space.unit);
+        let floor = street.floor(at, 0.04 * space.unit, 1.35 * space.unit);
         let feet = at.with_y(floor.map_or(at.y - 0.65 * space.unit, |(h, _)| h));
         if street.stone.is_in_deep_water(feet, street.rules.limits()) {
             return None;
