@@ -306,6 +306,27 @@ fn an_aimed_jump_reaches_the_high_lip_from_a_short_step_back() {
     }
 }
 
+/// The floor is under three metres below the takeoff, but over five below the
+/// top, so the body rolls as after any such fall.
+#[test]
+fn a_fall_of_over_five_metres_from_the_top_ends_in_a_roll() {
+    let on = stone(&obstacle(2.25, 0.13, 2.9));
+    let mut w = jump_at(&on, 60, false, false);
+    assert!(held(&w), "{w:?}");
+    let ahead = Steering {
+        forward: 1.,
+        ..default()
+    };
+    next(&mut w, &on, Steering::default(), 1. / 60.);
+    next(&mut w, &on, ahead, 1. / 60.);
+    let mut rolled = false;
+    for _ in 0..300 {
+        next(&mut w, &on, Steering::default(), 1. / 60.);
+        rolled |= matches!(w.posture, Posture::Rolling(_));
+    }
+    assert!(rolled && (w.feet.y + 2.9).abs() < 0.01, "{w:?}");
+}
+
 /// Owner, 30/12/2026: a thin wall 2.61 m high has a floor to come down to, so
 /// its lip is aimed at like any other.
 #[test]

@@ -239,7 +239,7 @@ fn a_rail_over_a_wall_is_the_hold_and_the_floor_behind_the_finish() {
 }
 
 /// A bar at the front plane that climbs `rise` metres a metre across it.
-fn climbing_bar(rise: f32) -> Vec<Face> {
+fn climbing_bar((low, high): (f32, f32), rise: f32) -> Vec<Face> {
     let (near, far) = (-FRONT, -(FRONT + 0.08));
     let sheet = |(y0, z0): (f32, f32), (y1, z1): (f32, f32)| {
         let at = |x: f32, y: f32, z: f32| Vec3::new(x, y + rise * x, z);
@@ -251,10 +251,10 @@ fn climbing_bar(rise: f32) -> Vec<Face> {
         )
     };
     [
-        sheet((1.52, near), (1.55, near)),
-        sheet((1.52, far), (1.55, far)),
-        sheet((1.52, near), (1.52, far)),
-        sheet((1.55, near), (1.55, far)),
+        sheet((low, near), (high, near)),
+        sheet((low, far), (high, far)),
+        sheet((low, near), (low, far)),
+        sheet((high, near), (high, far)),
     ]
     .concat()
 }
@@ -264,7 +264,7 @@ fn climbing_bar(rise: f32) -> Vec<Face> {
 #[test]
 fn a_rail_that_climbs_with_the_stairs_is_caught() {
     let mut faces = floor(0., -5., 6.).to_vec();
-    faces.extend(climbing_bar(0.30));
+    faces.extend(climbing_bar((1.52, 1.55), 0.30));
     let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
     assert!(held(&w), "{w:?}: {:?}", take_refusals());
 }
@@ -292,10 +292,11 @@ fn a_bar_with_no_floor_at_all_behind_is_not_taken() {
     });
 }
 
-/// The clip stands 0.89 m past the lip. A top that ends short of that is not
-/// thrown over: it stays refused until a walker can stand nearer the lip.
+/// The clip stands 0.89 m past the lip. A top that ends short of that still
+/// holds a body nearer the lip: it is stood on, not thrown over (owner,
+/// 30/12/2026: refused only where physically impossible).
 #[test]
-fn a_top_too_short_for_the_clip_with_a_drop_behind_is_not_climbed_over() {
+fn a_top_short_of_the_clip_with_a_drop_behind_is_stood_on() {
     let mut faces = floor(0., -5., FRONT).to_vec();
     faces.extend(extruded(
         &[(0., 0.), (0., 2.2), (0.7, 2.2), (0.7, -4.)],
@@ -303,9 +304,12 @@ fn a_top_too_short_for_the_clip_with_a_drop_behind_is_not_climbed_over() {
         4.,
     ));
     faces.extend(floor(-4., FRONT + 0.7, 6.));
-    refuses(&stone(&faces), |why| {
-        matches!(why, ClimbRefusal::NoFloorPastTheLip)
-    });
+    let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+    let past = -w.feet.z - FRONT;
+    assert!(
+        (w.feet.y - 2.2).abs() < 0.03 && (0.29..0.42).contains(&past),
+        "{past} past the lip: {w:?}"
+    );
 }
 
 #[test]
@@ -318,4 +322,90 @@ fn a_bar_with_a_wall_close_behind_is_not_taken() {
     refuses(&stone(&faces), |why| {
         matches!(why, ClimbRefusal::NoPull { .. })
     });
+}
+
+/// Climbs from in front and comes down on the floor behind, past `z`.
+fn goes_over(on: &Stone, past: f32) {
+    let w = climbs(on, SHORT_OF_THE_FACE, 0.);
+    assert!(w.feet.y.abs() < 0.01 && w.feet.z < -(FRONT + past), "{w:?}");
+}
+
+/// Too thick for the clip's rear boot and too low for the vault to be tried
+/// again: the hands take it from the jump.
+#[test]
+fn a_low_wall_the_clip_does_not_fit_is_gone_over_by_the_hands() {
+    for (height, depth) in [(1., 0.2), (1., 0.3), (1.2, 0.2), (1.2, 0.3)] {
+        goes_over(&stone(&obstacle(height, depth, 0.)), depth);
+    }
+}
+
+#[test]
+fn a_low_handrail_on_a_slope_is_gone_over() {
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(climbing_bar((0.97, 1.), 0.30));
+    goes_over(&stone(&faces), 0.08);
+}
+
+#[test]
+fn a_high_wall_too_thick_to_be_a_rail_and_too_thin_to_stand_on_is_gone_over() {
+    for depth in [0.34, 0.5] {
+        goes_over(&stone(&obstacle(2.25, depth, 0.)), depth);
+    }
+}
+
+#[test]
+fn a_second_rail_behind_the_first_is_no_top_to_stand_on() {
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(bar((0., 0.04), (1.52, 1.55)));
+    faces.extend(bar((0.45, 0.49), (1.52, 1.55)));
+    goes_over(&stone(&faces), 0.49);
+}
+
+/// Points of a circle of radius `r` about `(past, y)`, from `from` to `to`
+/// degrees; 0 is away from the walker, 90 up. Facets of 15 degrees, one of
+/// them level at the top.
+fn arc((past, y): (f32, f32), r: f32, (from, to): (f32, f32)) -> Vec<(f32, f32)> {
+    let inner = (0..24_u8)
+        .map(|n| 7.5 + 15. * f32::from(n))
+        .filter(|&a| a > from.min(to) && a < from.max(to));
+    let mut angles: Vec<f32> = inner.chain([from, to]).collect();
+    angles.sort_by(f32::total_cmp);
+    if from > to {
+        angles.reverse();
+    }
+    angles
+        .into_iter()
+        .map(|a| {
+            let (sin, cos) = a.to_radians().sin_cos();
+            (past + r * cos, y + r * sin)
+        })
+        .collect()
+}
+
+#[test]
+fn a_round_handrail_is_judged_at_its_crest() {
+    let r = 0.033;
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(extruded(&arc((r, 1.52), r, (360., 0.)), -4., 4.));
+    goes_over(&stone(&faces), 2. * r);
+}
+
+#[test]
+fn a_half_round_coping_is_judged_at_its_crest() {
+    let r = 0.1;
+    let mut profile = vec![(0., 0.)];
+    profile.extend(arc((r, 2.), r, (180., 0.)));
+    profile.push((2. * r, 0.));
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(extruded(&profile, -4., 4.));
+    goes_over(&stone(&faces), 2. * r);
+}
+
+/// Its slope runs along the hands, not across them.
+#[test]
+fn a_stair_rail_steeper_than_a_rock_lip_is_caught() {
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(climbing_bar((1.52, 1.55), 0.50));
+    let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+    assert!(held(&w), "{w:?}: {:?}", take_refusals());
 }

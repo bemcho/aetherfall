@@ -19,6 +19,7 @@ enum Keys {
     Space,
     WalkIn,
     SpaceWhileWalking,
+    SpaceAtARun,
 }
 
 impl Keys {
@@ -27,9 +28,11 @@ impl Keys {
             Self::Space => (false, frame == 0),
             Self::WalkIn => (true, false),
             Self::SpaceWhileWalking => (true, frame == 30),
+            Self::SpaceAtARun => (true, frame == 12),
         };
         Steering {
             forward: f32::from(walks),
+            runs: matches!(self, Self::SpaceAtARun),
             jumps,
             ..default()
         }
@@ -98,18 +101,71 @@ fn space_at(name: &str, focus: Vec3, into: f32) -> Tried {
     front.expect("the owner looked along one of the eight facings")
 }
 
-/// Over the rail to the stair behind it, about 1.1 m above the start.
+/// The floor behind the start is level for this far.
+const RUN_UP_M: f32 = 1.;
+
+/// At a slant either way and at a run, the rail is found as from standing.
+#[test]
+#[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
+fn space_takes_the_railing_at_a_slant_and_at_a_run() {
+    use std::f32::consts::{FRAC_PI_4, TAU};
+    let rules = WalkRules::trial();
+    let (app, _file) = loaded(Source::Tidewarden);
+    let surveyor = app.world().resource::<OnFoot>().walker;
+    let stone = installed_stone(RAIL);
+    let feet = feet_under(&stone, RAIL, &rules);
+    let back = feet + Vec3::new(0., 0.5, RUN_UP_M) * rules.scale.metres(1.);
+    let missed: Vec<String> = [
+        (FRAC_PI_4, feet, Keys::SpaceWhileWalking),
+        (TAU - FRAC_PI_4, feet, Keys::SpaceWhileWalking),
+        (
+            INTO_THE_RAIL,
+            feet_under(&stone, back, &rules),
+            Keys::SpaceAtARun,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(yaw, feet, keys)| {
+        let start = Walker {
+            feet,
+            facing: yaw,
+            ..surveyor
+        };
+        let tried = try_keys(start, keys, &stone, &rules);
+        (!tried.climbed)
+            .then(|| format!("yaw {:.0} {keys:?}: {:?}", yaw.to_degrees(), tried.refused))
+    })
+    .collect();
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// Over the rail to the stair behind it, about 1.1 m above the start, with
+/// both figures and at three picture rates.
 #[test]
 #[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
 fn the_way_over_the_railing_stays_out_of_the_stone() {
-    pull_up_at(RAIL, INTO_THE_RAIL, 0.9);
+    let failures: Vec<String> = [Source::Tidewarden, Source::Missing]
+        .into_iter()
+        .flat_map(|source| [20_u16, 60, 144].map(|rate| (source, rate)))
+        .filter_map(|(source, rate)| {
+            pull_up_at(source, rate, (RAIL, INTO_THE_RAIL), 0.9)
+                .err()
+                .map(|why| format!("{source:?} at {rate} Hz: {why}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// Jumps at `focus` facing `yaw`, pulls up and checks that the walker comes
 /// to stand at least `rise_m` higher with the skin out of the stone.
-fn pull_up_at(focus: Vec3, yaw: f32, rise_m: f32) {
+fn pull_up_at(
+    source: Source,
+    rate: u16,
+    (focus, yaw): (Vec3, f32),
+    rise_m: f32,
+) -> Result<(), String> {
     let rules = WalkRules::trial();
-    let (mut app, _file) = loaded(Source::Tidewarden);
+    let (mut app, _file) = loaded(source);
     let sampled = Soles::sample(app.world_mut(), f32::INFINITY);
     let whole = Soles::thinned(app.world_mut(), f32::INFINITY, usize::MAX);
     let stone = installed_stone(focus);
@@ -130,22 +186,26 @@ fn pull_up_at(focus: Vec3, yaw: f32, rise_m: f32) {
     }
     let limbs = limbs(app.world(), &sampled);
     let ahead = direction_of(yaw).extend(0.).xzy();
+    let dt = 1. / f32::from(rate);
+    let at = |seconds: f32| (seconds * f32::from(rate)).round() as u32;
+    let (press, pull) = (at(0.27), at(1.5));
     let mut held = 0;
     let mut limb_deepest = [0_f32; 4];
     let mut worst: Vec<(f32, u32, Vec<Mat4>)> = Vec::new();
-    for tick in 0..300 {
-        frame(
+    for tick in 0..at(5.) {
+        frame_of(
             &mut app,
             Steering {
-                jumps: tick == 16,
-                forward: f32::from((90..92).contains(&tick) && held > 0),
+                jumps: tick == press,
+                forward: f32::from((pull..pull + 2).contains(&tick) && held > 0),
                 ..default()
             },
+            dt,
         );
         let world = app.world();
         let walk = world.resource::<OnFoot>();
-        held += usize::from(crate::home::on_foot::hanging(walk));
-        if tick < 16 {
+        held += u32::from(crate::home::on_foot::hanging(walk));
+        if tick < press {
             continue;
         }
         let stone = world.resource::<Stone>();
@@ -161,8 +221,7 @@ fn pull_up_at(focus: Vec3, yaw: f32, rise_m: f32) {
         worst.sort_by(|a, b| b.0.total_cmp(&a.0));
         worst.truncate(6);
     }
-    let walk = app.world().resource::<OnFoot>();
-    let w = walk.walker;
+    let w = app.world().resource::<OnFoot>().walker;
     let rose = rules.scale.real(w.feet.y - feet.y);
     let stone = app.world().resource::<Stone>();
     let mut deepest = 0_f32;
@@ -171,22 +230,29 @@ fn pull_up_at(focus: Vec3, yaw: f32, rise_m: f32) {
             .placed(palette)
             .map(|p| depth_in_stone(stone, p, ahead, feet.y, &rules))
             .fold(0., f32::max);
-        println!("PULL tick {tick}: sampled {seen:.4} m, all points {all:.4} m");
+        println!(
+            "PULL {source:?} {rate} Hz tick {tick}: sampled {seen:.4} m, all points {all:.4} m"
+        );
         deepest = deepest.max(all);
     }
     for (name, depth) in LIMBS.iter().zip(limb_deepest) {
-        println!("PULL {name}: {depth:.4} m");
+        println!("PULL {source:?} {rate} Hz {name}: {depth:.4} m");
+        deepest = deepest.max(depth);
     }
     println!(
-        "PULL held {held} frames, rose {rose:.3} m, posture {:?}, deepest {deepest:.4} m",
+        "PULL {source:?} {rate} Hz held {held} pictures, rose {rose:.3} m, posture {:?}, deepest {deepest:.4} m",
         w.posture
     );
-    assert!(held > 25, "the hands never held");
-    assert!(w.posture == Posture::Standing && rose > rise_m);
-    assert!(deepest <= 0.035, "{deepest} m of skin in the stone");
-    for (name, depth) in LIMBS.iter().zip(limb_deepest) {
-        assert!(depth <= 0.035, "{name}: {depth} m in the stone");
+    if held <= at(0.4) {
+        return Err(format!("the hands held only {held} pictures"));
     }
+    if w.posture != Posture::Standing || rose <= rise_m {
+        return Err(format!("ended {:?}, {rose} m up", w.posture));
+    }
+    if deepest > 0.035 {
+        return Err(format!("{deepest} m of skin in the stone"));
+    }
+    Ok(())
 }
 
 const LIMBS: [&str; 4] = ["left hand", "right hand", "left boot", "right boot"];
@@ -223,11 +289,14 @@ fn limbs(world: &World, skin: &Soles) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// How far a point is inside stone, in real metres: under a top and behind a
-/// face that the body came to from the front, or sunk in the ground.
+/// How far a point is inside stone, in real metres: under a top, however high,
+/// and behind a face that the body came to from the front, or sunk in the
+/// ground.
 fn depth_in_stone(stone: &Stone, p: Vec3, ahead: Vec3, ground: f32, rules: &WalkRules) -> f32 {
     let m = |v| rules.scale.metres(v);
-    let Some((top, _)) = stone.floor(p.with_y(p.y + m(0.6)), 0., m(0.6)) else {
+    let roof = ground + m(3.);
+    let over = (roof - p.y).max(0.);
+    let Some((top, _)) = stone.floor(p.with_y(roof), 0., over) else {
         return 0.;
     };
     let under = rules.scale.real(top - p.y).max(0.);

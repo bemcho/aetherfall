@@ -141,12 +141,11 @@ fn prepare(app: &mut App, stone: Stone) {
 }
 
 fn drive_walker(
-    In(keys): In<Steering>,
+    In((keys, dt)): In<(Steering, f32)>,
     mut walk: ResMut<OnFoot>,
     ground: Res<Stone>,
     mut actors: Query<&mut Transform>,
 ) {
-    let dt = 1. / 60.;
     let rules = walk.rules;
     walk.steering = keys;
     if takes_over(&mut walk, &*ground, dt) {
@@ -169,9 +168,17 @@ fn drive_walker(
 }
 
 fn frame(app: &mut App, keys: Steering) {
+    frame_of(app, keys, 1. / 60.);
+}
+
+/// One picture `dt` seconds long.
+fn frame_of(app: &mut App, keys: Steering, dt: f32) {
     use bevy::ecs::system::RunSystemOnce;
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        f64::from(dt),
+    )));
     app.world_mut()
-        .run_system_once_with(drive_walker, keys)
+        .run_system_once_with(drive_walker, (keys, dt))
         .unwrap();
     app.update();
     assert_bound_once(app);
