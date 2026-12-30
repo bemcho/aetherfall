@@ -28,7 +28,7 @@ fail() {
 }
 
 # The hash of the saved Month the walk loads.
-digest=ff1ac78a6bc92b18
+digest=fc46364c22de369c
 
 # Checks the grouped verify and sets the checkout, the walker and the saved Month.
 look_setup() {

@@ -83,6 +83,7 @@ pub enum TrustReason {
     ResultLoss,
     SetDown,
     KeptCovenant,
+    OpenTrial,
 }
 
 /// How a Use came to be built; `Cause::Use` names it.

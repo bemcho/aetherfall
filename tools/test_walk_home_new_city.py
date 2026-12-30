@@ -11,7 +11,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
-HASH = "ff1ac78a6bc92b18"
+HASH = "fc46364c22de369c"
 # The game's graphics memory lines as walk 58 logged them, at quit also with the mark of an early
 # reading. "memory" holds every allowed form; each other case holds one line that must stay an event.
 SHOWN_MEMORY = ("Home: graphics memory moment=home-shown use_mib=1745 first_budget_mib=14706 "

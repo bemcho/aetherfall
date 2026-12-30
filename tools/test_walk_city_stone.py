@@ -45,7 +45,7 @@ STONE_MAPS = RELEASES / "release-2c4e6706-r4c/city/modules/maps"
 SURROUND_PX, JOINT_DARKNESS, JOINT_SHARE = 12, 20, 0.5
 # How far a drawn joint may lie off the grid, in blocks: what city_stone.wesl softens (JOINT_SOFT).
 JOINT_TOLERANCE = 0.02
-DIGEST = "ff1ac78a6bc92b18"
+DIGEST = "fc46364c22de369c"
 # The game's graphics memory lines as walk 58 logged them, at quit also with the mark of an early
 # reading. "memory" holds every allowed form; each other case holds one line that must stay an event.
 SHOWN_MEMORY = ("Home: graphics memory moment=home-shown use_mib=1745 first_budget_mib=14706 "

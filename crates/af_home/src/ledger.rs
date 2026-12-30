@@ -71,6 +71,17 @@ pub struct Ledger {
     /// The findings settled by a Quiet Say, in the order they were.
     #[serde(default)]
     pub quiet_says: Vec<QuietSay>,
+    // H3, layout 10. An older save has none, and its Trials count as closed.
+    /// How each research topic's Trial was held, by discovery; read through `trial::manner_of`.
+    #[serde(default)]
+    pub trial_manners: BTreeMap<String, TrialManner>,
+}
+/// How a research topic's Trial is held (V2 L1725-1735).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum TrialManner {
+    /// The other factions are invited.
+    Open,
+    Closed,
 }
 /// A finding the Weighing did not take, and the use it was given (V2 L402).
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -80,7 +91,18 @@ pub struct QuietSay {
     pub area: Area,
     pub use_id: String,
     pub day: Day,
+    /// The area the rival bid for, where the finding's Trial was open; none in an older save.
+    #[serde(default)]
+    pub bid: Option<Area>,
 }
+
+impl QuietSay {
+    /// The rival bid for this finding and the player named another use.
+    pub fn refuses_the_bid(&self) -> bool {
+        self.bid.is_some_and(|area| area != self.area)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum DiscoveryState {
     Open,

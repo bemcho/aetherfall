@@ -165,6 +165,9 @@
     "leads.window": "The Trial: your Bench found two leads.",
     "leads.pick": "Follows this lead. It is proved when the job ends.",
     "leads.close": "Puts this away. Lead 1 is taken at the next dawn.",
+    "trial.window": "The Trial: who may come and see it.",
+    "trial.choice": "Picks this. Nothing is sent yet.",
+    "trial.confirm": "Sends your pick. You choose once.",
 
     // The tree wall.
     "tree.window": "The tree wall: science your Benches can work on.",

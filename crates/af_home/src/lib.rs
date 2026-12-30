@@ -26,4 +26,5 @@ pub mod tender;
 pub mod testkit;
 pub mod time;
 pub mod trace;
+pub mod trial;
 pub mod weighing;
