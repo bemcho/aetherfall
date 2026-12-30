@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{
     climb::{Climb, ClimbRules},
-    crawl::{Lying, Slope, room_to_lie},
+    crawl::{Lying, Slope, Surface, room_to_lie},
     jump::{Jump, JumpRules},
     roll::{MELT_S, Roll, RollKeys, RollNumbers},
     stone::Footing,
@@ -655,9 +655,7 @@ impl Walker {
             return Vec2::ZERO;
         }
         let mut landing = if let Posture::Lying(lying) = &mut self.posture {
-            let (landing, moved) = lying.crawl(self.feet, way, solid, rules);
-            *lying = moved;
-            landing
+            lying.crawl(&Surface(solid), way)
         } else {
             let body = rules.body_in(self.posture);
             solid.step(self.feet, way, body, rules.limits())
@@ -817,13 +815,13 @@ impl Walker {
     }
 
     /// Brings the figure one picture nearer to how it lies on the ground here.
-    pub(super) fn settle(&mut self, rules: &WalkRules, seconds: f32) {
-        self.slope = self.slope.nearer_to(self.wanted_slope(rules), seconds);
+    pub(super) fn settle(&mut self, seconds: f32) {
+        self.slope = self.slope.nearer_to(self.wanted_slope(), seconds);
     }
 
-    pub(super) fn wanted_slope(&self, rules: &WalkRules) -> Slope {
-        match self.posture {
-            Posture::Lying(lying) => lying.slope(self.feet, rules),
+    pub(super) fn wanted_slope(&self) -> Slope {
+        match &self.posture {
+            Posture::Lying(lying) => Slope::of(lying),
             _ => default(),
         }
     }
