@@ -670,6 +670,129 @@ fn on_the_table_nobody_jumps_snaps_round_or_skips_a_step() {
     check_nobody_jumps_snaps_round_or_skips_a_step(life, &residents, &grown_ups, 10.0);
 }
 
+/// The walk that a dog shows: its strides past the way it covers, and its share over standing.
+fn on_paws(gait: Gait) -> (f32, f32) {
+    match gait {
+        Gait::OnPaws { strides, share } => (strides, share),
+        Gait::Stands { .. } => (0.0, 0.0),
+        other => panic!("a dog moves as {other:?}"),
+    }
+}
+
+/// Every dog through the first five minutes, picture by picture. At play it runs in no steps.
+fn check_no_dog_snaps_round_or_changes_its_legs_at_once(mut life: StreetLife, most_turn_deg: f32) {
+    const MINUTES: u16 = 5;
+    // A fifth of a second from standing to walking, and two strides in the 1.5 s of a half turn.
+    const MOST_SHARE: f32 = 0.09;
+    const MOST_STRIDES: f32 = 0.04;
+    let dogs: Vec<WalkerId> = life
+        .walkers()
+        .filter(|walker| walker.role == Role::Dog)
+        .map(|walker| walker.id)
+        .collect();
+    assert!(!dogs.is_empty());
+    let mut before: Vec<Moment> = Vec::new();
+    let (mut turns, mut walks) = (0, 0);
+    for picture in 0..MINUTES * 60 * 60 {
+        let clock_s = f32::from(picture) / PICTURES_HZ;
+        life.advance(clock_s);
+        let now: Vec<Moment> = dogs.iter().map(|&id| life.moment(id, clock_s)).collect();
+        for (was, is) in before.iter().zip(&now) {
+            if [was, is]
+                .map(|one| one.state.activity)
+                .contains(&Activity::Play)
+            {
+                continue;
+            }
+            let context = format!("at {clock_s} s: {was:?} then {is:?}");
+            let turned_deg = left_angle(was.facing, is.facing).abs().to_degrees();
+            assert!(turned_deg <= most_turn_deg, "{turned_deg}° {context}");
+            let [(strides_before, share_before), (strides, share)] =
+                [was, is].map(|one| on_paws(one.state.gait));
+            assert!((share - share_before).abs() <= MOST_SHARE, "{context}");
+            if share > 0.0 && share_before > 0.0 {
+                assert!(
+                    (strides - strides_before).abs() <= MOST_STRIDES,
+                    "{context}"
+                );
+            }
+            turns += usize::from(share > 0.0 && is.state.speed_mps == 0.0);
+            walks += usize::from(share == 1.0 && is.state.speed_mps > 0.0);
+        }
+        before = now;
+    }
+    assert!(turns > 0 && walks > 0, "{turns} turning, {walks} walking");
+}
+
+#[test]
+fn in_the_city_no_dog_snaps_round_or_changes_its_legs_at_once() {
+    if let Some((life, _)) = city_life() {
+        check_no_dog_snaps_round_or_changes_its_legs_at_once(life, 6.0);
+    }
+}
+
+#[test]
+fn on_the_table_no_dog_snaps_round_or_changes_its_legs_at_once() {
+    let life = StreetLife::of(&builtin_table(), &planner_residents());
+    check_no_dog_snaps_round_or_changes_its_legs_at_once(life, 10.0);
+}
+
+#[test]
+fn a_dog_steps_round_before_it_leaves_and_once_it_is_there() {
+    const HALF_TURN_S: f32 = 1.5;
+    const EAST: Point = [1.0, 0.0];
+    const WEST: Point = [-1.0, 0.0];
+    let mut dog = Itinerary::new(straight_track(10.0), None, 0.6, [WEST, WEST]);
+    let row = RowWalk::over([0.0, 10.0], 2.0, None).delayed(dog.turns_first_s());
+    dog.walk_in(row);
+    assert_eq!([row.leaves_s, dog.arriving.lasts_s()], [HALF_TURN_S; 2]);
+    let closed_s = row.stands_s + HALF_TURN_S;
+    let pose_at = |at_s| dog.under_way(at_s, closed_s);
+    for (at_s, facing, strides, share) in [
+        (0.0, WEST, -2.0, 0.0),
+        (row.leaves_s, EAST, 0.0, 1.0),
+        (row.stands_s, EAST, 0.0, 1.0),
+    ] {
+        let pose = pose_at(at_s);
+        assert!(distance(pose.facing, facing) < 1e-3, "{pose:?}");
+        assert_eq!(on_paws(pose.gait), (strides, share), "{pose:?}");
+    }
+    for (at_s, strides) in [
+        (HALF_TURN_S * 0.5, -1.0),
+        (row.stands_s + HALF_TURN_S * 0.5, 1.0),
+    ] {
+        let pose = pose_at(at_s);
+        assert!(pose.facing[0].abs() < 1e-3, "{pose:?}");
+        assert_eq!(pose.speed_m_s, 0.0);
+        let shown = on_paws(pose.gait);
+        assert!(
+            (shown.0 - strides).abs() < 1e-3 && shown.1 == 1.0,
+            "{pose:?}"
+        );
+    }
+    let there = pose_at(closed_s);
+    assert!(distance(there.facing, WEST) < 1e-3, "{there:?}");
+    assert_eq!(on_paws(there.gait), (0.0, 0.0));
+}
+
+#[test]
+fn a_dog_that_need_not_turn_eases_into_its_walk_and_out_of_it() {
+    const EAST: Point = [1.0, 0.0];
+    let mut dog = Itinerary::new(straight_track(10.0), None, 0.6, [EAST, EAST]);
+    let row = RowWalk::over([0.0, 10.0], 2.0, None);
+    dog.walk_in(row);
+    for (at_s, share) in [
+        (0.0, 0.0),
+        (0.1, 0.5),
+        (2.5, 1.0),
+        (row.stands_s - 0.1, 0.5),
+    ] {
+        let gait = dog.under_way(at_s, row.stands_s).gait;
+        let shown = on_paws(gait);
+        assert!((shown.1 - share).abs() < 1e-3, "{gait:?} at {at_s} s");
+    }
+}
+
 #[test]
 fn a_lengthened_stay_is_stood_anew_and_greets_no_more() {
     let mut life = StreetLife::of(&builtin_table(), &planner_residents());

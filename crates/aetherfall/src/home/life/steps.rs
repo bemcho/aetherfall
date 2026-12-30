@@ -18,6 +18,10 @@ const HALF_TURN_S: f32 = 1.5;
 const SMALLEST_TURN_RAD: f32 = PI / 180.0;
 /// A quarter turn that rounding leaves a hair over one is still one.
 const ANGLE_SLACK_RAD: f32 = 1e-4;
+/// The time over which a dog's walk comes and goes over standing.
+const PAWS_EASE_S: f32 = 0.2;
+/// The strides a dog takes on the spot in a quarter turn.
+const STRIDES_A_QUARTER_TURN: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foot {
@@ -87,7 +91,12 @@ pub enum Gait {
     GetsUp {
         done: f32,
     },
-    /// Its stride follows the way it covers: dogs, players, a hall's crew.
+    /// A dog's walk, `strides` past what the way it covers tells, over standing by `share`.
+    OnPaws {
+        strides: f32,
+        share: f32,
+    },
+    /// Its stride follows the way it covers: players, a hall's crew.
     Follows,
 }
 
@@ -160,15 +169,6 @@ impl Turn {
         }
     }
 
-    /// No turn: it faces `facing` throughout.
-    fn none(facing: Point) -> Self {
-        Self {
-            from: facing,
-            to: facing,
-            angle: 0.0,
-        }
-    }
-
     pub fn lasts_s(&self) -> f32 {
         if self.angle == 0.0 {
             0.0
@@ -193,6 +193,15 @@ impl Turn {
         };
         (turned(self.from, self.angle * smooth(done)), Some(turning))
     }
+}
+
+/// The share of a dog's walk over standing, `from_rest_s` after it stood or before it will.
+fn paws_share(from_rest_s: f32) -> f32 {
+    (from_rest_s / PAWS_EASE_S).clamp(0.0, 1.0)
+}
+
+fn strides_on_the_spot(angle: f32) -> f32 {
+    angle.abs() / FRAC_PI_2 * STRIDES_A_QUARTER_TURN
 }
 
 pub(super) fn smooth(share: f32) -> f32 {
@@ -338,7 +347,7 @@ impl Arriving {
 #[derive(Debug)]
 pub(super) struct Itinerary {
     pub track: Track,
-    /// None for a dog, which walks, stands and turns in one picture as dogs do.
+    /// None for a dog, which takes no first or last step of its own.
     stepper: Option<Stepper>,
     /// How far ahead and behind it looks as it walks, so that it swings round a corner.
     swing_m: f32,
@@ -357,21 +366,12 @@ impl Itinerary {
         swing_m: f32,
         [stood, stands]: [Point; 2],
     ) -> Self {
-        let swing_m = if stepper.is_some() { swing_m } else { 0.0 };
         let [first_way, last_way] =
             [0.0, track.length_m()].map(|walked_m| track.swung_heading_at(walked_m, swing_m));
-        let (leaving, arriving) = if stepper.is_some() {
-            (
-                Turn::between(stood, first_way),
-                Turn::between(last_way, stands),
-            )
-        } else {
-            (Turn::none(first_way), Turn::none(last_way))
-        };
         Self {
             gets_up_s: 0.0,
-            leaving,
-            arriving: Arriving::Turns(arriving),
+            leaving: Turn::between(stood, first_way),
+            arriving: Arriving::Turns(Turn::between(last_way, stands)),
             track,
             stepper,
             swing_m,
@@ -449,29 +449,66 @@ impl Itinerary {
         walk.row.reaches_s(along_m)
     }
 
-    /// The gait its figure is told when a person's would be `gait`.
-    pub fn shown(&self, gait: Gait) -> Gait {
-        if self.stepper.is_some() {
-            gait
+    fn is_on_paws(&self) -> bool {
+        self.stepper.is_none()
+    }
+
+    /// A dog's gait in the turn before it leaves: it steps round into the stride it walks off with.
+    fn leaving_turn(&self, turning: Gait) -> Gait {
+        match turning {
+            Gait::Turns { angle, done } if self.is_on_paws() => Gait::OnPaws {
+                strides: -strides_on_the_spot(angle) * (1.0 - smooth(done)),
+                share: paws_share(done * self.leaving.lasts_s()),
+            },
+            other => other,
+        }
+    }
+
+    /// A dog's gait in the turn at its next stop: it steps on from the stride it came with.
+    fn arriving_turn(&self, turning: Gait) -> Gait {
+        match turning {
+            Gait::Turns { angle, done } if self.is_on_paws() => Gait::OnPaws {
+                strides: strides_on_the_spot(angle) * smooth(done),
+                share: paws_share((1.0 - done) * self.arriving.lasts_s()),
+            },
+            other => other,
+        }
+    }
+
+    /// A dog's gait on `walk`. It comes from standing and goes back to it, but for a turn before the
+    /// first walk or after the last: those it steps through.
+    fn walk_on_paws(&self, walk: &Walk, at_s: f32) -> Gait {
+        let RowWalk {
+            leaves_s, stands_s, ..
+        } = walk.row;
+        let has_turned = leaves_s == self.leaves_s() && self.leaving.lasts_s() > 0.0;
+        let will_turn = stands_s == self.seated_s() && self.arriving.lasts_s() > 0.0;
+        let begins = if has_turned {
+            1.0
         } else {
-            Gait::Follows
+            paws_share(at_s - leaves_s)
+        };
+        let ends = if will_turn {
+            1.0
+        } else {
+            paws_share(stands_s - at_s)
+        };
+        Gait::OnPaws {
+            strides: 0.0,
+            share: begins.min(ends),
         }
     }
 
     /// Where it is and what it does at `at_s`, before its party has gathered at `closed_s`.
     pub(super) fn under_way(&self, at_s: f32, closed_s: f32) -> Pose {
         let begun = self.walks.partition_point(|walk| walk.row.leaves_s <= at_s);
-        let pose = match begun.checked_sub(1).map(|index| &self.walks[index]) {
+        match begun.checked_sub(1).map(|index| &self.walks[index]) {
             None => self.before_leaving(at_s),
             Some(walk) if at_s < walk.row.stands_s => self.walking(walk, at_s),
             Some(walk) => match self.walks.get(begun) {
                 Some(resumes) => self.waiting_on_the_way(walk, resumes, at_s),
                 None => self.arrived(at_s, closed_s),
             },
-        };
-        Pose {
-            gait: self.shown(pose.gait),
-            ..pose
         }
     }
 
@@ -496,12 +533,17 @@ impl Itinerary {
             speed_m_s: 0.0,
             starts_s: 0.0,
             ends_s: leaves_s,
-            gait: turning.unwrap_or(on_its_feet),
+            gait: turning.map_or(on_its_feet, |turning| self.leaving_turn(turning)),
         }
     }
 
     fn walking(&self, walk: &Walk, at_s: f32) -> Pose {
         let (walked_m, gait) = walk.at(&self.track, at_s);
+        let gait = if self.is_on_paws() {
+            self.walk_on_paws(walk, at_s)
+        } else {
+            gait
+        };
         Pose {
             at: self.track.place_at(walked_m),
             facing: self.track.swung_heading_at(walked_m, self.swing_m),
@@ -551,7 +593,7 @@ impl Itinerary {
             speed_m_s: 0.0,
             starts_s: seated_s,
             ends_s: closed_s,
-            gait: turning.unwrap_or(stands),
+            gait: turning.map_or(stands, |turning| self.arriving_turn(turning)),
         }
     }
 }
