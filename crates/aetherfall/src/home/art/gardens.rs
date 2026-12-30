@@ -338,7 +338,14 @@ fn open_the_portion(In(city_shows): In<bool>, mut portion: ResMut<Portion>) {
 /// The city child that holds the file requests open for this choice. It becomes a `GardenRoot`
 /// only when we know which tiers to plant, so a pending check needs no throwaway plant entities.
 #[derive(Component)]
-struct GardenBed(GardenChoice);
+pub(in crate::home) struct GardenBed(GardenChoice);
+
+#[cfg(test)]
+impl GardenBed {
+    pub(in crate::home) fn fixture() -> Self {
+        Self(GardenChoice::High)
+    }
+}
 
 /// The release is checked again when switching between a reduced and a full layout.
 enum ReleaseCheck {
