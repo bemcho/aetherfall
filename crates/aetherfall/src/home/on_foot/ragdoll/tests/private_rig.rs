@@ -9,6 +9,13 @@ use bevy::ecs::system::RunSystemOnce;
 use serde_json::Value;
 
 use super::*;
+use crate::home::on_foot::figure::tidewarden_folder;
+
+fn surveyor() -> std::path::PathBuf {
+    tidewarden_folder()
+        .expect("installed Tidewarden surveyor")
+        .join("Tidewarden-Bevy.glb")
+}
 
 struct Model {
     json: Value,
@@ -141,7 +148,7 @@ fn value<T: serde::de::DeserializeOwned>(node: &Value, key: &str, initial: T) ->
 /// Treat the installed walker as a motion library. Every adult wears the
 /// same walk and climb without changing the length of a limb or adding a mesh.
 #[test]
-#[ignore = "uses the installed m04 movements and the supplied Roadside mesh"]
+#[ignore = "uses the installed m04 movements and surveyor"]
 fn one_motion_set_fits_the_citys_adult_walkers_and_the_surveyor() {
     use super::super::motion::Motion;
     use crate::home::walkers::figures::{Kind, ResidentRules};
@@ -150,8 +157,7 @@ fn one_motion_set_fits_the_citys_adult_walkers_and_the_surveyor() {
     let mut reference = Model::open(cells.parent().unwrap().join("figures/m04-moves.glb"));
     let (source, indices) = reference.rig(false);
     let residents = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/residents");
-    let primary = PathBuf::from(std::env::var_os("AETHERFALL_RAGDOLL_DIR").unwrap())
-        .join("Tidewarden-Bevy.glb");
+    let primary = surveyor();
     let adults = ResidentRules::as_written()
         .figures
         .into_iter()
@@ -223,13 +229,9 @@ fn one_motion_set_fits_the_citys_adult_walkers_and_the_surveyor() {
 }
 
 #[test]
-#[ignore = "reads the private Tidewarden GLB from AETHERFALL_RAGDOLL_DIR"]
+#[ignore = "reads the installed Tidewarden surveyor"]
 fn installed_tidewarden_braces_and_gets_back_up() {
-    let path = std::path::PathBuf::from(
-        std::env::var_os("AETHERFALL_RAGDOLL_DIR")
-            .expect("AETHERFALL_RAGDOLL_DIR points to the supplied private figure"),
-    );
-    let mut model = Model::open(path.join("Tidewarden-Bevy.glb"));
+    let mut model = Model::open(surveyor());
     let (skin, indices) = model.rig(true);
     let goal = model.sample("CrouchIdle", 0., &skin.bind, &indices);
     let stone = square();
@@ -296,10 +298,9 @@ fn installed_tidewarden_braces_and_gets_back_up() {
 /// The first six seconds of the owner's 17:44 capture show a face-down
 /// traveller straddling a paving lip. Separate that case from a whole flight.
 #[test]
-#[ignore = "uses the owner's private Roadside figure"]
+#[ignore = "uses the installed surveyor"]
 fn tidewarden_can_get_up_across_a_kerb_and_stair_treads() {
-    let dir = std::path::PathBuf::from(std::env::var_os("AETHERFALL_RAGDOLL_DIR").unwrap());
-    let mut model = Model::open(dir.join("Tidewarden-Bevy.glb"));
+    let mut model = Model::open(surveyor());
     let (skin, indices) = model.rig(true);
     let goal = model.sample("CrouchIdle", 0., &skin.bind, &indices);
     let jump = model.sample("JumpFall", 0.7, &skin.bind, &indices);
@@ -402,7 +403,7 @@ fn tidewarden_can_get_up_across_a_kerb_and_stair_treads() {
 /// Use the actual tiled stair, including its joints, trim and alternate
 /// stone layers. A flat fixture cannot vouch for a prone body on the flight.
 #[test]
-#[ignore = "opens R19 cells, m04 moves and the private Roadside figure"]
+#[ignore = "opens installed cells, m04 moves and the surveyor"]
 fn the_real_great_stair_gives_the_walker_control_after_release() {
     use super::super::motion::Motion;
     use crate::home::on_foot::ground::{CityPins, Ground};
@@ -410,10 +411,9 @@ fn the_real_great_stair_gives_the_walker_control_after_release() {
     use std::{path::PathBuf, time::Instant};
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
     let cells = PathBuf::from(std::env::var_os("AETHERFALL_WALK_CELLS").unwrap());
-    let dir = PathBuf::from(std::env::var_os("AETHERFALL_RAGDOLL_DIR").unwrap());
     let mut model = Model::open(cells.parent().unwrap().join("figures/m04-moves.glb"));
     let (compact, indices) = model.rig(false);
-    let (full, _) = Model::open(dir.join("Tidewarden-Bevy.glb")).rig(true);
+    let (full, _) = Model::open(surveyor()).rig(true);
     let motion = Motion::new(compact.clone(), &full);
     let jump = model.sample("JumpAir", 0.30, &compact.bind, &indices);
     let crouch = model.sample("CrouchIdle", 0., &compact.bind, &indices);

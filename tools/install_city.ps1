@@ -8,11 +8,12 @@ param([string]$Archive, [switch]$Target)
 $ErrorActionPreference = 'Stop'
 
 function Test-Sums([string]$Folder) {
+    $walker = $false
+    $moves = $false
     foreach ($part in 'city', 'gardens', 'greenhouse', 'walk') {
         $sums = Join-Path $Folder "$part\SHA256SUMS"
         if (-not (Test-Path -LiteralPath $sums)) {
-            # Older archives came without these two, or without their lists.
-            if ($part -in 'greenhouse', 'walk') { continue }
+            if ($part -eq 'greenhouse') { continue }
             return $false
         }
         foreach ($line in Get-Content -LiteralPath $sums -Encoding UTF8) {
@@ -20,9 +21,13 @@ function Test-Sums([string]$Folder) {
             $file = Join-Path (Join-Path $Folder $part) $name
             if (-not (Test-Path -LiteralPath $file)) { return $false }
             if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) { return $false }
+            if ($part -eq 'walk') {
+                if ($name -eq 'figures/Tidewarden-Bevy.glb') { $walker = $true }
+                if ($name -eq 'figures/m04-moves.glb') { $moves = $true }
+            }
         }
     }
-    return $true
+    return ($walker -and $moves)
 }
 
 $root = Split-Path -Parent $PSScriptRoot

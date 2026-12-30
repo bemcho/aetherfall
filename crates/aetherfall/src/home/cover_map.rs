@@ -1101,7 +1101,7 @@ fn start_reading(
         server.clone(),
         scenery,
         turning.clone(),
-        cache::folder(),
+        cache::folder(&server),
     ));
     cover.reading = Some(task);
 }

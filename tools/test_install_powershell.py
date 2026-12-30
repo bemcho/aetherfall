@@ -36,6 +36,7 @@ function Get-CimInstance { [pscustomobject]@{ FreePhysicalMemory = 4MB } }
 function Say-RoomForTheBuild {}
 function cargo {
     $script:builds += [pscustomobject]@{
+        Command = $args -join ' '
         Flags = $env:CARGO_BUILD_RUSTFLAGS
         Custom = $env:RUSTFLAGS
         Jobs = $env:CARGO_BUILD_JOBS
@@ -57,6 +58,7 @@ $env:CARGO_TARGET_DIR = 'original'
 Build-Game $root
 Build-Game $root
 Assert ($builds.Count -eq 1) 'unchanged release rebuilt'
+Assert ($builds[0].Command -eq 'build --release -p aetherfall --all-features') 'missing game features'
 Assert ($builds[0].Flags -match 'target-cpu=native') 'missing native flag'
 Assert ($builds[0].Jobs -eq [Math]::Min(2, [Environment]::ProcessorCount)) 'multicore job limit missing'
 Assert ($builds[0].Units -eq '8' -and !$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) 'parallel codegen missing or leaked'
@@ -99,6 +101,34 @@ Assert ($failed -and !$env:CARGO_BUILD_RUSTFLAGS -and $env:CARGO_TARGET_DIR -eq 
 
 @unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
 class WindowsBuild(unittest.TestCase):
+    def test_city_requires_the_surveyor_and_its_movement_set(self):
+        from test_install_city import FILES, RELEASE, ROOT, write_archive
+
+        with tempfile.TemporaryDirectory(prefix="city install ") as tmp:
+            archive = Path(tmp) / "city.zip"
+            env = dict(os.environ, APPDATA=tmp, POWERSHELL_TELEMETRY_OPTOUT="1")
+            folder = Path(tmp) / "aetherfall" / RELEASE
+
+            def install():
+                return subprocess.run(
+                    [POWERSHELL, "-NoProfile", "-NonInteractive", "-File",
+                     str(ROOT / "tools/install_city.ps1"), str(archive)],
+                    env=env, capture_output=True, text=True, timeout=45)
+
+            for missing in FILES["walk"]:
+                with self.subTest(missing=missing):
+                    walk = {name: data for name, data in FILES["walk"].items() if name != missing}
+                    write_archive(archive, parts=FILES | {"walk": walk})
+                    run = install()
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("archive is damaged", run.stderr)
+                    self.assertFalse(folder.exists())
+            write_archive(archive)
+            run = install()
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            for name, data in FILES["walk"].items():
+                self.assertEqual((folder / "walk" / name).read_bytes(), data)
+
     def test_build_cache_portable_mode_and_environment(self):
         with tempfile.TemporaryDirectory(prefix="game build ") as tmp:
             script = Path(tmp) / "check.ps1"

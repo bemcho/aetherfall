@@ -107,6 +107,20 @@ are from `SitDown` to `StandUp`. `m05` has none of these clips: when he sits, hi
 come through his robe. The game plays those of the grown people. The children's wait until
 families sit together.
 
+## Tidewarden field surveyor
+
+The R22 city archive includes the on-foot surveyor in
+`walk/figures/Tidewarden-Bevy.glb`. This Aetherfall adaptation of the
+Roadside-Picnic player retains the Tripo mesh, normal map, 19-joint rig and
+embedded animations. The costume colours, compass insignia and material
+finish were remade for Aetherfall using painted projections and a texture bake.
+Emil Tomov authorized the character for this game. The original source
+asset and any third-party components keep their own terms.
+
+The surveyor also uses `walk/figures/m04-moves.glb`, including its hand climb.
+See the [movement credits](../../../LICENSE-ASSETS.md#what-this-licence-does-not-cover)
+for the adapted 100STYLE walk and Quaternius run.
+
 ## Clothing masks
 
 `masks/` holds one mask for each person's figure, made by the Aetherfall art team

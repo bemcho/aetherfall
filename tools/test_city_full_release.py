@@ -6048,11 +6048,20 @@ class InstalledR22Ktx2(SealedCompressedRelease, unittest.TestCase):
         for folder, expected in (
             ("gardens", "ccb23ff07044c919f2cb1872a5ef9135efc1c00c96486484f96ad43b9aa6e300"),
             ("greenhouse", "fc74b70812bdcabe4d8e471dbe0060e17bf75188a95a40f4acbaa2b54e3c31b2"),
-            ("walk", "788dbf1739610155fbd738774e81204e5801fe6197efed8255daa8a888b5620e"),
+            ("walk", "e580acaed39901e21eed2fc5063f3c4853d9fbd944fcc92da3f988440a8295eb"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()
                 self.assertEqual(hashlib.sha256(sums).hexdigest(), expected)
+
+    def test_the_installed_surveyor_is_the_playtested_bevy_model(self):
+        figures = self.city.parent / "walk/figures"
+        with (figures / "Tidewarden-Bevy.glb").open("rb") as model:
+            self.assertEqual(hashlib.file_digest(model, "sha256").hexdigest(),
+                             "9bbf91619a847f1579e849924c743ef9b60e0e3013bd6a3827b36e918d3189a7")
+        with (figures / "m04-moves.glb").open("rb") as moves:
+            self.assertEqual(hashlib.file_digest(moves, "sha256").hexdigest(),
+                             "3a338e5b40df9f1b7081f08a278a9f210e5ccd78a2dad5692f4da555ca1e5c88")
 
 
 class InstalledOthers(unittest.TestCase):
