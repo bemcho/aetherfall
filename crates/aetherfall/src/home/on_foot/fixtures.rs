@@ -3,6 +3,8 @@
 //!
 //! - **A box** may turn about the upright axis and lean about one level axis. Seen from above it is
 //!   then always a rectangle, which is all that a standing body is held by.
+//! - **A closed room takes its air along.** Whoever jumps between a floor and a roof that go the same
+//!   way goes with them, as in a lift. Over an open top a jump leaves it behind.
 //! - **Nobody is caught.** Whoever is in a box can go any way that does not lead deeper into it.
 //! - **`gt_*`.** `gt_collision` holds the city's triangles, which do not move. Its pillars stand
 //!   upright on flat ground. Neither leans or carries.
@@ -28,6 +30,8 @@ const TURNS: usize = 3;
 const LEANS_TOO_MUCH: f32 = 0.7;
 /// A body whose middle is nearer to a box than this share of its radius does not fit there.
 const TOUCHES: f32 = 0.8;
+/// A rise that ends within this time has not begun, in seconds.
+const AT_ONCE_S: f32 = 1e-4;
 /// What is farther from a body than this is not asked, in city units.
 const NEAR: f32 = 12.;
 
@@ -121,6 +125,11 @@ impl MovingBox {
         Some(top.y - (at - top.xz()).dot(up.xz()) / up.y)
     }
 
+    /// The height of its lowest place.
+    fn bottom(&self) -> f32 {
+        self.placed.translation.y - self.reach(Vec3::Y)
+    }
+
     /// Whether a body is as high as it, and does not merely step on its top.
     pub(in crate::home) fn is_beside(&self, feet: Vec3, body: BodySize, step_up: f32) -> bool {
         let middle = self.placed.translation.y;
@@ -129,7 +138,7 @@ impl MovingBox {
             .top_at(self.nearest(feet.xz()))
             .filter(|_| self.carries)
             .map_or(middle + reach, |top| top - step_up);
-        feet.y + HEIGHT_ROUNDING < top && feet.y + body.height_m > middle - reach
+        feet.y + HEIGHT_ROUNDING < top && feet.y + body.height_m > self.bottom()
     }
 
     /// The place on it that is nearest to `at`, seen from above.
@@ -184,12 +193,26 @@ struct Moved {
 }
 
 impl Moved {
-    fn top_before(&self, at: Vec2) -> Option<f32> {
-        let before = MovingBox {
+    fn as_it_was(&self) -> MovingBox {
+        MovingBox {
             placed: self.before,
             ..self.now
-        };
-        before.top_at(at)
+        }
+    }
+
+    fn top_before(&self, at: Vec2) -> Option<f32> {
+        self.as_it_was().top_at(at)
+    }
+
+    /// Also where it was: after a stall the floor under a body may be far away already.
+    fn is_or_was_near(&self, feet: Vec3) -> bool {
+        self.now.is_near(feet) || self.as_it_was().is_near(feet)
+    }
+
+    /// How far it has gone. None if it has turned as well.
+    fn gone(&self) -> Option<Vec3> {
+        (self.before.rotation == self.now.placed.rotation)
+            .then(|| self.now.placed.translation - self.before.translation)
     }
 
     /// Where whoever stood on it at `feet` is now. By its change of place and not by its speed, so
@@ -259,7 +282,7 @@ impl MovingSolids {
             .0
             .values()
             .flatten()
-            .filter(|one| one.now.is_near(feet));
+            .filter(|one| one.is_or_was_near(feet));
         AmongMoving {
             solid,
             boxes: near.copied().collect(),
@@ -285,6 +308,21 @@ impl<'a, S> AmongMoving<'a, S> {
             solid,
             boxes: boxes.iter().map(still).collect(),
         }
+    }
+}
+
+/// The start of a way up, in city units and seconds.
+#[derive(Clone, Copy)]
+struct Rise {
+    velocity: f32,
+    gravity: f32,
+}
+
+impl Rise {
+    /// How long it takes to get `height` higher. None if it falls or turns before.
+    fn seconds_to(self, height: f32) -> Option<f32> {
+        let left = self.velocity * self.velocity - 2. * self.gravity * height;
+        (self.velocity > 0. && left >= 0.).then(|| 2. * height / (self.velocity + left.sqrt()))
     }
 }
 
@@ -315,6 +353,56 @@ impl<S: Footing> AmongMoving<'_, S> {
         };
         let under = self.boxes.iter().filter(stood_on).max_by(highest)?;
         (under.before != under.now.placed).then(|| under.takes(feet))
+    }
+
+    /// How far the room has gone in which somebody at `feet` is in the air: a floor that carries and
+    /// a roof over it, both by the same way. None without such a room, or in one that stands still.
+    pub(super) fn room_has_gone(&self, feet: Vec3) -> Option<Vec3> {
+        let at = feet.xz();
+        let (_, floor) = self
+            .boxes
+            .iter()
+            .filter(|moved| moved.now.carries)
+            .filter_map(|moved| Some((moved.top_before(at)?, moved)))
+            .filter(|(top, _)| *top <= feet.y + STOOD_ON)
+            .max_by(|(one, _), (other, _)| one.total_cmp(other))?;
+        let gone = floor.gone()?;
+        let is_its_roof = |moved: &Moved| {
+            let was = moved.as_it_was();
+            !was.carries
+                && was.bottom() >= feet.y
+                && was.gap(at).units <= 0.
+                && moved
+                    .gone()
+                    .is_some_and(|way| way.distance(gone) < HEIGHT_ROUNDING)
+        };
+        (gone != Vec3::ZERO && self.boxes.iter().any(is_its_roof)).then_some(gone)
+    }
+
+    /// After how many seconds the head of a body that rises meets the underside of a box. `way` is
+    /// its level way in all `seconds`.
+    fn meets_a_roof(
+        &self,
+        feet: Vec3,
+        rise: Rise,
+        way: Vec2,
+        seconds: f32,
+        body: BodySize,
+    ) -> Option<f32> {
+        let head = feet.y + body.height_m;
+        self.boxes()
+            .filter_map(|one| {
+                let room = one.bottom() - head;
+                if room < -HEIGHT_ROUNDING {
+                    return None;
+                }
+                // A little below it, or the rounding puts the head into the roof.
+                let after = rise.seconds_to((room - HEIGHT_ROUNDING).max(0.))?;
+                let at = feet.xz() + way * (after / seconds);
+                let is_under = one.gap(at).units < TOUCHES * body.radius_m;
+                (after < seconds && is_under).then_some(after)
+            })
+            .min_by(f32::total_cmp)
     }
 
     fn beside(
@@ -399,35 +487,9 @@ impl<S: Footing> AmongMoving<'_, S> {
             ..landed
         }
     }
-}
 
-impl<S: Footing> Footing for AmongMoving<'_, S> {
-    fn meets_person(&self, from: Vec3, along: Vec2, body: BodySize) -> bool {
-        self.solid.meets_person(from, along, body)
-    }
-
-    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
-        if self.boxes.is_empty() {
-            return self.solid.step(feet, along, body, limits);
-        }
-        let pieces = (along.length() / (body.radius_m * PIECE)).ceil();
-        if !pieces.is_finite() {
-            return self.solid.step(feet, along, body, limits);
-        }
-        let pieces = pieces.max(1.);
-        let mut result = self.piece(feet, along / pieces, body, limits);
-        for _ in 1..pieces as u32 {
-            let next = self.piece(result.feet, along / pieces, body, limits);
-            result = Stepped {
-                blocked: result.blocked || next.blocked,
-                ..next
-            };
-        }
-        result
-    }
-
-    /// Past the boxes as on the ground, and down onto the tops that carry.
-    fn step_in_air(
+    /// A step in the air under no moving roof.
+    fn glide(
         &self,
         feet: Vec3,
         velocity: Vec3,
@@ -436,11 +498,6 @@ impl<S: Footing> Footing for AmongMoving<'_, S> {
         body: BodySize,
         limits: StepLimits,
     ) -> Option<Flown> {
-        if self.boxes.is_empty() || seconds <= 0. {
-            return self
-                .solid
-                .step_in_air(feet, velocity, gravity, seconds, body, limits);
-        }
         // In the air no foot is lifted onto a top.
         let in_the_air = StepLimits { up_m: 0., ..limits };
         let along = velocity.xz() * seconds;
@@ -485,6 +542,89 @@ impl<S: Footing> Footing for AmongMoving<'_, S> {
                 ..flown
             },
             None => flown,
+        })
+    }
+}
+
+impl<S: Footing> Footing for AmongMoving<'_, S> {
+    fn meets_person(&self, from: Vec3, along: Vec2, body: BodySize) -> bool {
+        self.solid.meets_person(from, along, body)
+    }
+
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        if self.boxes.is_empty() {
+            return self.solid.step(feet, along, body, limits);
+        }
+        let pieces = (along.length() / (body.radius_m * PIECE)).ceil();
+        if !pieces.is_finite() {
+            return self.solid.step(feet, along, body, limits);
+        }
+        let pieces = pieces.max(1.);
+        let mut result = self.piece(feet, along / pieces, body, limits);
+        for _ in 1..pieces as u32 {
+            let next = self.piece(result.feet, along / pieces, body, limits);
+            result = Stepped {
+                blocked: result.blocked || next.blocked,
+                ..next
+            };
+        }
+        result
+    }
+
+    /// Past the boxes as on the ground, up to their undersides and down onto the tops that carry.
+    fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        if self.boxes.is_empty() || seconds <= 0. {
+            return self
+                .solid
+                .step_in_air(feet, velocity, gravity, seconds, body, limits);
+        }
+        let way = self.way_past(
+            feet,
+            velocity.xz() * seconds,
+            body,
+            StepLimits { up_m: 0., ..limits },
+        );
+        let rise = Rise {
+            velocity: velocity.y,
+            gravity,
+        };
+        let Some(rises_s) = self.meets_a_roof(feet, rise, way, seconds, body) else {
+            return self.glide(feet, velocity, gravity, seconds, body, limits);
+        };
+        // As under stone, the roof takes the rise and the rest of the time is a fall.
+        let risen = if rises_s > AT_ONCE_S {
+            self.glide(feet, velocity, gravity, rises_s, body, limits)?
+        } else {
+            Flown {
+                feet,
+                velocity,
+                support: Support::Air,
+                met_wall: false,
+                met_roof: false,
+                seconds_left: 0.,
+            }
+        };
+        let left_s = seconds - rises_s;
+        if risen.support != Support::Air {
+            return Some(Flown {
+                seconds_left: risen.seconds_left + left_s,
+                ..risen
+            });
+        }
+        let falls = risen.velocity.with_y(risen.velocity.y.min(0.));
+        let fallen = self.glide(risen.feet, falls, gravity, left_s, body, limits)?;
+        Some(Flown {
+            met_wall: risen.met_wall || fallen.met_wall,
+            met_roof: true,
+            ..fallen
         })
     }
 
@@ -759,6 +899,105 @@ mod tests {
             at = (flown.feet, flown.velocity);
         }
         panic!("it fell through to {}", at.0);
+    }
+
+    fn wide_floor() -> MovingBox {
+        MovingBox {
+            half: Vec3::new(20., 0.2, 20.),
+            ..platform(0.)
+        }
+    }
+
+    /// A slab whose underside is `height` up.
+    fn roof(height: f32) -> MovingBox {
+        MovingBox {
+            carries: false,
+            ..platform(height + 0.4)
+        }
+    }
+
+    /// The highest feet of a jump at 11 units a second from `from`, and whether a roof stopped it.
+    fn highest(over: Option<MovingBox>, from: Vec3, rate: u16) -> (f32, bool) {
+        let mut solids = MovingSolids::default();
+        solids.set("test", over.into_iter().chain([wide_floor()]).collect());
+        let (mut feet, mut velocity) = (from, Vec3::Y * 11.);
+        let (mut high, mut met_roof) = (from.y, false);
+        for _ in 0..2 * rate {
+            let flown = solids
+                .around(feet, &OPEN)
+                .step_in_air(feet, velocity, 30., 1. / f32::from(rate), BODY, LIMITS)
+                .unwrap();
+            (feet, velocity) = (flown.feet, flown.velocity);
+            high = high.max(feet.y);
+            met_roof |= flown.met_roof;
+        }
+        assert!(feet.y.abs() < 1e-3, "it came down to {feet}");
+        (high, met_roof)
+    }
+
+    #[test]
+    fn the_underside_of_a_box_ends_a_rise() {
+        for rate in [20, 60, 144] {
+            let (high, met_roof) = highest(Some(roof(6.2)), Vec3::ZERO, rate);
+            assert!(met_roof, "{rate}");
+            assert!((0.8..=1.).contains(&high), "{high} at {rate}");
+            // Without a head's room at all the feet stay where they are.
+            let (high, met_roof) = highest(Some(roof(5.2)), Vec3::ZERO, rate);
+            assert!(met_roof && high < 0.01, "{high} at {rate}");
+        }
+    }
+
+    #[test]
+    fn a_roof_beside_or_far_above_a_jump_does_not_end_it() {
+        for rate in [20, 60, 144] {
+            let (free, _) = highest(None, Vec3::ZERO, rate);
+            assert!(free > 1.7);
+            for (over, from) in [(roof(6.2), Vec3::X * 4.), (roof(7.5), Vec3::ZERO)] {
+                let (high, met_roof) = highest(Some(over), from, rate);
+                assert_eq!((high, met_roof), (free, false), "{from} at {rate}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_under_a_roof_still_stops_at_a_wall() {
+        let mut solids = MovingSolids::default();
+        solids.set("test", vec![wall(), roof(6.), wide_floor()]);
+        let mut at = (Vec3::X * 2., Vec3::new(9., 11., 0.));
+        for _ in 0..60 {
+            let flown = solids
+                .around(at.0, &OPEN)
+                .step_in_air(at.0, at.1, 30., 1. / 60., BODY, LIMITS)
+                .unwrap();
+            at = (flown.feet, flown.velocity.with_x(9.));
+            assert!(flown.feet.x < 3.61 && flown.feet.y < 0.81, "{}", flown.feet);
+        }
+    }
+
+    #[test]
+    fn only_a_floor_and_a_roof_that_go_together_are_a_room() {
+        let by = Vec3::new(0.3, -0.5, 0.);
+        let feet = Vec3::Y * 0.8;
+        let gone = |before: [MovingBox; 2], ways: [Vec3; 2]| {
+            let mut solids = MovingSolids::default();
+            solids.set("test", before.to_vec());
+            solids.settle();
+            let after = [0, 1].map(|one| {
+                let mut moved = before[one];
+                moved.placed.translation += ways[one];
+                moved
+            });
+            solids.set("test", after.to_vec());
+            solids.around(feet, &OPEN).room_has_gone(feet)
+        };
+        let car = [platform(0.), roof(6.)];
+        assert!(gone(car, [by, by]).unwrap().distance(by) < 1e-3);
+        assert_eq!(gone(car, [Vec3::ZERO; 2]), None);
+        assert_eq!(gone(car, [by, Vec3::ZERO]), None, "a floor of its own");
+        assert_eq!(gone(car, [Vec3::ZERO, by]), None, "a roof of its own");
+        let mut beside = car;
+        beside[1].placed.translation.x = 9.;
+        assert_eq!(gone(beside, [by, by]), None, "an open deck");
     }
 
     #[test]

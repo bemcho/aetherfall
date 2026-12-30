@@ -161,8 +161,15 @@ impl OnFoot {
     }
 
     /// Whoever is on something that moves goes along with it. A lying body is laid down anew, for
-    /// each of its supports has to find its floor there.
+    /// each of its supports has to find its floor there. In the air only a closed room takes it.
     fn go_along(&mut self, solid: &AmongMoving<'_, impl Footing>) {
+        if let walker::Posture::InTheAir(jump) = &mut self.walker.posture {
+            if let Some(way) = solid.room_has_gone(self.walker.feet) {
+                jump.goes_along(way);
+                self.walker.feet += way;
+            }
+            return;
+        }
         let Some(Carried { feet, turned_rad }) = solid.carried(self.walker.feet) else {
             return;
         };
