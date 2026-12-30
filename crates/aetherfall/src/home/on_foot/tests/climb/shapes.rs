@@ -113,6 +113,81 @@ fn climbs_from_the_front(on: &Stone, top: f32) {
     );
 }
 
+/// Only the two projecting stones can be caught. The platform behind
+/// them is far enough back that neither hand can reach its front face.
+fn grip_stones(strips: &[(f32, f32, f32, f32)]) -> Vec<Face> {
+    let mut faces = floor(0., -5., BACK).to_vec();
+    faces.extend(extruded(&[(0.42, 0.), (0.42, 2.2), (BACK, 2.2)], -4., 4.));
+    for &(left, right, recess, height) in strips {
+        faces.extend(extruded(
+            &[(recess, 0.), (recess, height), (0.42, height)],
+            left,
+            right,
+        ));
+    }
+    faces
+}
+
+#[test]
+fn grip_fit_brings_both_hands_inside_the_shoulders() {
+    let faces = grip_stones(&[(-0.13, 0.13, 0., 2.2)]);
+    climbs_from_the_front(&stone(&faces), 2.2);
+}
+
+#[test]
+fn grip_fit_spreads_the_hands_across_a_gap() {
+    let faces = grip_stones(&[(-0.46, -0.28, 0., 2.2), (0.29, 0.47, 0., 2.2)]);
+    climbs_from_the_front(&stone(&faces), 2.2);
+}
+
+#[test]
+fn grip_fit_each_arm_has_its_own_width_depth_and_height() {
+    let faces = grip_stones(&[(-0.14, 0., 0., 2.2), (0.28, 0.46, 0.055, 2.13)]);
+    climbs_from_the_front(&stone(&faces), 2.2);
+}
+
+#[test]
+fn grip_fit_refuses_one_hand_unreachable_pairs_and_a_blocked_pull() {
+    let mut roof = grip_stones(&[(-0.13, 0.13, 0., 2.2)]);
+    roof.extend(floor(3.55, -0.5, BACK));
+    for faces in [
+        grip_stones(&[(-0.45, -0.29, 0., 2.2)]),
+        grip_stones(&[(-0.96, -0.79, 0., 2.2), (0.79, 0.96, 0., 2.2)]),
+        grip_stones(&[(-0.13, 0.13, 0., 2.95)]),
+        roof,
+    ] {
+        let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+        assert_eq!(w.posture, Posture::Standing, "{w:?}");
+        assert!(w.feet.y.abs() < 0.01 && -w.feet.z < FRONT);
+    }
+}
+
+#[test]
+fn grip_fit_hooks_a_steep_back_bevel_with_a_level_landing() {
+    let on = block(&[(0., 0.), (0., 2.34), (0.24, 2.04), (BACK, 2.04)]);
+    climbs_from_the_front(&on, 2.04);
+}
+
+#[test]
+fn grip_fit_clears_a_reachable_crest_above_the_hands() {
+    let on = block(&[
+        (0., 0.),
+        (0., 2.10),
+        (0.22, 2.10),
+        (0.82, 2.56),
+        (BACK, 2.56),
+    ]);
+    climbs_from_the_front(&on, 2.56);
+}
+
+#[test]
+fn grip_fit_refuses_a_second_wall_with_no_room_for_the_feet() {
+    let on = block(&[(0., 0.), (0., 2.10), (0.23, 2.10), (0.23, 4.1), (BACK, 4.1)]);
+    let w = jump_from(&on, SHORT_OF_THE_FACE, 0.);
+    assert_eq!(w.posture, Posture::Standing);
+    assert!(w.feet.y.abs() < 0.01);
+}
+
 #[test]
 fn independent_reach_takes_a_rounded_lip_with_a_supported_top() {
     let on = block(&[
