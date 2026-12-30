@@ -107,10 +107,16 @@ struct Entry {
 }
 
 impl Entry {
-    /// Home registers every game row told of here. The tooltips' switch, which a battle has too,
-    /// brings its own words.
-    fn is_for_a_row_of_home(&self) -> bool {
-        matches!(self.row, Row::Game(_))
+    /// Only Home registers the game rows here. All launches share the same bindings,
+    /// including the optional fall control on builds that have it.
+    fn offered(&self, has_home: bool) -> bool {
+        match &self.row {
+            Row::Game(_) => has_home,
+            Row::Action(key) if key == "foot_fall" => {
+                cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))
+            }
+            _ => true,
+        }
     }
 }
 
@@ -164,7 +170,7 @@ pub(crate) fn add(app: &mut App, flags: &Flags) {
         .and_then(|entries| {
             let offered: Vec<Entry> = entries
                 .into_iter()
-                .filter(|entry| has_home || !entry.is_for_a_row_of_home())
+                .filter(|entry| entry.offered(has_home))
                 .collect();
             describe(&mut helps, offered.clone())?;
             Ok(offered)
@@ -282,6 +288,25 @@ mod tests {
 
     fn shipped() -> Vec<Entry> {
         parse(BUILTIN).expect("the shipped texts")
+    }
+
+    #[test]
+    fn the_fall_help_follows_the_optional_binding_in_every_launch() {
+        let rows = shipped();
+        let entry = rows
+            .iter()
+            .find(|entry| matches!(&entry.row, Row::Action(name) if name == "foot_fall"))
+            .unwrap();
+        assert!(entry.about.contains("Shift") && entry.about.contains("get up"));
+        let scratch = Scratch::new("settings-fall");
+        let app = app(&scratch, &[]);
+        let enabled = app
+            .world()
+            .resource::<gt_settings::Bindings<Action>>()
+            .iter()
+            .any(|action| action.name == "foot_fall");
+        assert_eq!(entry.offered(false), enabled);
+        assert_eq!(entry.offered(true), enabled);
     }
 
     #[test]

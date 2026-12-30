@@ -12,6 +12,8 @@ use super::indoors::Indoors;
 
 pub(super) struct Square {
     pub(super) mesh: SolidMesh,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) faces: Vec<[Vec3; 3]>,
     pub(super) bounds: Rect,
     /// What the rooms behind the house's front reach over.
     pub(super) rooms: Option<Extent>,
@@ -34,12 +36,14 @@ impl Square {
     pub(super) fn flat(at: Vec3) -> Self {
         let x = Vec3::X * 100.;
         let z = Vec3::Z * 100.;
+        let faces = [
+            [at - x - z, at + x + z, at + x - z],
+            [at - x - z, at - x + z, at + x + z],
+        ];
         Self {
-            mesh: SolidMesh::new(&[
-                [at - x - z, at + x + z, at + x - z],
-                [at - x - z, at - x + z, at + x + z],
-            ])
-            .unwrap(),
+            mesh: SolidMesh::new(&faces).unwrap(),
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            faces: faces.to_vec(),
             bounds: Rect::from_center_size(at.xz(), Vec2::splat(200.)),
             rooms: None,
         }
@@ -136,6 +140,8 @@ fn decode(bytes: &[u8], register: &str, root: f32) -> Result<Square, SolidError>
     let mesh = SolidMesh::new(&faces).map_err(SolidError::Mesh)?;
     Ok(Square {
         mesh,
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        faces,
         bounds,
         rooms,
     })

@@ -1807,6 +1807,10 @@ mod tests {
         parent(app, parent(app, label))
     }
 
+    // The full list includes the On foot heading and the final Reset button.
+    const CONTROL_ROWS: usize =
+        30 + cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))) as usize;
+
     fn assert_page(app: &mut App, tab: &str, size: UVec2, inset: f32, gap: f32) -> f32 {
         assert_selected_tab(app, tab);
         let selected = settings_button(app, tab);
@@ -1846,8 +1850,8 @@ mod tests {
             let rows = children_of(app, children_of(app, viewport)[0]);
             let visible = assert_whole_rows(app, viewport, footer);
             if tab == "Controls" {
-                assert_eq!(rows.len(), 30);
-                assert_eq!(rect_on_screen(app, rows[29]).height(), 36.);
+                assert_eq!(rows.len(), CONTROL_ROWS);
+                assert_eq!(rect_on_screen(app, rows[CONTROL_ROWS - 1]).height(), 36.);
                 assert_eq!(
                     visible,
                     match size.y {
@@ -2251,7 +2255,7 @@ mod tests {
             wheel_past_the_end(&mut app, window, view);
             assert_eq!(
                 check_controls(&mut app, body, count, ACTION_HEIGHT_PX, true),
-                30 - count
+                CONTROL_ROWS - count
             );
         }
     }
@@ -2499,10 +2503,12 @@ mod tests {
         let fixed = footer(&app);
         visible_control(&app, body, 0);
         // The keys pass over the heading On foot.
-        let below_the_first = (1..21).chain(22..30);
+        let reset_index = CONTROL_ROWS - 1;
+        let last_binding = reset_index - 1;
+        let below_the_first = (1..21).chain(22..CONTROL_ROWS);
         for (key, index) in below_the_first
             .map(|i| (KeyCode::ArrowDown, i))
-            .chain((22..29).rev().map(|i| (KeyCode::ArrowUp, i)))
+            .chain((22..reset_index).rev().map(|i| (KeyCode::ArrowUp, i)))
             .chain((0..21).rev().map(|i| (KeyCode::ArrowUp, i)))
         {
             tap(&mut app, key);
@@ -2515,12 +2521,12 @@ mod tests {
         }
         scroll_to_end(&mut app, window, body);
         let binding = |app: &App| {
-            let row = visible_control(app, body, 28);
+            let row = visible_control(app, body, last_binding);
             let value = children_of(app, children_of(app, row)[2])[0];
             app.world().get::<Text>(value).unwrap().0.clone()
         };
         let original = binding(&app);
-        let last = visible_control(&app, body, 28);
+        let last = visible_control(&app, body, last_binding);
         settings_click(&mut app, last);
         assert_eq!(binding(&app), original);
         let note = children_of(&app, parent(&app, body))[1];
@@ -2535,9 +2541,9 @@ mod tests {
         assert_eq!(fixed.min.y - footer(&app).min.y, 48. - 36.);
         tap(&mut app, KeyCode::KeyK);
         assert_eq!(binding(&app), "K");
-        let reset = visible_control(&app, body, 29);
+        let reset = visible_control(&app, body, reset_index);
         settings_click(&mut app, reset);
-        visible_control(&app, body, 29);
+        visible_control(&app, body, reset_index);
         assert_eq!(binding(&app), original);
     }
 
