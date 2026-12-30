@@ -27,6 +27,25 @@ fn extruded(profile: &[(f32, f32)], x0: f32, x1: f32) -> Vec<Face> {
         .collect()
 }
 
+// A narrow cap just in front of a wall. Both palms can shift sideways to
+// stay on the caps, even if the wall behind them would foul the forearms.
+#[test]
+fn grip_fit_keeps_a_narrow_strip_in_front_of_a_level_wall() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(
+        &[(0., 0.), (0., 1.6), (0.10, 1.6), (0.10, 2.3), (BACK, 2.3)],
+        -4.,
+        4.,
+    ));
+    for (left, right) in [(-0.25, -0.17), (0.17, 0.25)] {
+        faces.extend(extruded(&[(0., 1.6), (0., 2.3), (0.10, 2.3)], left, right));
+        for x in [left, right] {
+            faces.extend(upright((x, -FRONT), (x, -FRONT - 0.10), 1.6, 2.3));
+        }
+    }
+    climbs_from_the_front(&stone(&faces), 2.3);
+}
+
 fn block(profile: &[(f32, f32)]) -> Stone {
     let mut faces = floor(0., -5., FRONT).to_vec();
     faces.extend(extruded(profile, -4., 4.));
