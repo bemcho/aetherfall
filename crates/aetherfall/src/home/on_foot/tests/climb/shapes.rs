@@ -240,6 +240,27 @@ fn climb_finish_stays_on_sloping_and_staggered_copings() {
     }
 }
 
+fn check_uphill_finish(depth: f32, degrees: f32) {
+    let far = 2.2 + depth * degrees.to_radians().tan();
+    let on = block(&[(0., 0.), (0., 2.2), (depth, far), (depth, 0.), (BACK, 0.)]);
+    let w = climbs(&on, SHORT_OF_THE_FACE, 0.);
+    let past = -w.feet.z - FRONT;
+    assert!(
+        w.feet.y > 2.1 && past >= 0.09 && past + 0.20 <= depth,
+        "{depth} m at {degrees} degrees: {w:?}"
+    );
+}
+
+#[test]
+fn climb_finish_uphill_with_a_drop_beyond_the_toes() {
+    check_uphill_finish(0.55, 5.);
+}
+
+#[test]
+fn climb_finish_uphill_on_a_shorter_steeper_top() {
+    check_uphill_finish(0.50, 8.);
+}
+
 /// A shut panel rules out the stride of the walk clip. The boots and
 /// torso still fit on this sill. Moving the panel closer removes that room.
 #[test]

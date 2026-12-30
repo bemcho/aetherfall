@@ -386,7 +386,7 @@ fn pull_up_at(
 
 const LIMBS: [&str; 4] = ["left hand", "right hand", "left boot", "right boot"];
 
-fn strongest_joint(skin: &Soles, point: &Sample) -> Entity {
+pub(super) fn strongest_joint(skin: &Soles, point: &Sample) -> Entity {
     let strongest = (0..4)
         .max_by(|&a, &b| point.weights[a].total_cmp(&point.weights[b]))
         .expect("four joints");
