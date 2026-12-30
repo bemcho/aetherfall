@@ -24,7 +24,7 @@ mod walk;
 
 use std::f32::consts::TAU;
 
-pub use self::plan::{PlayPlan, PlayPlanError};
+pub use self::plan::PlayPlan;
 use self::{
     plan::{GroupPlan, NamedSeat, PlayPlace},
     visit::{Rules, Visit},

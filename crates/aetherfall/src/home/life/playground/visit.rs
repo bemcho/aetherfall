@@ -152,7 +152,7 @@ impl Visit {
                     Some(steps) => self.step_up(rules, &steps, clock_s),
                     None if self.has_lost_patience(rules, clock_s) => {
                         self.go_back(rules, clock_s, |play, index, _, home| {
-                            play.place.from_gate_home(index, home)
+                            play.place.way_home_from_gate(index, home)
                         });
                     }
                     None => {}
@@ -212,7 +212,7 @@ impl Visit {
 
     fn step_up(&mut self, rules: &Rules, steps: &[Step], clock_s: f32) {
         for (index, (rider, step)) in self.riders.iter_mut().zip(steps).enumerate() {
-            let way = rules.play.place.from_gate(index, step.at);
+            let way = rules.play.place.way_from_gate(index, step.at);
             rider.goes(rules, Errand::at_once(way, step.looks), clock_s);
         }
         self.gives_up_s = None;
@@ -261,7 +261,7 @@ impl Visit {
 
     fn leave_the_seats(&mut self, rules: &Rules, clock_s: f32) {
         self.go_back(rules, clock_s, |play, index, here, home| {
-            play.place.from_seat_home(index, here, home)
+            play.place.way_home_from_seat(index, here, home)
         });
     }
 
