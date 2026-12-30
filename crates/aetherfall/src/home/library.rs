@@ -505,9 +505,10 @@ pub struct ShelfItem(pub String);
 #[derive(Component)]
 pub struct AbstractToggle(String);
 
-/// The unfolded abstract's text.
+/// What the unfolded fold adds under its button: the abstract's text and, where it holds maths marks,
+/// the switch between its two readings.
 #[derive(Component)]
-struct AbstractBody;
+struct OpenedAbstract;
 
 /// A card's source link, by its URL.
 #[derive(Component)]
@@ -1103,14 +1104,14 @@ fn fold_the_abstract(
     panels: Query<&LibraryPanel>,
     toggles: Query<(&Children, Ref<AbstractToggle>, &ChildOf)>,
     children: Query<&Children>,
-    bodies: Query<Entity, With<AbstractBody>>,
+    opened: Query<Entity, With<OpenedAbstract>>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
 ) {
     let (Ok(panel), Ok((toggle, abstract_text, fold))) = (panels.single(), toggles.single()) else {
         return;
     };
-    let shown = !bodies.is_empty();
+    let shown = !opened.is_empty();
     if shown == panel.abstract_open && !abstract_text.is_added() {
         return;
     }
@@ -1144,15 +1145,11 @@ fn fold_the_abstract(
         .with_children(|icon| spawn_icon(icon, StrokeIcon, chevron, UiTheme::PRIMARY_TEXT))
         .id();
     commands.entity(face).insert_child(0, icon);
-    for body in &bodies {
-        commands.entity(body).despawn();
+    for part in &opened {
+        commands.entity(part).despawn();
     }
     if panel.abstract_open {
-        commands.spawn((
-            ChildOf(fold.parent()),
-            AbstractBody,
-            look.body(&abstract_display::plain_text(&abstract_text.0)),
-        ));
+        abstract_display::spawn_opened(&mut commands, &look, fold.parent(), &abstract_text.0);
     }
 }
 
@@ -3001,28 +2998,94 @@ mod panel_tests {
         assert_eq!(words::<LibraryPage>(&mut app), folded);
     }
 
-    #[test]
-    fn the_unfolded_abstract_shows_its_maths_marks_as_plain_text() {
-        const STORED: &str = r"H$_2$S and NH$_4$SH poleward of $40^\circ$N, where $\alpha$ holds.";
-        const SHOWN: &str = r"H₂S and NH₄SH poleward of 40°N, where $\alpha$ holds.";
+    const MARKED: &str = r"H$_2$S and NH$_4$SH poleward of $40^\circ$N, where $\alpha$ holds.";
+    const LEGIBLE: &str = r"H₂S and NH₄SH poleward of 40°N, where $\alpha$ holds.";
+    const READ_LEGIBLE: &str = "Read with legible symbols";
+    const READ_EXACT: &str = "Read the exact text";
+
+    /// The Library on the proved card, whose stored abstract holds maths marks.
+    fn library_with_a_marked_abstract() -> (App, String) {
         let mut app = library_app(after_the_proof(test_pack()));
         let id = proved_id(&app);
         let mut pack = test_pack();
         let card = pack.cards.iter_mut().find(|card| card.id == id).unwrap();
-        card.real.as_mut().unwrap().abstract_text = Some(STORED.to_owned());
+        card.real.as_mut().unwrap().abstract_text = Some(MARKED.to_owned());
         app.insert_resource(HomePack(Ok(pack)));
         open_on(&mut app, Some(&id));
+        (app, id)
+    }
+
+    fn click_the_switch(app: &mut App) {
+        let switch = only::<abstract_display::SymbolSwitch>(app);
+        click(app, switch);
+    }
+
+    /// The fold's words: its button, then what it has unfolded.
+    fn fold_words(app: &mut App) -> Vec<String> {
+        let toggle = only::<AbstractToggle>(app);
+        let fold = parent_of(app, toggle);
+        texts_below(app.world(), fold)
+    }
+
+    #[test]
+    fn an_opened_abstract_shows_the_exact_text_first() {
+        let (mut app, _) = library_with_a_marked_abstract();
+        assert_eq!(fold_words(&mut app), [SHOW]);
 
         click_the_toggle(&mut app);
 
-        let page = words::<LibraryPage>(&mut app);
-        assert!(page.iter().any(|line| line == SHOWN), "{page:?}");
+        assert_eq!(fold_words(&mut app), [HIDE, READ_LEGIBLE, MARKED]);
+    }
+
+    #[test]
+    fn the_switch_reads_legible_symbols_and_back_in_place() {
+        let (mut app, _) = library_with_a_marked_abstract();
+        click_the_toggle(&mut app);
+        let page = only::<LibraryPage>(&mut app);
+        let read_to = ScrollPosition(Vec2::new(0.0, 40.0));
+        app.world_mut().entity_mut(page).insert(read_to);
+        let switch = only::<abstract_display::SymbolSwitch>(&mut app);
+
+        click_the_switch(&mut app);
+        assert_eq!(fold_words(&mut app), [HIDE, READ_EXACT, LEGIBLE]);
+        click_the_switch(&mut app);
+        assert_eq!(fold_words(&mut app), [HIDE, READ_LEGIBLE, MARKED]);
+
+        assert_eq!(only::<abstract_display::SymbolSwitch>(&mut app), switch);
+        assert_eq!(app.world().get::<ScrollPosition>(page).unwrap().y, 40.0);
+    }
+
+    #[test]
+    fn reading_legible_symbols_leaves_the_stored_abstract_as_it_was() {
+        let (mut app, id) = library_with_a_marked_abstract();
+        click_the_toggle(&mut app);
+
+        click_the_switch(&mut app);
+
         let toggle = only::<AbstractToggle>(&mut app);
         let kept = app.world().get::<AbstractToggle>(toggle).unwrap();
-        assert_eq!(kept.0, STORED);
+        assert_eq!(kept.0.as_bytes(), MARKED.as_bytes());
         let card = real_card(app.world().resource::<HomePack>(), &id).unwrap();
         let real = card.real.as_ref().unwrap();
-        assert_eq!(real.abstract_text.as_deref(), Some(STORED));
+        assert_eq!(real.abstract_text.as_deref(), Some(MARKED));
+    }
+
+    #[test]
+    fn a_reopened_or_turned_to_abstract_starts_from_the_exact_text() {
+        let (mut app, id) = library_with_a_marked_abstract();
+        click_the_toggle(&mut app);
+        click_the_switch(&mut app);
+
+        click_the_toggle(&mut app);
+        assert_eq!(fold_words(&mut app), [SHOW]);
+        click_the_toggle(&mut app);
+        assert_eq!(fold_words(&mut app), [HIDE, READ_LEGIBLE, MARKED]);
+
+        click_the_switch(&mut app);
+        choose(&mut app, "test:p1");
+        choose(&mut app, &id);
+        click_the_toggle(&mut app);
+        assert_eq!(fold_words(&mut app), [HIDE, READ_LEGIBLE, MARKED]);
     }
 
     #[test]

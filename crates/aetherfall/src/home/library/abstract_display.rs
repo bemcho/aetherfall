@@ -1,5 +1,100 @@
-//! How an arXiv abstract's commonest maths marks read in the Library. This is for the screen only:
-//! the stored abstract stays as harvested, and so does every span outside this small set.
+//! The unfolded arXiv abstract in the Library. It opens as the stored text (H49); where that text
+//! holds common maths marks, a switch reads them as legible symbols and back (H6). Either way the
+//! stored abstract stays as harvested.
+
+use bevy::{prelude::*, ui_widgets::Activate};
+
+use super::{CardLook, OpenedAbstract};
+use crate::{home::driver::HomeLook, widgets};
+
+/// The switch under an open abstract's button, with what it switches.
+#[derive(Component)]
+pub(super) struct SymbolSwitch {
+    stored: String,
+    /// The entity that shows the abstract.
+    body: Entity,
+    reading: Reading,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Exact,
+    Legible,
+}
+
+impl Reading {
+    fn other(self) -> Self {
+        match self {
+            Self::Exact => Self::Legible,
+            Self::Legible => Self::Exact,
+        }
+    }
+
+    fn words_of(self, stored: &str) -> String {
+        match self {
+            Self::Exact => stored.to_owned(),
+            Self::Legible => plain_text(stored),
+        }
+    }
+
+    /// The text key of the switch, which names the reading it leads to.
+    fn offer_key(self) -> &'static str {
+        match self {
+            Self::Exact => "abstract_legible_symbols",
+            Self::Legible => "abstract_exact_text",
+        }
+    }
+}
+
+/// Adds the exact abstract to `fold`, with the switch over it if another reading would differ. Both
+/// go when the fold closes or the page turns, so every opening starts from the exact text.
+pub(super) fn spawn_opened(commands: &mut Commands, look: &CardLook, fold: Entity, stored: &str) {
+    let reading = Reading::Exact;
+    let body = commands.spawn_empty().id();
+    if plain_text(stored) != stored {
+        let switch = SymbolSwitch {
+            stored: stored.to_owned(),
+            body,
+            reading,
+        };
+        let words = look.text.line(reading.offer_key());
+        commands
+            .spawn((
+                ChildOf(fold),
+                OpenedAbstract,
+                widgets::secondary_button(look.theme, words, switch),
+            ))
+            .observe(switch_the_reading);
+    }
+    // Joined to the fold after the switch, so that a long abstract does not push the switch away.
+    commands.entity(body).insert((
+        ChildOf(fold),
+        OpenedAbstract,
+        look.body(&reading.words_of(stored)),
+    ));
+}
+
+/// Rewords the abstract and the switch in place, so the switch keeps the keyboard focus and the
+/// page its scroll position.
+fn switch_the_reading(
+    activate: On<Activate>,
+    mut switches: Query<(&mut SymbolSwitch, &Children)>,
+    children: Query<&Children>,
+    look: Res<HomeLook>,
+    mut commands: Commands,
+) {
+    let Ok((mut switch, faces)) = switches.get_mut(activate.entity) else {
+        return;
+    };
+    switch.reading = switch.reading.other();
+    let words = switch.reading.words_of(&switch.stored);
+    commands.entity(switch.body).insert(Text::new(words));
+    let parts = children.get(faces[0]).expect("the switch's label");
+    let offer = look.text.line(switch.reading.offer_key());
+    commands
+        .entity(*parts.last().unwrap())
+        .insert(Text::new(offer));
+}
 
 // The body font has a glyph for each of these forms and for the degree sign.
 const MARKS: &str = "0123456789+-";
@@ -8,7 +103,7 @@ const SUPERSCRIPTS: &str = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻";
 
 /// `abstract_text` with each supported `$…$` span written in Unicode: `H$_2$S` reads H₂S and
 /// `$40^\circ$N` reads 40°N.
-pub(super) fn plain_text(abstract_text: &str) -> String {
+fn plain_text(abstract_text: &str) -> String {
     let mut shown = String::with_capacity(abstract_text.len());
     let mut rest = abstract_text;
     while let Some(start) = rest.find('$') {
@@ -29,13 +124,22 @@ pub(super) fn plain_text(abstract_text: &str) -> String {
     shown
 }
 
-/// The maths of the span that `text` opens with. It holds no space, so that two sums of money are
-/// not read as one span, and no second `$` follows it, so that display maths is left alone.
+/// The maths of the span that `text` opens with. No second `$` follows it, so that display maths
+/// is left alone.
 fn closed_span(text: &str) -> Option<&str> {
     let (maths, after) = text.strip_prefix('$')?.split_once('$')?;
-    let is_span =
-        !maths.is_empty() && !maths.contains(char::is_whitespace) && !after.starts_with('$');
-    is_span.then_some(maths)
+    (reads_as_maths(maths) && !after.starts_with('$')).then_some(maths)
+}
+
+/// Whether the text between two `$` is maths and not the words between two sums of money. With a
+/// space in it, it must hold a TeX mark and touch both signs. Such a span is kept whole, and its
+/// closing `$` does not open the next one.
+fn reads_as_maths(between: &str) -> bool {
+    const TEX_MARKS: [char; 6] = ['\\', '^', '_', '=', '<', '>'];
+    if !between.contains(char::is_whitespace) {
+        return !between.is_empty();
+    }
+    between.trim() == between && between.contains(TEX_MARKS)
 }
 
 /// `maths` in Unicode, if it is numeric subscripts, powers or degrees among letters, digits,
@@ -183,7 +287,11 @@ mod tests {
     #[test]
     fn a_kept_span_does_not_lend_its_closing_dollar_to_the_next() {
         assert_kept(&["$\\alpha$_2$"]);
-        assert_shown(&[("$p<5$ bars of H$_2$", "$p<5$ bars of H₂")]);
+        assert_shown(&[
+            ("$p<5$ bars of H$_2$", "$p<5$ bars of H₂"),
+            ("$\\sim 5$-$10^6$ K", "$\\sim 5$-10⁶ K"),
+            ("$T = 10$K/H$_2$O", "$T = 10$K/H₂O"),
+        ]);
     }
 
     #[test]
@@ -191,6 +299,7 @@ mod tests {
         assert_kept(&[
             "",
             "It cost $5, then $10.",
+            "$5 = 1 share, $10 = 2",
             "US$ 40 and 40 $",
             "snake_case, 2^10 and 40\\circ without dollars",
             "Ураганът на Юпитер: 木星の嵐 — “Jupiter’s” storms; ≈ 40 °N… H₂S",
