@@ -403,6 +403,30 @@ fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
             .flat_map(|m| &m.primitives)
             .find(|p| p.mesh.id() == live)
             .expect("the visible skin must be from the requested file");
+        if primary {
+            let mesh = world.resource::<Assets<Mesh>>().get(live).unwrap();
+            let indices = mesh.indices().unwrap();
+            assert!(
+                indices.len() / 3 < 500_000,
+                "surveyor still draws {} triangles",
+                indices.len() / 3
+            );
+            let vertex_count = mesh.count_vertices();
+            assert!(indices.iter().all(|i| i < vertex_count));
+            for attribute in [
+                Mesh::ATTRIBUTE_POSITION,
+                Mesh::ATTRIBUTE_NORMAL,
+                Mesh::ATTRIBUTE_TANGENT,
+                Mesh::ATTRIBUTE_UV_0,
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                Mesh::ATTRIBUTE_JOINT_WEIGHT,
+            ] {
+                assert_eq!(
+                    mesh.attribute(attribute).unwrap().len(),
+                    mesh.count_vertices()
+                );
+            }
+        }
         // PbrPlugin attaches MeshMaterial3d in a rendered app. In this headless
         // test use the very same conversion on the actual primitive's material.
         let gltf_material = world
