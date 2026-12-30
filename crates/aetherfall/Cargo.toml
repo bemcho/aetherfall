@@ -35,7 +35,7 @@ gt_surface = { workspace = true }
 png = { workspace = true }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
-# The on-foot trial owns a private physics world. Battles never install its plugins.
+# On-foot physics has its own world. Battles never install its plugins.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 avian3d = { workspace = true, optional = true }
 gt_ragdoll = { workspace = true, optional = true }
@@ -54,5 +54,6 @@ naga = { version = "30.0.2", features = ["wgsl-in"] }
 wesl = "0.6.0"
 
 [features]
-dev = ["bevy/dynamic_linking", "bevy/file_watcher"]
+# Keep every game feature on. Only the cargo dev alias adds Bevy's development tools.
+default = ["walk-ragdoll"]
 walk-ragdoll = ["dep:avian3d", "dep:gt_ragdoll"]

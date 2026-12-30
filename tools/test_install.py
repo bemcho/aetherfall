@@ -19,6 +19,7 @@ import tempfile
 import termios
 import threading
 import time
+import tomllib
 import unittest
 
 from test_install_city import CITY_SOURCE, FILES, ROOT, write_archive
@@ -514,6 +515,20 @@ class InstallCases:
         self.assert_done(self.install())
         self.assertEqual(len(self.builds()), 3)
 
+    def test_an_old_build_without_game_features_is_not_reused(self):
+        self.assert_done(self.install("--portable"))
+        stamp = self.checkout / "target/release/.install-sh"
+        revision, current, program = stamp.read_text().split()
+        # The previous installer recorded the compiler and CPU but no feature set.
+        inputs = ["portable", "rustc 1.100.0\nhost: x86_64-unknown-linux-gnu",
+                  "", "", "8", "", "", ""]
+        old = hashlib.sha256(("\n".join(inputs) + "\n").encode()).hexdigest()
+        self.assertNotEqual(current, old)
+        stamp.write_text(f"{revision} {old} {program}\n")
+        self.assert_done(self.install("--portable"))
+        self.assertEqual(len(self.builds()), 2)
+        self.assertEqual(stamp.read_text().split()[1], current)
+
     def test_portable_is_forwarded_to_a_fresh_clone(self):
         self.assert_done(self.install("--into", "fresh", "--portable", piped=True))
         self.assertNotIn("target-cpu", self.called("compiler ")[0])
@@ -523,7 +538,7 @@ class InstallCases:
         self.assert_done(run)
         self.assert_city_installed()
         self.assertEqual(self.download.read_bytes(), self.archive)
-        self.assertEqual(self.builds(), ["cargo build --release -p aetherfall"])
+        self.assertEqual(self.builds(), ["cargo build --release -p aetherfall --all-features"])
         self.assertIn(f"cd '{self.checkout}' && BEVY_ASSET_ROOT=\"$PWD\" target/release/aetherfall",
                       run.output)
         self.assertEqual(self.called("game"), [])
@@ -1398,6 +1413,13 @@ class TheRepositorysList(unittest.TestCase):
     def test_the_archive_belongs_to_the_release_that_the_game_pins(self):
         release = re.search(r'folder_in_data: "([^"/]+)/city"', CITY_SOURCE.read_text())[1]
         self.assertEqual(self.files[0][0], f"aetherfall-city-{release.rsplit('-', 1)[1]}.zip")
+
+    def test_native_defaults_include_every_game_feature(self):
+        manifest = tomllib.loads((ROOT / "crates/aetherfall/Cargo.toml").read_text())
+        features = manifest["features"]
+        self.assertIn("walk-ragdoll", features)
+        self.assertEqual(set(features.get("default", [])), features.keys() - {"default"})
+        self.assertNotIn("bevy/dynamic_linking", sum(features.values(), []))
 
     def test_every_file_has_a_whole_sum_and_the_pieces_add_up(self):
         for _, size, total in self.files:

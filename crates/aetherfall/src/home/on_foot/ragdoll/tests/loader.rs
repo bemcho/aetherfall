@@ -1,5 +1,5 @@
 //! Real asset-server and animation-graph handoff without a display or renderer.
-//! Exercise the private surveyor first, then the same request with a bad primary
+//! Exercise the installed surveyor first, then the same request with a bad primary
 //! source. Loading must bind exactly one live player in either case.
 use std::{
     path::PathBuf,
@@ -54,15 +54,15 @@ fn assert_bound_once(app: &mut App) {
 }
 
 fn loaded(source: Source) -> (App, Handle<Gltf>) {
-    let dir = PathBuf::from(
-        std::env::var_os("AETHERFALL_RAGDOLL_DIR").expect("private Tidewarden folder"),
-    );
-    assert!(dir.join("Tidewarden-Bevy.glb").is_file());
+    let dir = figure::tidewarden_folder().expect("installed Tidewarden surveyor");
     let cells = std::env::var_os("AETHERFALL_WALK_CELLS")
         .map(PathBuf::from)
         .or_else(|| city::walk_folder().map(|d| d.join("cells")))
         .expect("walk/cells");
     let figures = cells.parent().unwrap().join("figures");
+    if std::env::var_os("AETHERFALL_RAGDOLL_DIR").is_none() {
+        assert_eq!(dir, figures, "use the surveyor shipped with this city");
+    }
     let mut app = App::new();
     let fallback = figures.join("m04-moves.glb");
     app.register_asset_source(
@@ -154,7 +154,7 @@ fn loaded(source: Source) -> (App, Handle<Gltf>) {
 }
 
 #[test]
-#[ignore = "uses the private Roadside figure and the installed fallback"]
+#[ignore = "uses the installed surveyor and the installed fallback"]
 fn pausing_during_a_stumble_keeps_the_weight_on_the_same_leg() {
     for source in [Source::Tidewarden, Source::Missing] {
         let (mut app, _file) = loaded(source);
@@ -178,7 +178,7 @@ fn pausing_during_a_stumble_keeps_the_weight_on_the_same_leg() {
 }
 
 #[test]
-#[ignore = "uses the private Roadside figure"]
+#[ignore = "uses the installed surveyor"]
 fn releasing_the_crawl_hands_the_visible_hips_to_a_fall() {
     let (mut app, _file) = loaded(Source::Tidewarden);
     let walk = app.world().resource::<OnFoot>();
@@ -228,7 +228,7 @@ fn releasing_the_crawl_hands_the_visible_hips_to_a_fall() {
 
 /// Measure the displayed ankles, not a phase or a target passed to IK.
 #[test]
-#[ignore = "uses the private Roadside figure and the installed m04 moves"]
+#[ignore = "uses the installed surveyor and the installed m04 moves"]
 fn both_walkers_take_narrow_steps_and_have_a_hand_climb() {
     for source in [Source::Missing, Source::Tidewarden] {
         let (mut app, _file) = loaded(source);
@@ -281,7 +281,7 @@ fn both_walkers_take_narrow_steps_and_have_a_hand_climb() {
 /// Use the actual graph on both figures. Start each fall from the blended
 /// city walking clip, keep the body down through impact and release on steps.
 #[test]
-#[ignore = "uses the private Roadside figure and the installed m04 moves"]
+#[ignore = "uses the installed surveyor and the installed m04 moves"]
 fn both_live_figures_recover_on_uneven_stone_after_the_player_releases() {
     let mut failures = Vec::new();
     for source in [Source::Tidewarden, Source::Missing] {
@@ -359,7 +359,7 @@ fn both_live_figures_recover_on_uneven_stone_after_the_player_releases() {
 }
 
 #[test]
-#[ignore = "uses the private KTX2 figure and the installed m04 fallback"]
+#[ignore = "uses the installed KTX2 surveyor and the installed m04 fallback"]
 fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
     for source in [
         Source::Tidewarden,
