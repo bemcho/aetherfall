@@ -30,14 +30,14 @@ On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
 The script says what is missing and asks before it installs any tool.
-**Updating from R21 downloads 265.4 MB.** Keep R21 installed and run the
-installer from the updated checkout. It reuses 1,811 unchanged files,
-checks the complete R22 copy and leaves R21 intact. Allow about 9.2 GB
-of free space for this upgrade. A missing or damaged file needed from
-R21 can trigger a full download.
+**Updating from R22 downloads 366.2 MB.** The installer reuses 1,812
+files and checks every file in the new R24 folder. Keep R22 installed
+until the update finishes. Allow about 9.3 GB of free space.
 
-A fresh R22 install downloads 5.53 GB and unpacks to 8.41 GB. Keep about
-21 GB free for the city while its pieces are joined and unpacked.
+A fresh installation uses the R22 base archive plus the same update.
+Allow 5.90 GB for the downloads and about 22 GB free while the city
+is assembled and verified. For a preview, place the supplied update
+in Downloads before starting the installer.
 Allow several GB more for the first build,
 which can take a while. At the end the script
 asks, one by one, whether to delete downloaded city archives, other city versions
@@ -107,10 +107,10 @@ arguments after `--` with any of these commands.
 
 ### The city files
 
-This checkout requires the R22 pack. It includes the city, gardens, greenhouse,
-walking surfaces, Tidewarden field surveyor and character animations. R22 adds stairs to the west-facing
-terrace entrance, replaces the blocky tree in the Orchard Court pot with an
-olive and low planting, and blends the exposed ground strips into the bank.
+This checkout requires R24. It includes the city, gardens, greenhouse,
+walking surfaces, Tidewarden field surveyor and character animations.
+The new city repairs the ground at the west lodge, the landing and
+flower border at door 021 and the west pond.
 
 All game features are enabled by default. On desktop the surveyor uses the
 active ragdoll and the city's movement set. No special launch flags or separate
@@ -118,15 +118,14 @@ character download are needed. To play as a different adult, set
 `AETHERFALL_WALKER` to a resident code such as `f03` or `m02`, or choose
 `m04` for the original walker. Unset it to return to the surveyor.
 
-The one-line installer follows public main. For a manual install, use the
-[city-r22 release](https://github.com/bemcho/aetherfall/releases/tag/city-r22).
+The one-line installer follows public main. To install this checkout
+offline, use its matching `aetherfall-city-r22-to-r24.zip` update.
+If R22 is already installed, put the update in Downloads and run
+the installer from the checkout. The installer verifies the update
+against `tools/city_updates.txt` before using it.
 
-**If R21 is installed**, the [R21 to R22 update](https://github.com/bemcho/aetherfall/releases/download/city-r22/aetherfall-city-r21-to-r22.zip)
-also works offline. Put the ZIP in Downloads with its original name and
-run the updated installer. It checks the ZIP against `tools/city_updates.txt`.
-Keep the old city in its usual place until the new one is ready.
-
-**For a manual full install**, use the three pieces below.
+**For a fresh offline installation**, also get the three pieces of the
+[complete R22 base](https://github.com/bemcho/aetherfall/releases/tag/city-r22).
 
 Download `aetherfall-city-r22.zip.1`, `aetherfall-city-r22.zip.2` and
 `aetherfall-city-r22.zip.3` into your Downloads folder. Join them in that order.
@@ -139,15 +138,20 @@ On macOS and Linux, run
 In the Windows Command Prompt, run
 `copy /b aetherfall-city-r22.zip.1+aetherfall-city-r22.zip.2+aetherfall-city-r22.zip.3 aetherfall-city-r22.zip`.
 
-With the joined archive in your Downloads folder, return to this checkout's folder
-and run `sh tools/install_city.sh`. On Windows, run
-`powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`. If the archive
-is elsewhere, add its path. The script checks every file and refuses a city
-that belongs to another version of the game.
+To install just the city, run one of these commands from this checkout.
+If you have R22 installed, omit the base archive option and its path.
 
-To install without the script, unpack the archive into the data folder below and
-keep the single `release-2c4e6706-r22` folder intact. It contains `city`,
-`gardens`, `greenhouse`, `walk` and the release seal.
+```sh
+sh tools/install_city.sh "$HOME/Downloads/aetherfall-city-r22-to-r24.zip" --base-archive "$HOME/Downloads/aetherfall-city-r22.zip"
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install_city.ps1 -Archive "$HOME\Downloads\aetherfall-city-r22-to-r24.zip" -BaseArchive "$HOME\Downloads\aetherfall-city-r22.zip"
+```
+
+The installer creates `release-2c4e6706-r24` in the data folder below and
+keeps any existing R22 installation intact. The update contains only
+changed files. Extracting it by itself leaves an incomplete city.
 
 | System | Data folder |
 |---|---|
@@ -180,7 +184,7 @@ playtest is still needed.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r22.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r22-to-r24.zip`, `aetherfall-city-r22.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -396,7 +400,7 @@ keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 Rock City. **Auto** follows the active GPU preset. The same trees, large plants,
 rare species and garden beds stay in place as you move to lower presets.
 Each larger preset keeps the plants from the smaller ones and adds more.
-The percentages below count the 130,385 outdoor plants in R22.
+The percentages below count the 130,385 outdoor plants in R24.
 How many you see depends on the camera.
 
 **Low**, **High** and **Ultra** keep the full planting at any GPU preset.
