@@ -42,6 +42,7 @@ use gt_settings::{Actions, Binding, Bindings, Dialog, ReduceMotion, SettingsSyst
 use super::{
     HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, LiveHint,
     art::city,
+    bench::BenchInView,
     city_ready,
     cover_map::CoverMap,
     driver::{HomeGame, HomeLook},
@@ -343,6 +344,7 @@ struct Access<'w, 's> {
     stone: Option<Res<'w, Stone>>,
     files: Option<Res<'w, stone::StoneFiles>>,
     cover: Res<'w, CoverMap>,
+    bench: BenchInView<'w, 's>,
 }
 
 impl Access<'_, '_> {
@@ -628,13 +630,15 @@ fn read(
     bindings: Res<Bindings<Action>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     looking: Looking,
+    mut was_at_the_bench: Local<bool>,
 ) {
     let Some(mut person) = walk else {
         return;
     };
     let walk = &mut *person;
-    let was_active = walk.active;
+    let was_steered = walk.active && !*was_at_the_bench;
     walk.active = access.open();
+    *was_at_the_bench = access.bench.is_in_view();
     walk.steering = Steering::default();
     if !walk.active {
         walk.walker.halt();
@@ -651,11 +655,17 @@ fn read(
         }
         return;
     }
+    if *was_at_the_bench {
+        // As with every key let go: the body stops by itself, a jump lands and a roll ends.
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        walk.walker.balance.read(false, false);
+        return;
+    }
     walk.steering = steering(&keys);
     walk.steering.crouches |= actions.pressed(Action::FootCrouch);
     walk.steering.crawls = actions.pressed(Action::FootCrawl);
     // A press in the picture that starts the walk or ends a menu belonged to what was there before.
-    let pressed = |action| was_active && actions.just_pressed(action);
+    let pressed = |action| was_steered && actions.just_pressed(action);
     walk.steering.jumps = pressed(Action::FootJump);
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     walk.walker
@@ -668,7 +678,7 @@ fn read(
         held: actions.pressed(roll_action(way)),
         released: actions.just_released(roll_action(way)),
     });
-    let delta = if was_active {
+    let delta = if was_steered {
         looking.motion.delta
     } else {
         Vec2::ZERO
@@ -851,14 +861,20 @@ fn forget_the_other_view(mut cameras: Query<&mut TemporalAntiAliasing>) {
     }
 }
 
-fn lock_pointer(walk: Res<OnFoot>, mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>) {
+/// The mouse turns the walker, but at the Science Bench it is the player's to press buttons with.
+fn lock_pointer(
+    walk: Res<OnFoot>,
+    bench: BenchInView,
+    mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    let locked = walk.active && !bench.is_in_view();
     for mut cursor in &mut cursors {
-        cursor.grab_mode = if walk.active {
+        cursor.grab_mode = if locked {
             CursorGrabMode::Locked
         } else {
             CursorGrabMode::None
         };
-        cursor.visible = !walk.active;
+        cursor.visible = !locked;
     }
 }
 
