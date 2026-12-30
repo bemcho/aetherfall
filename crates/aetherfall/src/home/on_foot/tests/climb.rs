@@ -159,7 +159,6 @@ fn no_fit_no_route_or_no_room_keeps_the_ordinary_jump() {
         ("too high", obstacle(1.51, 0.07, 0.)),
         ("boot still over the top", obstacle(1., 0.7, 0.)),
         ("short top", obstacle(1., 0.8, 0.)),
-        ("too deep", obstacle(1., 0.07, 3.1)),
         ("roof", roof),
         ("behind", beyond),
         ("gap", gap),
@@ -172,6 +171,8 @@ fn no_fit_no_route_or_no_room_keeps_the_ordinary_jump() {
             "{name}: {walker:?}"
         );
     }
+    // Owner, 30/12/2026: a long drop is no reason to refuse the trial.
+    past_the_limit(&stone(&obstacle(1., 0.07, 3.1)));
 }
 
 #[test]
@@ -370,7 +371,7 @@ fn past_the_limit(on: &Stone) {
 #[test]
 fn a_climb_over_a_long_drop_ends_in_an_ordinary_fall() {
     // The second is past the five metres from which a fall ends in a roll.
-    for (drop, rolls) in [(3.5, false), (8., true)] {
+    for (drop, rolls) in [(3.1, false), (3.5, false), (8., true)] {
         let on = stone(&obstacle(1., 0.07, drop));
         for rate in [20_u16, 60, 144] {
             let mut walker = ready();

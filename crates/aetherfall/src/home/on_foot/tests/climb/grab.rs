@@ -207,6 +207,28 @@ fn focus_and_menu_hold_the_grip_and_resume_needs_a_fresh_jump() {
     assert!(feet(&app).z > mark.0.z);
 }
 
+/// Owner, 30/12/2026: a thin wall is no place to stand, but a body can go over
+/// it and down the far side.
+#[test]
+fn a_thin_crest_is_held_and_climbed_over() {
+    let on = stone(&obstacle(2.25, 0.13, 0.));
+    let mut w = jump_at(&on, 60, false, false);
+    assert!(held(&w), "{w:?}");
+    let ahead = Steering {
+        forward: 1.,
+        ..default()
+    };
+    next(&mut w, &on, Steering::default(), 1. / 60.);
+    next(&mut w, &on, ahead, 1. / 60.);
+    for _ in 0..240 {
+        next(&mut w, &on, Steering::default(), 1. / 60.);
+    }
+    assert!(
+        w.posture == Posture::Standing && w.feet.y.abs() < 0.01 && w.feet.z < -FRONT - 0.13,
+        "{w:?}"
+    );
+}
+
 #[test]
 fn a_jump_needs_both_handholds_and_clear_space_above() {
     let mut roof = obstacle(2.2, 3., 0.);
@@ -217,7 +239,6 @@ fn a_jump_needs_both_handholds_and_clear_space_above() {
     }
     for (name, faces) in [
         ("out of reach", obstacle(2.90, 3., 0.)),
-        ("thin crest", obstacle(2.25, 0.13, 0.)),
         ("low roof", roof),
         ("one hand", post),
     ] {
@@ -285,13 +306,33 @@ fn an_aimed_jump_reaches_the_high_lip_from_a_short_step_back() {
     }
 }
 
+/// Owner, 30/12/2026: a thin wall 2.61 m high has a floor to come down to, so
+/// its lip is aimed at like any other.
+#[test]
+fn a_jump_in_place_is_aimed_at_a_thin_lip() {
+    let on = stone(&obstacle(2.61, 0.12, 0.));
+    let mut w = at_face();
+    w.feet.z = 0.83 - FRONT;
+    let from = w.feet;
+    space(&mut w, &on);
+    let Posture::InTheAir(jump) = w.posture else {
+        panic!("an aimed jump: {w:?}")
+    };
+    let rules = WalkRules::in_metres();
+    let normal = super::super::super::jump::Jump::new(from, Vec2::ZERO, Vec2::ZERO, &rules);
+    assert!(jump.rises_m_s > normal.rises_m_s, "{w:?}");
+    for _ in 0..60 {
+        next(&mut w, &on, Steering::default(), 1. / 60.);
+    }
+    assert!(held(&w), "{w:?}");
+}
+
 #[test]
 fn a_jump_in_place_keeps_its_normal_launch_without_a_safe_lip_ahead() {
     let mut roof = obstacle(2.61, 3., 0.);
     roof.extend(floor(3.55, -0.5, 3.));
     for (height, depth, gap, yaw) in [
         (2.90, 3., 0.83, 0.),
-        (2.61, 0.12, 0.83, 0.),
         (2.61, 3., 1.15, 0.),
         (2.61, 3., 0.83, std::f32::consts::PI),
         (0., 0., 0.83, 0.),
@@ -311,7 +352,10 @@ fn a_jump_in_place_keeps_its_normal_launch_without_a_safe_lip_ahead() {
         };
         let rules = WalkRules::in_metres();
         let normal = super::super::super::jump::Jump::new(from, Vec2::ZERO, Vec2::ZERO, &rules);
-        assert_eq!(jump.rises_m_s, normal.rises_m_s);
+        assert_eq!(
+            jump.rises_m_s, normal.rises_m_s,
+            "{height} high, {depth} deep, from {gap}, facing {yaw}"
+        );
         assert_eq!(w.velocity_m_s, Vec2::ZERO);
         for _ in 0..60 {
             next(&mut w, &on, Steering::default(), 1. / 60.);
