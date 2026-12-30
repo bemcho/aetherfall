@@ -730,6 +730,28 @@ fn the_city_shows_only_when_every_part_is_there_and_the_shaders_are_quiet() {
 }
 
 #[test]
+fn the_log_names_the_release_and_says_loaded_only_for_a_complete_city() {
+    assert_eq!(
+        INSTALLED.folder_in_data,
+        format!("{}/city", INSTALLED.name())
+    );
+
+    let scratch = Scratch::new("city-reported-loaded");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
+    run(&mut app, 2);
+    assert!(!city(&app).reported_loaded, "no part is on the card yet");
+    land(&mut app, 0..PARTS.len());
+    run(&mut app, 10);
+    assert!(city(&app).reported_loaded);
+
+    let scratch = Scratch::new("city-reported-too-big");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, 1);
+    run(&mut app, 2);
+    assert!(matches!(city(&app).phase, Phase::Failed));
+    assert!(!city(&app).reported_loaded);
+}
+
+#[test]
 fn a_city_that_does_not_fit_the_card_is_not_shown_at_all() {
     let scratch = Scratch::new("city-too-big");
     let mut app = streaming_app(&scratch, HomeMode::RockCity, 1);

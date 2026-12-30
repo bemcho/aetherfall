@@ -1,12 +1,16 @@
 use aetherfall::{AetherfallPlugin, GAME_ID, capture, home, mock_ui};
 use bevy::audio::AudioPlugin;
+use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::tasks::{
     AsyncComputeTaskPool, ComputeTaskPool, IoTaskPool, TaskPoolBuilder, available_parallelism,
 };
+use startup::GameIdentityPlugin;
 use std::time::Duration;
+
+mod startup;
 
 /// How long the end of the game may wait, window closed, for background work: a pipeline inside
 /// the driver, or a release check while loading.
@@ -192,7 +196,11 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     #[cfg(unix)]
     let limit_raise = open_files::raise();
     let pools = prepare_task_pools(available_parallelism());
-    let mut plugins = DefaultPlugins.set(pools).set(render).set(window);
+    let mut plugins = DefaultPlugins
+        .set(pools)
+        .set(render)
+        .set(window)
+        .add_after::<LogPlugin>(GameIdentityPlugin);
     if flags.mock_board.is_some() {
         if let Some(root) = std::env::var_os("AETHERFALL_MOCK_ASSET_DIR") {
             mock_ui::register_assets(&mut app, root.into());
