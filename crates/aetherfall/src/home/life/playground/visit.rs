@@ -21,6 +21,10 @@ const CLEAR_OF_THE_SEAT: f32 = 2.4;
 /// Of those who go together each sets off so much after the one before: about 1.5 real metres.
 const NEXT_GOES_LATER_S: f32 = 1.5;
 
+/// A piece has to be calm for so long before anybody gets on or off. One that rocks is slow for a
+/// moment each time it turns: a seesaw that goes from end to end for about 0.6 s.
+const STAYS_CALM_S: f32 = 1.0;
+
 /// What a visit goes by.
 pub(super) struct Rules<'a> {
     pub play: &'a Play,
@@ -37,6 +41,8 @@ pub(super) struct Visit {
     stage: Stage,
     /// Those of this ride, one for each piece.
     shoves: Vec<Shoves>,
+    /// Since when all its pieces have been calm. None while one is not.
+    calm_since_s: Option<f32>,
     /// When whoever waits now for the piece goes back.
     gives_up_s: Option<f32>,
 }
@@ -104,6 +110,7 @@ impl Visit {
                 riders: riders.collect(),
                 stage: Stage::GetsReady { until_s },
                 shoves: Vec::new(),
+                calm_since_s: None,
                 gives_up_s: None,
             };
             if visit.claim_all(equipment) && visit.steps(play, equipment).is_some() {
@@ -143,12 +150,13 @@ impl Visit {
 
     /// Brings the visit to `clock_s`.
     pub fn go_on(&mut self, rules: &Rules, equipment: &mut impl Equipment, clock_s: f32) {
+        self.look_whether_it_is_calm(equipment, clock_s);
         match self.stage {
             Stage::GetsReady { until_s } if clock_s >= until_s => {
                 self.come_up(rules, equipment, clock_s);
             }
             Stage::ComesUp if self.all_are_there(clock_s) => {
-                match self.steps_once_calm(rules, equipment) {
+                match self.steps_once_calm(rules, equipment, clock_s) {
                     Some(steps) => self.step_up(rules, &steps, clock_s),
                     None if self.has_lost_patience(rules, clock_s) => {
                         self.go_back(rules, clock_s, |play, index, _, home| {
@@ -159,7 +167,7 @@ impl Visit {
                 }
             }
             Stage::StepsUp if self.all_are_there(clock_s) => {
-                match self.steps_once_calm(rules, equipment) {
+                match self.steps_once_calm(rules, equipment, clock_s) {
                     Some(steps) => self.get_on(rules, &steps, clock_s),
                     None if self.has_lost_patience(rules, clock_s) => {
                         self.leave_the_seats(rules, clock_s);
@@ -237,7 +245,7 @@ impl Visit {
 
     /// Slows the piece down, and lets the riders off once it is calm and each has room to stand.
     fn come_to_rest(&mut self, rules: &Rules, equipment: &mut impl Equipment, clock_s: f32) {
-        if !self.is_calm(equipment) {
+        if !self.stays_calm(clock_s) {
             for shoves in &mut self.shoves {
                 shoves.slow_down(equipment);
             }
@@ -291,9 +299,18 @@ impl Visit {
             .all(|rider| rider.is.has_arrived(clock_s))
     }
 
-    fn is_calm(&self, equipment: &impl Equipment) -> bool {
+    fn look_whether_it_is_calm(&mut self, equipment: &impl Equipment, clock_s: f32) {
         let mut pieces = self.riders.iter().map(|rider| rider.seat.piece);
-        pieces.all(|piece| equipment.is_calm(piece))
+        if pieces.all(|piece| equipment.is_calm(piece)) {
+            self.calm_since_s.get_or_insert(clock_s);
+        } else {
+            self.calm_since_s = None;
+        }
+    }
+
+    fn stays_calm(&self, clock_s: f32) -> bool {
+        self.calm_since_s
+            .is_some_and(|since_s| clock_s >= since_s + STAYS_CALM_S)
     }
 
     /// Where each rider gets on or off now. None when one of them has no room there.
@@ -309,8 +326,13 @@ impl Visit {
         steps.collect()
     }
 
-    fn steps_once_calm(&self, rules: &Rules, equipment: &impl Equipment) -> Option<Vec<Step>> {
-        if !self.is_calm(equipment) {
+    fn steps_once_calm(
+        &self,
+        rules: &Rules,
+        equipment: &impl Equipment,
+        clock_s: f32,
+    ) -> Option<Vec<Step>> {
+        if !self.stays_calm(clock_s) {
             return None;
         }
         self.steps(rules.play, equipment)
