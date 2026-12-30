@@ -4,12 +4,12 @@
 use std::fmt;
 
 /// Whoever can hold a place.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the city's children take it up next")
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::home) enum Actor {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the player does not sit on them yet")
+    )]
     Player,
     /// By their number among the city's people.
     Resident(u32),

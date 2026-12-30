@@ -10,11 +10,16 @@
 //! - **They stay by themselves.** No way of the other parties comes near, so nobody has to be avoided.
 //! - **Saves** hold nothing of this. A visit to Home begins with every child in its group.
 
+#[path = "playground/plan.rs"]
 mod plan;
+#[path = "playground/shoves.rs"]
 mod shoves;
 #[cfg(test)]
+#[path = "playground/tests.rs"]
 mod tests;
+#[path = "playground/visit.rs"]
 mod visit;
+#[path = "playground/walk.rs"]
 mod walk;
 
 use std::f32::consts::TAU;

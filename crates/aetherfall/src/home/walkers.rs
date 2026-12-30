@@ -32,6 +32,7 @@ pub(super) mod actors;
 pub mod clothes;
 pub mod figures;
 pub(super) mod gives_way;
+mod playground;
 
 // Mounted here because the walkers run it.
 #[path = "life.rs"]
@@ -43,6 +44,7 @@ use figures::ResidentRules;
 use gives_way::{GivesWay, Player, Surroundings};
 use life::{
     Activity, Headcount, LifeState, Moment, Role, StreetLife, Walker, crew_member, crew_state,
+    playground::PlayPlan,
 };
 
 // The stair-street strips' height, `STAIR_STRIP_HEIGHT_M` in `scene.rs`.
@@ -214,8 +216,10 @@ pub fn add_walkers(app: &mut App) {
                     (
                         choose_shown_parties,
                         bring_the_streets_on,
+                        playground::bring_the_children_on,
                         give_way_on_foot.after(OnFootSystems::Step),
                         place_street_walkers,
+                        playground::place_the_riders,
                     )
                         .chain(),
                     place_hall_walkers,
@@ -269,6 +273,10 @@ fn spawn_walkers(
                 .map_err(|error| format!("no room to stand, nobody spawned: {error}"))
         });
     let streets = match street_life {
+        // The playgrounds stand in the city alone.
+        Ok(streets) if table.street_grid.is_some() => {
+            streets.with_playgrounds(PlayPlan::shipped(), &residents)
+        }
         Ok(streets) => streets,
         Err(why) => {
             error!("Home life: {why}");
