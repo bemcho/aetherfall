@@ -114,7 +114,7 @@ fn climbs_from_the_front(on: &Stone, top: f32) {
 }
 
 #[test]
-fn a_rounded_lip_is_not_held_for_now() {
+fn independent_reach_takes_a_rounded_lip_with_a_supported_top() {
     let on = block(&[
         (0., 0.),
         (0., 2.10),
@@ -123,13 +123,13 @@ fn a_rounded_lip_is_not_held_for_now() {
         (0.24, 2.28),
         (BACK, 2.28),
     ]);
-    refuses(&on, |why| matches!(why, ClimbRefusal::SlopedTop { .. }));
+    climbs_from_the_front(&on, 2.28);
 }
 
 #[test]
-fn a_top_sloping_30_degrees_is_not_held_for_now() {
+fn independent_reach_takes_a_rising_lip_with_room_above() {
     let on = block(&[(0., 0.), (0., 2.15), (0.50, 2.44), (BACK, 2.44)]);
-    refuses(&on, |why| matches!(why, ClimbRefusal::SlopedTop { .. }));
+    climbs_from_the_front(&on, 2.44);
 }
 
 #[test]
@@ -151,9 +151,141 @@ fn the_side_of_a_stair_is_climbed_onto_its_middle_tread() {
 }
 
 #[test]
-fn hands_too_far_apart_in_height_do_not_hold() {
+fn independent_reach_still_needs_two_boot_spots_after_the_pull() {
     let on = stepped(&[(-4., 1.90), (-0.10, 2.25)], 4.);
-    refuses(&on, |why| matches!(why, ClimbRefusal::UnevenHands { .. }));
+    refuses(&on, |why| matches!(why, ClimbRefusal::NoBootSpot { .. }));
+}
+
+#[test]
+fn independent_reach_allows_a_bent_elbow_beside_a_straight_arm() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(&[(0., 0.), (0., 2.25), (BACK, 2.25)], 0., 4.));
+    faces.extend(extruded(
+        &[
+            (0., 0.),
+            (0., 1.90),
+            (0.32, 1.90),
+            (0.32, 2.25),
+            (BACK, 2.25),
+        ],
+        -4.,
+        0.,
+    ));
+    climbs_from_the_front(&stone(&faces), 2.25);
+}
+
+#[test]
+fn independent_reach_requires_a_shared_body_position() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(&[(0., 0.), (0., 2.40), (BACK, 2.40)], 0., 4.));
+    faces.extend(extruded(
+        &[
+            (0., 0.),
+            (0., 1.20),
+            (0.32, 1.20),
+            (0.32, 2.40),
+            (BACK, 2.40),
+        ],
+        -4.,
+        0.,
+    ));
+    let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+    assert_eq!(w.posture, Posture::Standing);
+}
+
+/// The two soles need not lie in the plane of the higher palm. Check
+/// drainage in both directions and neighbouring stones of unequal height.
+#[test]
+fn climb_finish_stays_on_sloping_and_staggered_copings() {
+    for depth in [0.50, 0.70] {
+        let pitched = block(&[
+            (0., 0.),
+            (0., 2.2),
+            (depth, 2.2 - depth * 5_f32.to_radians().tan()),
+            (depth, 0.),
+            (BACK, 0.),
+        ]);
+        let across = |split: f32| {
+            let mut faces = floor(0., -5., BACK).to_vec();
+            for half in [-1_f32, 1.] {
+                let profile = [(0., 0.), (0., 2.2), (depth, 2.2), (depth, 0.)];
+                let mut strip = extruded(&profile, half.min(0.), half.max(0.));
+                for p in strip.iter_mut().flatten().filter(|p| p.y > 0.) {
+                    p.y += if split == 0. {
+                        p.x * 0.30
+                    } else {
+                        half * split * 0.5
+                    };
+                }
+                faces.extend(strip);
+            }
+            if split > 0. {
+                faces.extend(upright(
+                    (0., -FRONT),
+                    (0., -FRONT - depth),
+                    2.2 - split * 0.5,
+                    2.2 + split * 0.5,
+                ));
+            }
+            stone(&faces)
+        };
+        for on in [pitched, across(0.), across(0.013), across(0.020)] {
+            let w = climbs(&on, SHORT_OF_THE_FACE, 0.);
+            let past = -w.feet.z - FRONT;
+            assert!(
+                w.feet.y > 2.1 && past >= 0.09 && past + 0.20 <= depth,
+                "{depth} m: {w:?}"
+            );
+        }
+    }
+}
+
+fn check_uphill_finish(depth: f32, degrees: f32) {
+    let far = 2.2 + depth * degrees.to_radians().tan();
+    let on = block(&[(0., 0.), (0., 2.2), (depth, far), (depth, 0.), (BACK, 0.)]);
+    let w = climbs(&on, SHORT_OF_THE_FACE, 0.);
+    let past = -w.feet.z - FRONT;
+    assert!(
+        w.feet.y > 2.1 && past >= 0.09 && past + 0.20 <= depth,
+        "{depth} m at {degrees} degrees: {w:?}"
+    );
+}
+
+#[test]
+fn climb_finish_uphill_with_a_drop_beyond_the_toes() {
+    check_uphill_finish(0.55, 5.);
+}
+
+#[test]
+fn climb_finish_uphill_on_a_shorter_steeper_top() {
+    check_uphill_finish(0.50, 8.);
+}
+
+#[test]
+fn climb_finish_uphill_at_15_degrees() {
+    check_uphill_finish(0.55, 15.);
+}
+
+#[test]
+fn climb_finish_uphill_at_20_degrees() {
+    check_uphill_finish(0.55, 20.);
+}
+
+#[test]
+fn climb_finish_uphill_at_30_degrees() {
+    check_uphill_finish(0.55, 30.);
+}
+
+/// A shut panel rules out the stride of the walk clip. The boots and
+/// torso still fit on this sill. Moving the panel closer removes that room.
+#[test]
+fn independent_reach_needs_real_room_on_a_sill() {
+    let sill = |depth: f32| block(&[(0., 0.), (0., 1.94), (depth, 1.94), (depth, 5.), (BACK, 5.)]);
+    let w = climbs(&sill(0.38), SHORT_OF_THE_FACE, 0.);
+    assert!((w.feet.y - 1.94).abs() < 0.01);
+    assert!((0.0..0.081).contains(&(-w.feet.z - FRONT)), "{w:?}");
+    let w = jump_from(&sill(0.23), SHORT_OF_THE_FACE, 0.);
+    assert_eq!(w.posture, Posture::Standing);
 }
 
 /// Both walls meet in front of the walker, who faces the corner of a block
@@ -346,11 +478,83 @@ fn a_low_handrail_on_a_slope_is_gone_over() {
     goes_over(&stone(&faces), 0.08);
 }
 
+/// A broad enough coping takes two boots side by side even when it is
+/// narrower than the shoulders. One tap commits the pull, not a step off.
 #[test]
-fn a_high_wall_too_thick_to_be_a_rail_and_too_thin_to_stand_on_is_gone_over() {
-    for depth in [0.34, 0.5] {
-        goes_over(&stone(&obstacle(2.25, depth, 0.)), depth);
+fn climb_finish_stays_on_the_coping_unless_forward_is_held() {
+    let height = 2.25;
+    for depth in [0.34, 0.50, 0.90] {
+        let on = stone(&obstacle(height, depth, 0.));
+        for hz in [20, 60, 144] {
+            let dt = 1. / hz as f32;
+            let mut start = ready();
+            start.balance.ready = true;
+            start.feet = SHORT_OF_THE_FACE;
+            for tick in 0..hz {
+                next(
+                    &mut start,
+                    &on,
+                    Steering {
+                        jumps: tick == 0,
+                        ..default()
+                    },
+                    dt,
+                );
+            }
+            assert!(held(&start), "{depth} m at {hz} Hz: {start:?}");
+            for keep in [false, true] {
+                let mut w = start;
+                let mut landed = None;
+                let mut fell = false;
+                for tick in 0..3 * hz {
+                    let keys = Steering {
+                        forward: f32::from(tick == 0 || keep),
+                        ..default()
+                    };
+                    next(&mut w, &on, keys, dt);
+                    if let Some(at) = landed {
+                        if !keep {
+                            assert_eq!(w.feet, at, "uncommanded travel at {hz} Hz");
+                        } else if let Posture::InTheAir(jump) = w.posture {
+                            assert!(jump.rises_m_s <= 0. && w.velocity_m_s.y < 0.);
+                            fell = true;
+                            break;
+                        }
+                    } else if matches!(w.posture, Posture::Climbing(c) if c.landed()) {
+                        let past = -w.feet.z - FRONT;
+                        assert!(
+                            (w.feet.y - height).abs() < 0.01
+                                && past >= 0.09
+                                && past + 0.20 <= depth,
+                            "missed {depth} m coping at {hz} Hz: {w:?}"
+                        );
+                        landed = Some(w.feet);
+                    }
+                }
+                assert!(
+                    landed.is_some() && fell == keep,
+                    "{depth} m at {hz} Hz, W={keep}: {w:?}"
+                );
+                if !keep {
+                    assert_eq!(w.posture, Posture::Standing);
+                    assert_eq!(w.velocity_m_s, Vec2::ZERO);
+                }
+            }
+        }
     }
+}
+
+#[test]
+fn a_high_wall_too_narrow_for_the_boot_is_crossed() {
+    goes_over(&stone(&obstacle(2.25, 0.24, 0.)), 0.24);
+}
+
+#[test]
+fn climb_finish_does_not_balance_on_a_strip_under_only_one_boot() {
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(bar((0., 0.05), (2.1, 2.25)));
+    faces.extend(level(2.25, (-4., 0.04), (-FRONT - 0.05, -FRONT - 0.50)));
+    goes_over(&stone(&faces), 0.50);
 }
 
 #[test]
