@@ -1,13 +1,19 @@
 //! What moves on the way under the city, and where: the lift's car, its doors and the leaves of the
 //! laboratory's lock. The picture and the solid boxes both follow [`Pose`], so they cannot part.
 //!
-//! All was measured in the installed city of 30/12/2026, in city units. It stands in the frame of
-//! the way: x across, z along from the street to the terrace, 0 in the middle of the car, y from the
-//! city's root.
+//! In city units and in the frame of the way: x across, z along from the street to the terrace, 0 in
+//! the middle of the car, y from the city's root. Widths, slides and floors were measured in the
+//! installed city of 30/12/2026. The heights are those of the refit that lets people stand, measured
+//! the same day (`reports/underside-demo/trial.log` and `clearance.log`, times 3).
 
 use bevy::prelude::*;
 
-use super::lift::{Landing, Whereabouts};
+use super::lift::Landing;
+use crate::home::on_foot::fixtures::MovingBox;
+
+/// A node of this name stands beside `cabin` in a city whose lift is high enough for people and whose
+/// walking cells hold none of the parts that move. Without it nothing here moves. It goes with the car.
+pub(super) const MARKER: &str = "Underside lift in service";
 
 const MIDDLE: Vec3 = Vec3::new(-59.46, 0., 304.68);
 /// The way's direction on (x, z).
@@ -22,24 +28,31 @@ const LEAVES_TO: f32 = 4.143;
 const GRILLE_TO: f32 = 3.63;
 const LEAF_WIDTH: f32 = 2.008;
 const LEAF_SLIDES: f32 = 2.064;
-const LANDING_LEAF_HEIGHT: f32 = 3.6;
-const GRILLE_HEIGHT: f32 = 3.76;
+const LANDING_LEAF_HEIGHT: f32 = 6.3;
+const GRILLE_HEIGHT: f32 = 5.866;
 const CAR_HALF_LENGTH: f32 = 3.719;
 const CAR_INSIDE: f32 = 2.668;
 const CAR_OUTSIDE: f32 = 2.854;
 const CAR_FLOOR_DEPTH: f32 = 0.36;
-const CAR_CEILING: f32 = 4.11;
-const CAR_TOP: f32 = 4.39;
+/// The lowest of the lamp.
+const CAR_CEILING: f32 = 6.337;
+const CAR_TOP: f32 = 6.849;
+/// The posts beside the grilles, as wide as from an open leaf to the wall.
+const JAMB_FROM: Vec2 = Vec2::new(1.971, 3.407);
+const JAMB_TO: f32 = 3.64;
+/// How far a sill reaches out under the landing's own floor.
+const SILL_TO: f32 = 4.3;
 const LOCK_FROM: f32 = 55.126;
 const LOCK_TO: f32 = 55.702;
 const LOCK_LEAF_WIDTH: f32 = 2.789;
-const LOCK_LEAF_HEIGHT: f32 = 5.92;
+const LOCK_LEAF_HEIGHT: f32 = 6.474;
 const LOCK_LEAF_SLIDES: f32 = 3.022;
 
 /// How near a walker comes before a door opens: 5 real metres, as at the great gate.
 const NEAR: f32 = 15.;
-/// A body that leans on shut leaves is not between them.
-const TOUCHES: f32 = 0.05;
+/// A body that leans on shut leaves is not between them. More than the walk's rounding, and less than
+/// the hands of somebody who lies in the middle of the car reach out of it.
+const TOUCHES: f32 = 0.01;
 /// How far under and over a floor somebody still belongs to it.
 const UNDER_FLOOR: f32 = 1.;
 const OVER_FLOOR: f32 = 5.;
@@ -83,9 +96,12 @@ pub(super) enum Part {
     CarGrille(Landing, Side),
     LandingLeaf(Landing, Side),
     LockLeaf(Side),
+    /// It never moves. The city's floor ends where the car's begins, and a step from the one to the
+    /// other needs a floor that lies under both.
+    Sill(Landing),
 }
 
-/// The city's nodes that move, the finely made leaves aside.
+/// The nodes that a lift in service must have, the finely made leaves aside.
 pub(super) const NODES: [(&str, Part); 11] = {
     use {Landing::*, Side::*};
     [
@@ -107,6 +123,9 @@ pub(super) const NODES: [(&str, Part); 11] = {
 pub(super) fn part_of(node: &str) -> Option<Part> {
     if let Some((_, part)) = NODES.iter().find(|(name, _)| *name == node) {
         return Some(*part);
+    }
+    if node == MARKER {
+        return Some(Part::Car);
     }
     // Two of them clothe each landing leaf, before and behind, in three levels.
     let (level, number) = node.strip_prefix("lift-leaf-")?.split_once('-')?;
@@ -135,6 +154,7 @@ pub(super) struct Pose {
 
 impl Pose {
     /// As the city's model has it.
+    #[cfg(test)]
     pub(super) const AT_REST: Self = Self {
         car_down: 0.,
         street_open: 0.,
@@ -164,6 +184,7 @@ impl Pose {
             }
             Part::LandingLeaf(landing, side) => aside(side, LEAF_SLIDES * self.open_at(landing)),
             Part::LockLeaf(side) => aside(side, LOCK_LEAF_SLIDES * self.lock_open),
+            Part::Sill(_) => Vec3::ZERO,
         }
     }
 
@@ -177,8 +198,9 @@ fn turn() -> Quat {
     Quat::from_rotation_y(ALONG.x.atan2(ALONG.y))
 }
 
-fn onto_the_way(from_root: Vec3) -> Vec3 {
-    turn().inverse() * (from_root - MIDDLE)
+/// A place on the way, in the world.
+fn stands(at: Vec3, root: Vec3) -> Transform {
+    Transform::from_translation(root + MIDDLE + turn() * at).with_rotation(turn())
 }
 
 /// A solid box of a part, where the model has it, in the frame of the way.
@@ -203,17 +225,32 @@ impl Shape {
 
     /// Its middle and turn in the world, over a city that stands at `root`.
     pub(super) fn placed(&self, pose: &Pose, root: Vec3) -> Transform {
-        let at = MIDDLE + turn() * (self.middle + pose.moved(self.part));
-        Transform::from_translation(root + at).with_rotation(turn())
+        stands(self.middle + pose.moved(self.part), root)
     }
 }
 
-/// Every solid box that moves.
+/// Every solid box, always in the same order.
 pub(super) fn shapes() -> impl Iterator<Item = Shape> {
-    car().into_iter().chain(doors()).chain(lock())
+    car()
+        .into_iter()
+        .chain(doors())
+        .chain(lock())
+        .chain(Landing::BOTH.map(sill))
 }
 
-fn car() -> [Shape; 4] {
+fn sill(landing: Landing) -> Shape {
+    let (out, floor) = (way_out_to(landing), floor_of(landing));
+    Shape {
+        carries: true,
+        ..Shape::between(
+            Part::Sill(landing),
+            Vec3::new(-CAR_INSIDE, floor - CAR_FLOOR_DEPTH, out * LEAVES_FROM),
+            Vec3::new(CAR_INSIDE, floor, out * SILL_TO),
+        )
+    }
+}
+
+fn car() -> [Shape; 8] {
     let part = |low: Vec3, high: Vec3| {
         let floor = Vec3::Y * STREET_FLOOR;
         Shape::between(Part::Car, low + floor, high + floor)
@@ -223,6 +260,12 @@ fn car() -> [Shape; 4] {
         part(
             Vec3::new(side * CAR_INSIDE, 0., -end),
             Vec3::new(side * CAR_OUTSIDE, CAR_CEILING, end),
+        )
+    };
+    let jamb = |side: f32, end: f32| {
+        part(
+            Vec3::new(side * JAMB_FROM.x, 0., end * JAMB_FROM.y),
+            Vec3::new(side * CAR_INSIDE, CAR_CEILING, end * JAMB_TO),
         )
     };
     [
@@ -239,6 +282,10 @@ fn car() -> [Shape; 4] {
         ),
         wall(-1.),
         wall(1.),
+        jamb(-1., -1.),
+        jamb(1., -1.),
+        jamb(-1., 1.),
+        jamb(1., 1.),
     ]
 }
 
@@ -292,125 +339,83 @@ fn lock() -> [Shape; 2] {
     })
 }
 
-/// The room that a body takes, in the frame of the way.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Room {
-    low: Vec3,
-    high: Vec3,
+/// The room over a floor between two places on the way, to ask who is in it.
+fn room(floor: f32, half_width: f32, from: f32, to: f32, root: Vec3) -> MovingBox {
+    let (low, high) = (floor - UNDER_FLOOR, floor + OVER_FLOOR);
+    MovingBox {
+        placed: stands(Vec3::new(0., low.midpoint(high), from.midpoint(to)), root),
+        half: 0.5 * Vec3::new(2. * half_width, high - low, (to - from).abs()),
+        velocity: Vec3::ZERO,
+        spin_rad_s: 0.,
+        carries: false,
+    }
 }
 
-impl Room {
-    /// Of a body of this `radius` that rests on these places, counted from the city's root. A lying
-    /// one rests on several.
-    pub(super) fn of_a_body(rests_on: impl IntoIterator<Item = Vec3>, radius: f32) -> Option<Self> {
-        let around = Vec3::new(radius, 0., radius);
-        rests_on
-            .into_iter()
-            .map(onto_the_way)
-            .map(|at| Self {
-                low: at - around,
-                high: at + around,
-            })
-            .reduce(|one, other| Self {
-                low: one.low.min(other.low),
-                high: one.high.max(other.high),
-            })
-    }
+/// Where the leaves of a landing and of the car shut.
+pub(super) fn doorway(landing: Landing, root: Vec3) -> MovingBox {
+    let out = way_out_to(landing);
+    let (from, to) = (LEAVES_FROM + TOUCHES, LEAVES_TO - TOUCHES);
+    room(floor_of(landing), CAR_OUTSIDE, out * from, out * to, root)
+}
 
-    fn is_on(&self, floor: f32) -> bool {
-        self.low.y > floor - UNDER_FLOOR && self.high.y < floor + OVER_FLOOR
-    }
+pub(super) fn before_the_doors(landing: Landing, root: Vec3) -> MovingBox {
+    let out = way_out_to(landing);
+    let (from, to) = (LEAVES_TO - TOUCHES, LEAVES_TO + NEAR);
+    room(floor_of(landing), NEAR, out * from, out * to, root)
+}
 
-    fn is_near_the_line(&self) -> bool {
-        self.high.x > -NEAR && self.low.x < NEAR
-    }
+pub(super) fn inside_the_car(pose: &Pose, root: Vec3) -> MovingBox {
+    let end = LEAVES_FROM + TOUCHES;
+    room(pose.car_floor(), CAR_INSIDE, -end, end, root)
+}
 
-    /// How far the body begins and ends beyond the car's middle, on a landing's side of it.
-    fn beyond_the_middle(&self, landing: Landing) -> (f32, f32) {
-        match landing {
-            Landing::Street => (-self.high.z, -self.low.z),
-            Landing::Laboratory => (self.low.z, self.high.z),
-        }
-    }
-
-    pub(super) fn whereabouts(&self, pose: &Pose) -> Whereabouts {
-        for landing in Landing::BOTH {
-            let (from, to) = self.beyond_the_middle(landing);
-            if !self.is_on(floor_of(landing)) || to <= LEAVES_FROM + TOUCHES {
-                continue;
-            }
-            let is_at_the_doors = self.high.x > -CAR_OUTSIDE && self.low.x < CAR_OUTSIDE;
-            if from < LEAVES_TO - TOUCHES && is_at_the_doors {
-                return Whereabouts::InDoorway(landing);
-            }
-            if from < LEAVES_TO + NEAR && self.is_near_the_line() {
-                return Whereabouts::Before(landing);
-            }
-        }
-        if self.is_in_the_car(pose) {
-            Whereabouts::InCar
-        } else {
-            Whereabouts::Away
-        }
-    }
-
-    fn is_in_the_car(&self, pose: &Pose) -> bool {
-        let end = LEAVES_FROM + TOUCHES;
-        self.is_on(pose.car_floor())
-            && self.low.z >= -end
-            && self.high.z <= end
-            && self.low.x > -CAR_OUTSIDE
-            && self.high.x < CAR_OUTSIDE
-    }
-
-    pub(super) fn is_near_the_lock(&self) -> bool {
-        self.is_on(floor_of(Landing::Laboratory))
-            && self.is_near_the_line()
-            && self.high.z > LOCK_FROM - NEAR
-            && self.low.z < LOCK_TO + NEAR
-    }
+pub(super) fn about_the_lock(root: Vec3) -> MovingBox {
+    let floor = floor_of(Landing::Laboratory);
+    room(floor, NEAR, LOCK_FROM - NEAR, LOCK_TO + NEAR, root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn body_at(across: f32, floor: f32, along: f32) -> Room {
-        let from_root = MIDDLE + turn() * Vec3::new(across, floor, along);
-        Room::of_a_body([from_root], 0.9).expect("a body rests on something")
-    }
-
     #[test]
-    fn the_boxes_lie_on_the_models_of_the_installed_city() {
-        // The bounds of each part in `parts.json` of the city 2c4e6706, from the root.
+    fn the_boxes_lie_on_the_models() {
+        // From the car's middle at the street's floor, in real metres and with z to the street, as
+        // `reports/underside-demo/trial.log` prints the refit in both its levels.
+        let (street, laboratory) = (Landing::Street, Landing::Laboratory);
         let measured = [
             (
-                Part::CarGrille(Landing::Street, Side::West),
-                Vec3::new(-60.210, -0.25, 300.563),
-                Vec3::new(-58.277, 3.51, 301.303),
+                Part::CarGrille(street, Side::West),
+                Vec3::new(-0.669, 0., 1.189),
+                Vec3::new(0., 1.955, 1.222),
             ),
             (
-                Part::CarGrille(Landing::Laboratory, Side::East),
-                Vec3::new(-60.643, -0.25, 308.057),
-                Vec3::new(-58.710, 3.51, 308.797),
+                Part::CarGrille(laboratory, Side::East),
+                Vec3::new(0., 0., -1.222),
+                Vec3::new(0.669, 1.955, -1.189),
             ),
             (
-                Part::LockLeaf(Side::West),
-                Vec3::new(-79.976, -69.8, 355.963),
-                Vec3::new(-77.254, -63.88, 357.267),
+                Part::LandingLeaf(street, Side::East),
+                Vec3::new(0., 0., 1.214),
+                Vec3::new(0.669, 2.1, 1.377),
+            ),
+            (
+                Part::LandingLeaf(laboratory, Side::West),
+                Vec3::new(-0.669, -23.183, -1.377),
+                Vec3::new(0., -21.083, -1.214),
             ),
             (
                 Part::LockLeaf(Side::East),
-                Vec3::new(-77.336, -69.8, 356.863),
-                Vec3::new(-74.614, -63.88, 358.106),
+                Vec3::new(0., -23.183, -18.567),
+                Vec3::new(0.93, -21.025, -18.375),
             ),
         ];
         for (part, low, high) in measured {
+            let on_the_way = |at: Vec3| Vec3::new(at.x, at.y, -at.z) * 3. + Vec3::Y * STREET_FLOOR;
             let shape = shapes().find(|shape| shape.part == part).unwrap();
-            let middle = shape.placed(&Pose::AT_REST, Vec3::ZERO).translation;
-            let apart = middle.distance(low.midpoint(high));
-            // The handles of the lock's leaves reach out of their boxes on one side.
-            assert!(apart < 0.12, "{part:?}: {middle} is {apart} off");
+            let apart = shape.middle.distance(on_the_way(low.midpoint(high)));
+            let larger = shape.half.distance(1.5 * (high - low));
+            assert!(apart < 0.03 && larger < 0.03, "{part:?}: {apart} {larger}");
         }
     }
 
@@ -420,9 +425,10 @@ mod tests {
             assert_eq!(part_of(name), Some(part));
             assert!(shapes().any(|shape| shape.part == part), "{name}");
         }
-        for shape in shapes() {
+        for shape in shapes().filter(|shape| !matches!(shape.part, Part::Sill(_))) {
             assert!(NODES.iter().any(|(_, part)| *part == shape.part));
         }
+        assert_eq!(part_of(MARKER), Some(Part::Car));
     }
 
     #[test]
@@ -438,39 +444,6 @@ mod tests {
         }
         assert_eq!(part_of("lift-leaf-huge-001"), None);
         assert_eq!(part_of("great-doors"), None);
-    }
-
-    #[test]
-    fn a_walker_is_told_from_the_hall_to_the_terrace() {
-        use {Landing::*, Whereabouts::*};
-        let below = Pose {
-            car_down: 1.,
-            ..Pose::AT_REST
-        };
-        let (top, bottom) = (floor_of(Street), floor_of(Laboratory));
-        for (floor, along, pose, wanted) in [
-            (top, -30., Pose::AT_REST, Away),
-            (top, -12., Pose::AT_REST, Before(Street)),
-            (top, -4., Pose::AT_REST, InDoorway(Street)),
-            (top, 0., Pose::AT_REST, InCar),
-            (bottom, 0., below, InCar),
-            (bottom, 0., Pose::AT_REST, Away),
-            (bottom, 4., below, InDoorway(Laboratory)),
-            (bottom, 12., below, Before(Laboratory)),
-            (bottom, 40., below, Away),
-        ] {
-            let told = body_at(0., floor, along).whereabouts(&pose);
-            assert_eq!(told, wanted, "{along} along at {floor}");
-        }
-    }
-
-    #[test]
-    fn the_street_over_the_passage_does_not_open_the_lock() {
-        let (top, bottom) = (floor_of(Landing::Street), floor_of(Landing::Laboratory));
-        assert!(body_at(0., bottom, 45.).is_near_the_lock());
-        assert!(body_at(0., bottom, 65.).is_near_the_lock());
-        assert!(!body_at(0., bottom, 20.).is_near_the_lock());
-        assert!(!body_at(0., top, 55.).is_near_the_lock());
     }
 
     #[test]
@@ -492,6 +465,25 @@ mod tests {
                 let middle = shape.middle + open.moved(shape.part);
                 assert!(middle.x.abs() - shape.half.x > 2., "{shape:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_car_leaves_two_real_metres_over_its_lane() {
+        let open = Pose {
+            street_open: 1.,
+            ..Pose::AT_REST
+        };
+        let half_lane = 1.35;
+        for shape in shapes() {
+            let middle = shape.middle + open.moved(shape.part);
+            let is_over_the_lane =
+                middle.x.abs() - shape.half.x < half_lane && middle.z.abs() < 3.5;
+            let bottom = middle.y - shape.half.y - STREET_FLOOR;
+            assert!(
+                !is_over_the_lane || bottom < 0. || bottom >= 6.,
+                "{shape:?}"
+            );
         }
     }
 }
