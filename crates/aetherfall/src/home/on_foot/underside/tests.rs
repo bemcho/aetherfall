@@ -8,7 +8,7 @@ use bevy::{state::app::StatesPlugin, time::TimeUpdateStrategy};
 use gt_collision::SolidMesh;
 
 use super::{
-    super::{crawl::room_to_lie, stone::Footing, walker::Posture},
+    super::{crawl::room_to_lie, jump::Jump, stone::Footing, walker::Posture},
     *,
 };
 use crate::home::{layout::builtin_table, text::HomeText};
@@ -194,6 +194,135 @@ fn the_car_carries_every_posture_at_every_rate() {
             trip.assert_at(BOTTOM);
             let is = std::mem::discriminant(&trip.walk.walker.posture);
             assert_eq!(is, was, "{hz} pictures a second, lies: {lies}");
+        }
+    }
+}
+
+/// The underside of the car's one ceiling over its floor, in `parts`.
+const CEILING: f32 = 6.337;
+
+impl Trip {
+    fn floor(&self) -> f32 {
+        TOP - (TOP - BOTTOM) * self.underside.pose().car_down
+    }
+
+    fn jumps(&mut self, way: Vec2) {
+        let feet = self.walk.feet();
+        self.walk.walker.posture =
+            Posture::InTheAir(Jump::new(feet, way, Vec2::ZERO, &self.walk.rules));
+    }
+
+    /// The highest feet over the car's floor until they are on it again.
+    fn assert_a_hop_in_the_car(&mut self, hz: u16, case: &str) {
+        let scale = self.walk.rules.scale;
+        let body = self.walk.rules.body();
+        let (mut high, mut flown_s) = (0_f32, 0.);
+        while let Posture::InTheAir(jump) = self.walk.walker.posture {
+            self.picture(0., 1. / f32::from(hz));
+            flown_s += 1. / f32::from(hz);
+            let over = self.height() - self.floor();
+            high = high.max(over);
+            assert!(over > -0.01, "{case}: {over} under the floor");
+            assert!(over + body.height_m < CEILING + 1e-3, "{case}: {over}");
+            assert!(flown_s < 1., "{case}: it never lands");
+            assert!(
+                scale.real(jump.from.y - self.walk.feet().y).abs() < 1.,
+                "{case}"
+            );
+        }
+        assert!(high > 0.8, "{case}: only {high}, so jumping is held down");
+        assert_eq!(self.walk.walker.posture, Posture::Standing, "{case}");
+        self.assert_at(self.floor());
+        assert!(self.along().abs() < SHAFT, "{case}: {}", self.along());
+    }
+}
+
+#[test]
+fn a_jump_in_the_car_is_a_hop_under_its_ceiling_wherever_the_car_is() {
+    for hz in [20_u16, 60, 144] {
+        // Other places of the way for the jumps.
+        for waits in [0_u16, 3, 7] {
+            let mut trip = Trip::in_the_car();
+            for end in [BOTTOM, TOP] {
+                let case = format!("{hz} a second after {waits}, to {end}");
+                for _ in 0..waits {
+                    trip.picture(0., 1. / f32::from(hz));
+                }
+                let mut under_way = 0;
+                // A hop under the ceiling takes 0.4 s, the doors and the ride 10.3 s.
+                for _ in 0..40 {
+                    if (BOTTOM + 1. ..TOP - 1.).contains(&trip.floor()) {
+                        under_way += 1;
+                    }
+                    trip.jumps(Vec2::ZERO);
+                    trip.assert_a_hop_in_the_car(hz, &case);
+                }
+                assert!(under_way > 8, "{case}: {under_way} jumps on the way");
+                trip.assert_at(end);
+                // Out and in again is a new ride.
+                let out = if end == BOTTOM { 12. } else { -12. };
+                trip.go_to(out);
+                trip.go_to(0.);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_running_jump_in_the_moving_car_ends_at_its_walls() {
+    for hz in [20_u16, 60, 144] {
+        for eighth in 0..8_u8 {
+            let mut trip = Trip::in_the_car();
+            trip.go(0., 5.);
+            let angle = std::f32::consts::FRAC_PI_4 * f32::from(eighth);
+            let way = Vec2::from_angle(angle);
+            trip.jumps(way * 3.);
+            while matches!(trip.walk.walker.posture, Posture::InTheAir(_)) {
+                let seconds = 1. / f32::from(hz);
+                trip.shift(seconds);
+                let solid = trip.solids.around(trip.walk.feet(), &trip.stone);
+                trip.walk.go_along(&solid);
+                let rules = trip.walk.rules;
+                let along = way * rules.scale.metres(3.) * seconds;
+                trip.walk.walker.step(&solid, along, &rules, seconds);
+                trip.solids.settle();
+                let at = trip.walk.feet().xz() - MIDDLE;
+                let room = rules.body().radius_m - 0.01;
+                assert!(at.dot(ALONG).abs() < 3.567 - room, "{hz}, {angle}: {at}");
+                assert!(
+                    at.perp_dot(ALONG).abs() < 2.571 - room,
+                    "{hz}, {angle}: {at}"
+                );
+            }
+            assert_eq!(trip.walk.walker.posture, Posture::Standing);
+            trip.assert_at(trip.floor());
+        }
+    }
+}
+
+#[test]
+fn a_real_drop_of_five_metres_beside_the_lift_still_ends_in_a_roll() {
+    for hz in [20_u16, 60, 144] {
+        for (drop_m, rolls) in [(4.8, false), (5.2, true)] {
+            let mut trip = Trip::from_the_street();
+            let rules = trip.walk.rules;
+            let from = place(ROOT, 12., BOTTOM + rules.scale.metres(drop_m));
+            trip.walk.walker.feet = from;
+            trip.walk.walker.posture = Posture::InTheAir(Jump::fall(from, Vec2::ZERO, &rules));
+            for _ in 0..3 * hz {
+                trip.picture(0., 1. / f32::from(hz));
+                if !matches!(trip.walk.walker.posture, Posture::InTheAir(_)) {
+                    break;
+                }
+            }
+            trip.assert_at(BOTTOM);
+            let posture = trip.walk.walker.posture;
+            let is_right = match posture {
+                Posture::Rolling(_) => rolls,
+                Posture::Standing => !rolls,
+                _ => false,
+            };
+            assert!(is_right, "{drop_m} m at {hz}: {posture:?}");
         }
     }
 }
@@ -490,7 +619,7 @@ mod in_home {
     }
 
     #[test]
-    fn a_city_without_the_marker_stays_as_it_is_modelled() {
+    fn a_city_without_the_flag_stays_as_it_is_modelled() {
         let mut app = home(every_node().chain(["lift-leaf-near-001"]), false);
         for along in [-8., 0.] {
             stand(&mut app, along);
