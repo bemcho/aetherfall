@@ -102,6 +102,7 @@ pub(super) fn add(app: &mut App) {
                 .run_if(in_state(AppState::Home)),
         );
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        standing::add_shadow_batching(render_app);
         render_app
             .init_resource::<Standing>()
             .insert_resource(redraws)
