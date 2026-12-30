@@ -55,14 +55,10 @@ const EAST: f32 = -std::f32::consts::FRAC_PI_2;
 /// From the same rail in front of the south leaf of the raised door.
 const SILL: Vec3 = Vec3::new(-98.14, ROOT + 19.5, -170.3);
 
-/// The rock's lip slopes more than a hand takes for now.
 #[test]
-#[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
-fn space_leaves_the_wild_rock_for_now() {
-    let front = space_at("rock", ROCK, INTO_THE_ROCK);
-    assert!(!front.climbed, "Space climbs the rock");
-    let sloped = |(why, _): &(ClimbRefusal, u32)| matches!(why, ClimbRefusal::SlopedTop { .. });
-    assert!(front.refused.iter().any(sloped), "{:?}", front.refused);
+#[ignore = "opens the installed R21 rock and both fitted skins"]
+fn independent_reach_takes_the_rounded_rock_without_cutting_through_it() {
+    check_pulls((ROCK, INTO_THE_ROCK), 1.);
 }
 
 #[test]

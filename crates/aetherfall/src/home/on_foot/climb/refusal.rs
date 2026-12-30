@@ -80,18 +80,11 @@ pub(in super::super) enum Refusal {
     SlopedTop {
         normal_y: f32,
     },
-    LowLip {
-        rise_m: f32,
-        needs_m: f32,
-    },
     MovingAlong {
         m_s: f32,
     },
     NoPalmTop {
         side: f32,
-    },
-    UnevenHands {
-        apart_m: f32,
     },
     NoFloorPastTheLip,
     TallerPastTheLip {

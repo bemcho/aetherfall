@@ -5,20 +5,10 @@
 //! body, on the floor past the lip however far down.
 use super::{grip::face_at, *};
 
-/// The steepest a top may slope across the lip for a hand, for now 23 degrees: a
-/// walkable one, up to 45, would let wild rock be climbed, which waits for the
-/// owner's word (30/12/2026).
-const HOLD_TOP_NORMAL_Y: f32 = 0.92;
-/// A top that ends within this of the face, as a bar's or a coping's does, is
-/// judged at its crest, looked for this often.
-const HAND_LENGTH_M: f32 = 0.30;
-const CREST_STEP_M: f32 = 0.01;
 /// How far past the face plane a palm may rest: the length of a hand, in the
 /// order tried. The last is for a bar thinner than the first.
 const PALM_DEPTHS_M: [f32; 6] = [FIRST_PALM_M, 0.08, 0.12, 0.16, 0.20, 0.02];
 pub(super) const FIRST_PALM_M: f32 = 0.048;
-/// One hand may rest this much lower than the other: the elbows take it up.
-pub(super) const HANDS_APART_M: f32 = 0.20;
 /// The face is looked for this often, from the reach down, with a ball as wide
 /// as the step, so that not even a thin bar goes unseen between two looks.
 const FACE_STEP_M: f32 = 0.05;
@@ -93,7 +83,7 @@ pub(super) fn palm(
         // A floor found from inside the stone, or under a lid, holds no hand.
         let above = at.with_y(high_y + m(0.03));
         let open = stone.ball_way(above, at.with_y(y + m(0.015)), m(0.01)) >= 1.;
-        open.then_some((at.with_y(y), depth, normal))
+        open.then_some((at.with_y(y), depth))
     });
     let slope = rules.limits().steepest_rad.tan();
     holds
@@ -107,41 +97,6 @@ pub(super) fn palm(
                 None => Refusal::NoPalmTop { side },
             })
         })
-        .and_then(|(palm, depth, normal)| {
-            let crest = crest_of_a_narrow_top(stone, face, forward, (low_y, high_y), rules);
-            let upright = upright_across_the_lip(crest.unwrap_or(normal), forward);
-            if upright < HOLD_TOP_NORMAL_Y {
-                return refuse(|| Refusal::SlopedTop { normal_y: upright });
-            }
-            Some((palm, depth))
-        })
-}
-
-/// How level a top is across the lip, one for level. A slope along the lip, as
-/// a stair rail's, does not count.
-fn upright_across_the_lip(normal: Vec3, forward: Vec3) -> f32 {
-    normal.y / normal.y.hypot(normal.dot(forward))
-}
-
-/// The normal at the highest spot of a top no longer than a hand: its crest is
-/// what the hand closes over. None where the stone goes on.
-fn crest_of_a_narrow_top(
-    stone: &Stone,
-    face: Vec3,
-    forward: Vec3,
-    (low_y, high_y): (f32, f32),
-    rules: &WalkRules,
-) -> Option<Vec3> {
-    let m = |v| rules.scale.metres(v);
-    let floor =
-        |past: f32, down: f32| stone.floor((face + forward * m(past)).with_y(high_y), 0., down);
-    let looks = (HAND_LENGTH_M / CREST_STEP_M).round() as u16;
-    let (crest, normal) = (1..looks)
-        .filter_map(|n| floor(f32::from(n) * CREST_STEP_M, high_y - low_y))
-        .max_by(|a, b| a.0.total_cmp(&b.0))?;
-    floor(HAND_LENGTH_M, high_y - crest + m(DIP_M))
-        .is_none()
-        .then_some(normal)
 }
 
 /// Where the walker goes once the arms have it: `exit` is over the standing
