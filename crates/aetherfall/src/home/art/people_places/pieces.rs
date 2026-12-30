@@ -794,6 +794,40 @@ mod tests {
     }
 
     #[test]
+    fn a_swing_is_calm_only_once_it_has_swung_out() {
+        let mut pieces = pieces();
+        let swing = id("11-P1-1 west");
+        assert!(pieces.is_calm(swing));
+        pieces.shove(swing, 1.8);
+        assert!(!pieces.is_calm(swing), "at its rest and fast");
+
+        let mut has_turned_back = false;
+        for _ in 0..240 {
+            let before = pieces.speed_rad_s(swing);
+            pieces.go_on(PICTURE_S);
+            if before * pieces.speed_rad_s(swing) <= 0. {
+                has_turned_back = true;
+                assert!(!pieces.is_calm(swing), "slow and far from its rest");
+            }
+        }
+        assert!(has_turned_back);
+
+        run(&mut pieces, 120.);
+        assert!(pieces.is_calm(swing));
+    }
+
+    #[test]
+    fn a_roundabout_is_calm_once_it_is_slow_wherever_it_has_turned_to() {
+        let mut pieces = pieces();
+        let round = id("10-P2-1");
+        pieces.shove(round, 0.9);
+        assert!(!pieces.is_calm(round));
+        run(&mut pieces, 120.);
+        assert!(pieces.is_calm(round));
+        assert!(angle(&pieces, round).abs() > CALM_RAD);
+    }
+
+    #[test]
     fn going_round_a_roundabout_turns_it_the_same_way() {
         for way in [1., -1.] {
             let mut pieces = pieces();
