@@ -33,6 +33,10 @@ const LOOK_OVER_M: f32 = 0.40;
 const BEHIND_RISE_M: f32 = 0.35;
 /// Each boot's place beside the middle of the standing place.
 const BOOT_ASIDE_M: f32 = 0.14;
+/// The larger fitted sole extends 90 mm behind the ankle and 201 mm
+/// ahead. Allow a little room at each end for the foot to settle.
+const HEEL_M: f32 = 0.10;
+const TOE_AHEAD_M: f32 = 0.21;
 /// Standing places are tried this far apart, from the clip's own inward.
 const PLACE_STEP_M: f32 = 0.05;
 
@@ -157,7 +161,9 @@ pub(super) fn finish(
     rules: &WalkRules,
 ) -> Option<Finish> {
     let clip_spot = TRAVEL_M - FRONT_M;
-    let (past, down) = if has_floor(stone, edge, forward, clip_spot, rules) {
+    let (past, down) = if has_floor(stone, edge, forward, clip_spot, rules)
+        && has_floor(stone, edge, forward, clip_spot + TOE_AHEAD_M, rules)
+    {
         (clip_spot, DIP_M)
     } else if let Some(past) = room_on_top(stone, edge, forward, rules) {
         (past, DIP_M)
@@ -241,22 +247,32 @@ fn has_floor(stone: &Stone, edge: Vec3, forward: Vec3, past: f32, rules: &WalkRu
     stone.floor(high, 0., m(LOOK_OVER_M + DIP_M)).is_some()
 }
 
-/// Short of the clip's own spot, the farthest place where the top holds a whole
-/// body with only air past it. A wall there is no drop: the swung legs would go
-/// into it.
+/// A short coping can carry both soles even if the shoulders overhang.
+/// Keep room to swing the legs: a wall behind it is not an open drop.
 fn room_on_top(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> Option<f32> {
     let m = |v| rules.scale.metres(v);
-    let radius = rules.scale.real(rules.body().radius_m);
-    let half = radius - 0.01;
-    let past = (1_u8..)
-        .map(|n| TRAVEL_M - FRONT_M - f32::from(n) * PLACE_STEP_M)
-        .take_while(|&past| past > radius)
-        .chain([radius])
-        .find(|&past| {
-            [past - half, past, past + half]
-                .into_iter()
-                .all(|at| has_floor(stone, edge, forward, at, rules))
-        })?;
+    let side = Vec3::Y.cross(forward);
+    let held = |past: f32| {
+        let at = edge + forward * m(past);
+        [-BOOT_ASIDE_M, BOOT_ASIDE_M].into_iter().all(|aside| {
+            let boot = at + side * m(aside);
+            [-HEEL_M, 0., 0.11, TOE_AHEAD_M].into_iter().all(|along| {
+                stone
+                    .floor(boot + forward * m(along), m(FIT_M), m(FIT_M))
+                    .is_some_and(|(_, normal)| normal.y >= rules.limits().steepest_rad.cos())
+            })
+        })
+    };
+    // Keep a margin beyond the toe where possible, then allow a close fit.
+    let past = [0.09, 0.].into_iter().find_map(|margin| {
+        (1_u8..)
+            .map(|n| TRAVEL_M - FRONT_M - f32::from(n) * PLACE_STEP_M)
+            .take_while(|&past| past > HEEL_M + margin)
+            .chain([HEEL_M + margin])
+            .find(|&past| {
+                has_floor(stone, edge, forward, past + TOE_AHEAD_M + margin, rules) && held(past)
+            })
+    })?;
     let over = |past: f32| edge + forward * m(past) + Vec3::Y * m(CLEAR_M);
     let air = unobstructed(
         stone,

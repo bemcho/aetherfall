@@ -418,6 +418,14 @@ fn a_high_wall_too_narrow_for_the_boot_is_crossed() {
 }
 
 #[test]
+fn climb_finish_does_not_balance_on_a_strip_under_only_one_boot() {
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(bar((0., 0.05), (2.1, 2.25)));
+    faces.extend(level(2.25, (-4., 0.04), (-FRONT - 0.05, -FRONT - 0.50)));
+    goes_over(&stone(&faces), 0.50);
+}
+
+#[test]
 fn a_second_rail_behind_the_first_is_no_top_to_stand_on() {
     let mut faces = floor(0., -5., 6.).to_vec();
     faces.extend(bar((0., 0.04), (1.52, 1.55)));

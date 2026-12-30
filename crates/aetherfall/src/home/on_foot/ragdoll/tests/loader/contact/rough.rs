@@ -48,6 +48,11 @@ const INTO_THE_ROCK: f32 = std::f32::consts::FRAC_PI_2;
 const RAIL: Vec3 = Vec3::new(-99.64, 1617.1, 77.62);
 const INTO_THE_RAIL: f32 = 0.;
 
+/// Upper court in the recording. The rail runs north to south. Its
+/// 1.09375 city units of depth leave just over 36 cm for the boots.
+const COURT: Vec3 = Vec3::new(-99.6, ROOT + 16.4, -51.);
+const EAST: f32 = -std::f32::consts::FRAC_PI_2;
+
 /// The rock's lip slopes more than a hand takes for now.
 #[test]
 #[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
@@ -210,11 +215,21 @@ fn flat_takeoffs_keep_the_exact_fitted_jump_on_both_figures() {
 #[test]
 #[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
 fn the_way_over_the_railing_stays_out_of_the_stone() {
+    check_pulls((RAIL, INTO_THE_RAIL), 0.9);
+}
+
+#[test]
+#[ignore = "opens the installed R21 upper court and both fitted skins"]
+fn climb_finish_stays_on_the_upper_court_rail() {
+    check_pulls((COURT, EAST), 1.04);
+}
+
+fn check_pulls(place: (Vec3, f32), rise_m: f32) {
     let failures: Vec<String> = [Source::Tidewarden, Source::Missing]
         .into_iter()
         .flat_map(|source| [20_u16, 60, 144].map(|rate| (source, rate)))
         .filter_map(|(source, rate)| {
-            pull_up_at(source, rate, (RAIL, INTO_THE_RAIL), 0.9)
+            pull_up_at(source, rate, place, rise_m)
                 .err()
                 .map(|why| format!("{source:?} at {rate} Hz: {why}"))
         })
@@ -257,6 +272,7 @@ fn pull_up_at(
     let at = |seconds: f32| (seconds * f32::from(rate)).round() as u32;
     let (press, pull) = (at(0.27), at(1.5));
     let mut held = 0;
+    let mut contact = None;
     let mut limb_deepest = [(0_f32, press); 4];
     let mut takeoff = Vec::new();
     let mut worst: Vec<(f32, u32, Vec<Mat4>)> = Vec::new();
@@ -273,6 +289,17 @@ fn pull_up_at(
         let world = app.world();
         let walk = world.resource::<OnFoot>();
         held += u32::from(crate::home::on_foot::hanging(walk));
+        if matches!(walk.walker.posture, Posture::Climbing(c) if c.landed()) {
+            contact.get_or_insert(walk.walker.feet);
+        }
+        if let Some(at) = contact
+            && walk.walker.feet != at
+        {
+            return Err(format!(
+                "stepped from {at:?} to {:?} with W released",
+                walk.walker.feet
+            ));
+        }
         if tick < press {
             continue;
         }
@@ -332,8 +359,11 @@ fn pull_up_at(
     if held <= at(0.4) {
         return Err(format!("the hands held only {held} pictures"));
     }
-    if w.posture != Posture::Standing || rose <= rise_m {
+    if contact.is_none() || w.posture != Posture::Standing || rose <= rise_m {
         return Err(format!("ended {:?}, {rose} m up", w.posture));
+    }
+    if focus == COURT && !(-98.55..-97.45).contains(&w.feet.x) {
+        return Err(format!("left the top at {:?}", w.feet));
     }
     if deepest > 0.035 {
         return Err(format!("{deepest} m of skin in the stone"));
