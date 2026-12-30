@@ -92,6 +92,8 @@ esac""",
     "cargo": """echo "compiler ${CARGO_BUILD_RUSTFLAGS:-}|${RUSTFLAGS:-}|${CARGO_ENCODED_RUSTFLAGS:-}|${CARGO_BUILD_JOBS:-}" >> "$CALLS"
 echo "codegen ${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}" >> "$CALLS"
 [ -z "${FAKE_BUILD_STATUS:-}" ] || exit "$FAKE_BUILD_STATUS"
+[ "${FAKE_PULL_DURING:-}" != build ] ||
+    cp "$SCRATCH/pulled city.rs" "$TEMPLATE/crates/aetherfall/src/home/art/city.rs"
 [ -z "${FAKE_NO_PROGRAM:-}" ] || exit 0
 mkdir -p "$CARGO_TARGET_DIR/release/deps" "$CARGO_TARGET_DIR/release/build" \\
     "$CARGO_TARGET_DIR/release/incremental" "$CARGO_TARGET_DIR/release/.fingerprint"
@@ -115,6 +117,9 @@ fi
 "$REAL_UNZIP" "$@" || exit
 if [ -n "${FAKE_CITY_APPEARS:-}" ] && [ "$1" = -q ]; then
     mkdir -p "$FAKE_CITY_APPEARS"
+fi
+if [ "${FAKE_PULL_DURING:-}" = unpacking ] && [ "$1" = -q ]; then
+    cp "$SCRATCH/pulled city.rs" "$TEMPLATE/crates/aetherfall/src/home/art/city.rs"
 fi""",
     "stty": """[ -z "${FAKE_STTY_STATUS:-}" ] || exit "$FAKE_STTY_STATUS"
 "$REAL_STTY" "$@" || exit
@@ -528,6 +533,25 @@ class InstallCases:
         self.assert_done(self.install("--portable"))
         self.assertEqual(len(self.builds()), 2)
         self.assertEqual(stamp.read_text().split()[1], current)
+
+    def pull_a_newer_city_during(self, step):
+        (self.scratch / "pulled city.rs").write_text('    folder_in_data: "release-test-r10/city",\n')
+        self.environment["FAKE_PULL_DURING"] = step
+
+    def test_a_pull_while_the_city_installs_stops_before_the_long_build(self):
+        self.pull_a_newer_city_during("unpacking")
+        run = self.install()
+        self.assert_stopped(run, "release-test-r10")
+        self.assertIn("Run this again", run.output)
+        self.assertEqual(self.builds(), [])
+
+    def test_a_pull_during_the_build_never_offers_a_game_without_its_city(self):
+        self.pull_a_newer_city_during("build")
+        run = self.install(answers={"Start the game now?": "y"})
+        self.assert_stopped(run, "release-test-r10")
+        self.assertNotIn("Aetherfall is ready", run.output)
+        self.assertNotIn(OTHER_CITY_QUESTION, run.output)
+        self.assertEqual(self.called("game in"), [])
 
     def test_portable_is_forwarded_to_a_fresh_clone(self):
         self.assert_done(self.install("--into", "fresh", "--portable", piped=True))

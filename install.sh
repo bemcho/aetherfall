@@ -712,6 +712,14 @@ EOF
     release_lock
 }
 
+# A git pull while this script runs can make the source need another city than the one installed.
+require_the_same_city() {
+    needed=$(run_city_installer --target) ||
+        give_up $? 'the copy of the game changed while this ran, see the message above. Run this again.'
+    [ "$needed" = "$target" ] ||
+        stop "the copy of the game changed while this ran: it now needs the city ${needed##*/}, not $release. Run this again."
+}
+
 # ---- The build ----
 
 # The revision of a checkout without changes. Fails for any other folder.
@@ -962,7 +970,9 @@ install_in_checkout() {
     find_city_folder
     read_list
     install_city
+    require_the_same_city
     build_game
+    require_the_same_city
     offer_clean_up
     offer_to_start
 }

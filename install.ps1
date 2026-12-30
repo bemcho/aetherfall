@@ -698,6 +698,14 @@ function Start-Game([string]$Root) {
     if ($LASTEXITCODE -ne 0) { throw 'the game stopped with an error, see its messages above.' }
 }
 
+# A git pull while this script runs can make the source need another city than the one installed.
+function Assert-SameCity([string]$Root, [string]$CityFolder) {
+    $needed = & (Join-Path $Root 'tools\install_city.ps1') -Target
+    if ($needed -ne $CityFolder) {
+        throw "the copy of the game changed while this ran: it now needs the city $(Split-Path -Leaf $needed), not $(Split-Path -Leaf $CityFolder). Run this again."
+    }
+}
+
 function Install-InCheckout([string]$Root) {
     Push-Location -LiteralPath $Root
     try {
@@ -705,7 +713,9 @@ function Install-InCheckout([string]$Root) {
         $cityFolder = & (Join-Path $Root 'tools\install_city.ps1') -Target
         $list = Read-ArchiveList $Root
         Install-City $Root $list $cityFolder
+        Assert-SameCity $Root $cityFolder
         Build-Game $Root
+        Assert-SameCity $Root $cityFolder
         if (Test-Terminal) {
             Remove-Downloads $list (Join-Path (Split-Path -Parent $cityFolder) 'downloads')
             Remove-OtherCities $cityFolder
