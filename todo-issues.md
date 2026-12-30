@@ -1,12 +1,12 @@
 # Open issues
 
-## The installer and README still name city R19 while the game asks for R20
+## Upload the R20 city archive before main is pushed
 
 Found by the independent review of city R20 on 30/12/2026.
-`crates/aetherfall/src/home/art/city.rs` names the folder `release-2c4e6706-r20`, but
-`tools/city_archive.txt` and `README.md` still name the public R19 archive. A fresh install
-from this version would download 5.4 GB that the game refuses. Before main is pushed, upload
-the R20 archive with the owner's consent, then name its parts, sizes and sums in both files.
+`tools/city_archive.txt` and `README.md` name the release `city-r20`, which is not on GitHub yet.
+A fresh install from this version finds no city until it is there. With the owner's consent, upload
+the three pieces and their sums from
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/archive-r20/out`, then push main.
 
 ## Compare all paths before accepting a pocket behind furniture
 

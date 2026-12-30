@@ -248,7 +248,7 @@ def border_lines(marked, case):
         return [count(3)]
     if not marked or case == "marked-hard":
         return []
-    last = {"marked-partial": 2, "marked-over": 4, "seams-hard": 5}.get(case, marked)
+    last = {"marked-partial": 2, "marked-over": 4, "seams-hard": 6}.get(case, marked)
     lines = [count(1), count(last)]
     if case == "marked-warning":
         lines.append(f"WARN {prefix}City border: the city lists no bank-rock-colour map for x, "
@@ -381,9 +381,9 @@ class StoneWalk(unittest.TestCase):
                 "marked-over": "saw 'meshes with the border material=4'",
                 "marked-warning": "unexpected City border: the city lists no bank-rock-colour map",
                 "seams": None,
-                # Only the four marks from before the seams part are drawn.
+                # Only the six marks outside the seams part are drawn.
                 "seams-hard": "expected 'meshes with the border material=16', one for each marked "
-                              "primitive, saw 'meshes with the border material=5'",
+                              "primitive, saw 'meshes with the border material=6'",
                 "unmarked-blend": "unexpected City border: meshes with the border material=3",
                 "no-models": "Cannot read the city's models",
                 "stored-ignored": "expected 'City stone: stored choice off'",
@@ -635,12 +635,10 @@ class MarkedPrimitives(unittest.TestCase):
         self.assert_counts(city, others + 1)
 
     def test_the_sealed_cities_keep_their_count(self):
-        installed = {release: wanted for release, wanted in SEALED_PRIMITIVES.items()
-                     if (RELEASES / release / "city").is_dir()}
-        if not installed:
-            self.skipTest(f"Marks not counted: none of {list(SEALED_PRIMITIVES)} is installed")
-        for release, wanted in installed.items():
+        for release, wanted in SEALED_PRIMITIVES.items():
             with self.subTest(release=release):
+                if not (RELEASES / release / "city").is_dir():
+                    self.skipTest(f"Marks not counted: {release} is not installed")
                 self.assert_counts(RELEASES / release / "city", wanted)
 
 
