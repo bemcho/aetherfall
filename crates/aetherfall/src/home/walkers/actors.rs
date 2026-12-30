@@ -1567,6 +1567,26 @@ mod tests {
     }
 
     #[test]
+    fn the_same_rig_stays_until_the_outer_cutoff_and_returns_inside_the_inner_one() {
+        let mut street = Street::loaded();
+        let range = street.app.world().resource::<ResidentRules>().figure_range;
+        let resident = street.residents[0];
+        let rig = |street: &Street| {
+            let actor = street.app.world().get::<Actor>(resident).unwrap();
+            actor.rig.as_ref().map(|rig| rig.root)
+        };
+        let first = rig(&street).unwrap();
+        street.look_from(eye_at(0., 0., range.kept_m.next_down()));
+        assert_eq!(rig(&street), Some(first));
+        street.look_from(eye_at(0., 0., range.kept_m));
+        assert_eq!(rig(&street), None);
+        street.look_from(eye_at(0., 0., range.new_m));
+        assert_eq!(rig(&street), None);
+        street.look_from(eye_at(0., 0., range.new_m.next_down()));
+        assert_ne!(rig(&street).unwrap(), first);
+    }
+
+    #[test]
     fn a_challenger_has_to_get_close_enough_to_take_the_last_rig() {
         let rules = ResidentRules::as_written();
         let mut view = View::new("crowd".to_owned(), Vec3::ZERO, Vec3::NEG_Z);
