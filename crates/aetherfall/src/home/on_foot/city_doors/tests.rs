@@ -48,6 +48,69 @@ fn through(world: &World, sill: Vec3, inward: Vec3) -> f32 {
 }
 
 #[test]
+#[ignore = "needs R25 paired leaves in both installed city models"]
+fn every_installed_house_opens_all_three_levels_and_its_passage() {
+    let city = std::env::var_os("AETHERFALL_CITY_DIR").map_or_else(
+        || {
+            std::env::home_dir()
+                .expect("player data folder")
+                .join(".local/share/aetherfall")
+                .join(city::INSTALLED.folder_in_data)
+        },
+        std::path::PathBuf::from,
+    );
+    for tier in ["detail", "distance"] {
+        let path = city.join("modules").join(tier).join("great-doors.glb");
+        let model = bevy::gltf::gltf::Gltf::open(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let mut world = empty();
+        let mut panels = 0;
+        // The registered module has no offset. Its leaves are direct scene roots.
+        for node in model.default_scene().expect("door scene").nodes() {
+            let Some(name) = node.name().filter(|name| panel_name(name).is_some()) else {
+                continue;
+            };
+            let (at, turn, scale) = node.transform().decomposed();
+            let local = Transform {
+                translation: Vec3::from_array(at),
+                rotation: Quat::from_array(turn),
+                scale: Vec3::from_array(scale),
+            };
+            world.spawn((
+                Name::new(name.to_owned()),
+                local,
+                GlobalTransform::from(local),
+            ));
+            panels += 1;
+        }
+        assert_eq!(panels, 75 * 6, "{tier}");
+        world.run_system_once(install).unwrap();
+        let doors = world.resource::<CityDoors>();
+        assert_eq!(doors.0.len(), 75, "{tier}");
+        for id in (1..=76).filter(|&id| id != 9) {
+            let door = doors.0[&id].doorway;
+            assert!(through(&world, door.sill, door.inward) < 0.5, "{tier} {id}");
+        }
+        for entry in world.resource_mut::<CityDoors>().0.values_mut() {
+            entry.hinge.request_open();
+        }
+        advance(&mut world, 0.7);
+        for (id, entry) in &world.resource::<CityDoors>().0 {
+            let door = entry.doorway;
+            assert!(entry.hinge.is_open(), "{tier} {id}");
+            assert_eq!(through(&world, door.sill, door.inward), 1., "{tier} {id}");
+            for leaf in &entry.leaves {
+                for panel in leaf.levels {
+                    let turn = world.get::<Transform>(panel).unwrap().rotation;
+                    let axis = turn * (Vec3::X * leaf.side);
+                    assert!(axis.abs_diff_eq(door.inward, FIT), "{tier} {id}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn older_models_and_incomplete_pairs_have_no_visits_or_ghost_doors() {
     let mut world = empty();
     for name in [
