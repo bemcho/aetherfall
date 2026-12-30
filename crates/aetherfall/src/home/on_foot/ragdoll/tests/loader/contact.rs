@@ -155,7 +155,7 @@ fn drive_walker(
     walk.walker.follow_keys(keys, 0., &*ground, &rules);
     let way = walk.walker.pace(keys, 0., ANY_VELOCITY, &rules, dt);
     walk.walker.step(&*ground, way, &rules, dt);
-    walk.walker.settle(&rules, dt);
+    walk.walker.settle(dt);
     react(&mut walk, before, &*ground, dt);
     walk.moving = walk.walker.walked_m > before.walked_m;
     let w = walk.walker;
