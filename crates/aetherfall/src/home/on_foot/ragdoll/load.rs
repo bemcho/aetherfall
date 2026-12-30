@@ -179,18 +179,19 @@ impl Skin {
         rules: &WalkRules,
         actor: Transform,
     ) {
-        self.seat_probing(&[0.], local, stone, rules, actor);
+        self.seat_probing(&[0.], local, stone, rules, actor, None);
     }
 
-    /// As `seat_boots`, but under the whole width of each sole: a climb can end
-    /// on a stair crossed sideways, where one side of a boot is over the next
-    /// tread up.
+    /// A jump or climb can cross a stair sideways. A tread under just
+    /// one edge of a boot still carries it. At takeoff, only a tread
+    /// above the launch floor can change the airborne pose.
     pub(super) fn seat_whole_soles(
         &self,
         local: &mut [Transform],
         stone: &Stone,
         rules: &WalkRules,
         actor: Transform,
+        takeoff_y: Option<f32>,
     ) {
         // How far each rig's sole reaches from the ankle, inward and outward,
         // in actor metres, measured in its bind pose.
@@ -199,7 +200,14 @@ impl Skin {
         } else {
             (0.061, 0.079)
         };
-        self.seat_probing(&[-inward, 0., outward], local, stone, rules, actor);
+        self.seat_probing(
+            &[-inward, 0., outward],
+            local,
+            stone,
+            rules,
+            actor,
+            takeoff_y,
+        );
     }
 
     /// Raises each boot clear of the floor under its probes. `across` are how
@@ -211,8 +219,10 @@ impl Skin {
         stone: &Stone,
         rules: &WalkRules,
         actor: Transform,
+        takeoff_y: Option<f32>,
     ) {
         let limits = rules.limits();
+        let base_y = takeoff_y.unwrap_or(actor.translation.y);
         // Heel, ball and toe in the bind pose, measured from the ankle.
         // Each height is the clearance above the sole in that skin.
         let samples = if self.roadside {
@@ -233,9 +243,10 @@ impl Skin {
             for ((along, above), aside) in points {
                 let offset = Vec3::new(outward * aside, above - rest.translation.y, along);
                 let at = actor.transform_point(ankle.translation + delta * offset);
-                let probe = at.with_y(actor.translation.y);
+                let probe = at.with_y(base_y);
                 if let Some((floor, normal)) = stone.floor(probe, limits.up_m, limits.down_m)
                     && normal.y >= limits.steepest_rad.cos()
+                    && takeoff_y.is_none_or(|y| floor > y + rules.scale.metres(0.002))
                 {
                     raise = raise.max(rules.scale.real(floor - at.y));
                 }

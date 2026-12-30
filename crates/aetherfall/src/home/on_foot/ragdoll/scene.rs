@@ -6,7 +6,9 @@ use avian3d::prelude::*;
 use bevy::{ecs::system::SystemParam, prelude::*, time::TimeUpdateStrategy};
 use gt_ragdoll::RiseStep;
 
-use super::super::{Footing, HomeLook, People, people::Post, rooms::House, walker::Posture};
+use super::super::{
+    Footing, HomeLook, People, people::Post, roll::MELT_S, rooms::House, walker::Posture,
+};
 use super::{
     Launch, Lips, OnFoot, Skin, Stone,
     body::Body,
@@ -252,11 +254,19 @@ pub(super) fn pose(
                 stage.sunk_m = wanted.clamp(stage.sunk_m - step, stage.sunk_m + step);
                 skin.lower_the_hips(&mut clip, stage.sunk_m);
                 if stage.climbed_to.is_some() || stage.sunk_m > 0. {
-                    skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor);
+                    skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor, None);
                 } else {
                     skin.seat_boots(&mut clip, stone, &walk.rules, actor);
                 }
             } else {
+                // The jump blend opens the stance before both boots
+                // clear a neighbouring step. Keep the takeoff floor fixed.
+                if let Posture::InTheAir(jump) = posture
+                    && jump.rises_m_s > 0.
+                    && jump.flown_s() <= MELT_S
+                {
+                    skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor, Some(jump.from.y));
+                }
                 skin.tuck_at_wall(&mut clip, actor, stone);
             }
         }

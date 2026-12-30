@@ -139,6 +139,72 @@ fn space_takes_the_railing_at_a_slant_and_at_a_run() {
     assert!(missed.is_empty(), "{missed:#?}");
 }
 
+/// Compare the fitted animation before and after the ground and wall
+/// corrections on the same display update, including the first JumpAir blend.
+#[test]
+#[ignore = "uses the installed moves and the private Roadside skin"]
+fn flat_takeoffs_keep_the_exact_fitted_jump_on_both_figures() {
+    #[derive(Default, Resource)]
+    struct BeforeContact(Vec<Transform>);
+
+    fn capture(
+        walk: Res<OnFoot>,
+        skins: Query<(&Skin, Option<&motion::Motion>)>,
+        transforms: Query<&mut Transform>,
+        mut before: ResMut<BeforeContact>,
+    ) {
+        let (skin, motion) = skins.get(walk.figure).unwrap();
+        before.0 = match motion {
+            Some(source) => source.read(skin, &transforms),
+            None => skin.read(&transforms),
+        }
+        .unwrap();
+    }
+
+    let bits = |pose: &Transform| {
+        (
+            pose.translation.to_array().map(f32::to_bits),
+            pose.rotation.to_array().map(f32::to_bits),
+            pose.scale.to_array().map(f32::to_bits),
+        )
+    };
+    for source in [Source::Tidewarden, Source::Missing] {
+        let (mut app, _file) = loaded(source);
+        app.init_resource::<BeforeContact>().add_systems(
+            PostUpdate,
+            capture.after(AnimationSystems).before(scene::pose),
+        );
+        for rate in [20_u16, 60, 144] {
+            prepare(&mut app, square());
+            let dt = 1. / f32::from(rate);
+            for tick in 0..(0.20 / dt).ceil() as u32 {
+                frame_of(
+                    &mut app,
+                    Steering {
+                        jumps: tick == 0,
+                        ..default()
+                    },
+                    dt,
+                );
+                let world = app.world();
+                let walk = world.resource::<OnFoot>();
+                assert!(matches!(walk.walker.posture, Posture::InTheAir(_)));
+                let skin = world.get::<Skin>(walk.figure).unwrap();
+                let raw = &world.resource::<BeforeContact>().0;
+                assert_eq!(raw.len(), skin.nodes.len());
+                for (&joint, expected) in skin.nodes.iter().zip(raw) {
+                    let actual = world.get::<Transform>(joint).unwrap();
+                    assert_eq!(
+                        bits(actual),
+                        bits(expected),
+                        "{source:?} at {rate} Hz, tick {tick}, joint {joint:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Over the rail to the stair behind it, about 1.1 m above the start, with
 /// both figures and at three picture rates.
 #[test]
