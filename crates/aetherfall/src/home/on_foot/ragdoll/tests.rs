@@ -485,6 +485,32 @@ fn unusable_pose_history_leaves_the_original_fall_and_shove_intact() {
 }
 
 #[test]
+fn the_walkers_brace_keeps_the_signed_turn_on_a_negated_head_rotation() {
+    use avian3d::prelude::{ConstantTorque, Rotation};
+    use gt_ragdoll::PartKind;
+    let skin = m04();
+    let stone = square();
+    let mut fall = drop_at(&skin, &street(&stone), Vec3::Y, Vec3::ZERO);
+    let head = fall
+        .body
+        .bodies()
+        .zip(&fall.body.rig.body().parts)
+        .find(|(_, part)| part.kind == PartKind::Head)
+        .unwrap()
+        .0;
+    let world = fall.app.world_mut();
+    // Both signs occur on the installed figures. For this sign the old
+    // controller bends back at the cap. A short arc would bend forward.
+    world.get_mut::<Rotation>(head).unwrap().0 = -Quat::IDENTITY;
+    let dt = 1. / 120.;
+    fall.drive
+        .step(world, &fall.body.rig, Vec3::ZERO, false, dt);
+    let expected = Vec3::NEG_X * RULES.extremity_nm * (1. - dt / RULES.brace_s);
+    let torque = world.get::<ConstantTorque>(head).unwrap().0;
+    assert!(torque.distance(expected) < 1e-5, "{torque:?}");
+}
+
+#[test]
 fn support_releases_the_brace_and_losing_it_reengages_the_limbs() {
     use avian3d::prelude::{ConstantTorque, RevoluteJoint};
     let skin = m04();
