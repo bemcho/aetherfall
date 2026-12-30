@@ -7,6 +7,11 @@
 //! - **Its distance** is measured to the piece's own middle, so its reach is counted in.
 //! - **`gt_*`.** None fits: the template has no levels by distance.
 
+mod motion;
+pub(in crate::home) mod pieces;
+pub(in crate::home) mod play;
+pub(in crate::home) mod seats;
+
 use super::levels::{Family, Level};
 
 /// Benches, tables, swings, roundabouts, seesaws and the two railings.
