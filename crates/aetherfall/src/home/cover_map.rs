@@ -37,7 +37,7 @@ use bevy::{
 
 use super::{
     art::city::{HiddenByGardens, ModuleDigest},
-    art::gardens::{GardenDecoration, GardenRoot, InHouse, bending_tree_bounds, is_soil_sheet},
+    art::gardens::{GardenBed, GardenDecoration, InHouse, bending_tree_bounds, is_soil_sheet},
     art::levels::is_in_the_height_map,
     art::turning::TurningParts,
     city_ready,
@@ -375,9 +375,13 @@ pub(crate) struct CoverMap {
     gardens_arriving: bool,
     /// Roots of city modules and their replacements. A removed root no longer has a path.
     modules: Vec<Entity>,
-    /// What the gardens show and hide: the roots of their tall plants and of what they put in a
-    /// part's place.
+    /// The bed whose crowns are in the latest scenery. It can remain visible
+    /// after losing GardenRoot while the next bed is being planted.
+    shown_bed: Option<(Entity, GlobalTransform)>,
+    /// Replacement modules whose visibility can change without a new bed.
     switches: Vec<Entity>,
+    #[cfg(test)]
+    crown_scans: usize,
 }
 
 impl CoverMap {
@@ -815,66 +819,48 @@ fn standing_parts(standing: &Query<Standing>) -> Vec<PartFile> {
     parts
 }
 
-/// The plants, without the stand-ins that only throw their shadows, and the roots they hang from:
-/// a plant under a cell, the cell under the root.
+/// The city shows at most one outdoor bed. Its cells are complete before
+/// the swap, even when the previous bed is removed over several frames.
 #[derive(SystemParam)]
 struct Plants<'w, 's> {
+    beds: Query<'w, 's, (Entity, &'static Visibility, &'static GlobalTransform), With<GardenBed>>,
+    children: Query<'w, 's, &'static Children, Without<InHouse>>,
     meshes: Query<
         'w,
         's,
-        (
-            Entity,
-            &'static Mesh3d,
-            &'static Aabb,
-            &'static GlobalTransform,
-        ),
+        (&'static Mesh3d, &'static Aabb, &'static GlobalTransform),
         With<GardenDecoration>,
     >,
-    parents: Query<'w, 's, &'static ChildOf>,
-    in_houses: Query<'w, 's, (), With<InHouse>>,
     shown: Query<'w, 's, Ref<'static, Visibility>>,
 }
 
 impl Plants<'_, '_> {
-    /// The root of the gardens over a plant of theirs. A plant in a house has none here: the eye
-    /// keeps over the whole house, so the house's coming and going reads no map anew.
-    fn root_of(&self, plant: Entity) -> Option<Entity> {
-        let cell = self.parents.get(plant).ok()?.parent();
-        if self.in_houses.contains(cell) {
-            return None;
-        }
-        Some(self.parents.get(cell).ok()?.parent())
+    fn shown_bed(&self) -> Option<(Entity, GlobalTransform)> {
+        self.beds.iter().find_map(|(bed, shown, transform)| {
+            (*shown != Visibility::Hidden).then_some((bed, *transform))
+        })
     }
 
-    /// The gardens keep their root hidden until they are fitted into the city.
-    fn is_shown(&self, root: Entity) -> bool {
-        self.shown
-            .get(root)
-            .is_ok_and(|shown| *shown != Visibility::Hidden)
-    }
-
-    /// The crowns of the shown tall plants, in one order, and the roots of all the tall plants.
-    fn crowns(&self) -> (Vec<Crown>, Vec<Entity>) {
+    fn crowns(&self, bed: Entity) -> Vec<Crown> {
+        let Ok(cells) = self.children.get(bed) else {
+            return Vec::new();
+        };
         let mut crowns = Vec::new();
-        let mut roots = Vec::new();
-        for (plant, mesh, bounds, placed) in &self.meshes {
-            let path = mesh.0.path();
-            let Some(crown) = path.and_then(|path| tall_crown(path, bounds, placed)) else {
-                continue;
-            };
-            let Some(root) = self.root_of(plant) else {
-                continue;
-            };
-            if !roots.contains(&root) {
-                roots.push(root);
-            }
-            if self.is_shown(root) {
-                crowns.push(crown);
+        // Direct children without plants (distant shapes), greenhouse
+        // cells and shadow-only meshes do not hold the camera up.
+        for plants in self.children.iter_many(cells).flatten() {
+            for (mesh, bounds, placed) in self.meshes.iter_many(plants).flatten() {
+                if let Some(crown) = mesh
+                    .0
+                    .path()
+                    .and_then(|path| tall_crown(path, bounds, placed))
+                {
+                    crowns.push(crown);
+                }
             }
         }
-        // The same crowns in another order are no change.
         crowns.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-        (crowns, roots)
+        crowns
     }
 
     fn any_shown_or_hidden(&self, roots: &[Entity]) -> bool {
@@ -999,13 +985,10 @@ type ChangedModule = (
 #[derive(SystemParam)]
 struct Changes<'w, 's> {
     state: Option<Res<'w, State<AppState>>>,
-    // Outdoor plants arrive and leave with their root. Greenhouses add no crowns.
-    gardens: Query<'w, 's, (), Added<GardenRoot>>,
     parts: Query<'w, 's, (Entity, &'static WorldAssetRoot), Changed<WorldAssetRoot>>,
     moved: Query<'w, 's, (), ChangedModule>,
     unpinned: RemovedComponents<'w, 's, ModuleDigest>,
     hidden: Query<'w, 's, (), Added<HiddenByGardens>>,
-    gardens_gone: RemovedComponents<'w, 's, GardenRoot>,
     parts_gone: RemovedComponents<'w, 's, WorldAssetRoot>,
     given_back: RemovedComponents<'w, 's, HiddenByGardens>,
 }
@@ -1014,13 +997,12 @@ impl Changes<'_, '_> {
     /// Whether anything did since this was last asked.
     fn any(&mut self, modules: &[Entity]) -> bool {
         // Residents gain and lose a scene as the eye moves. Only a city module coming,
-        // going or changing its file warrants another pass over all the garden meshes.
+        // going or changing its file warrants another look at the standing parts.
         let changed = self.parts.iter().any(|(entity, root)| {
             root.0.path().and_then(detail_module).is_some() || modules.contains(&entity)
         });
         // Every reader is drained, so that none tells its news a second time.
-        let gone = self.gardens_gone.read().count()
-            + self.unpinned.read().count()
+        let gone = self.unpinned.read().count()
             + self
                 .parts_gone
                 .read()
@@ -1030,12 +1012,7 @@ impl Changes<'_, '_> {
         // A battle stops the systems here, its removals are forgotten, and Settings can still take
         // the gardens away there.
         let came_back = self.state.as_ref().is_some_and(|state| state.is_changed());
-        gone > 0
-            || came_back
-            || changed
-            || !self.moved.is_empty()
-            || !self.gardens.is_empty()
-            || !self.hidden.is_empty()
+        gone > 0 || came_back || changed || !self.moved.is_empty() || !self.hidden.is_empty()
     }
 }
 
@@ -1046,10 +1023,40 @@ fn note_the_scenery(
     standing: Query<Standing>,
     plants: Plants,
 ) {
-    if !changes.any(&cover.modules) && !plants.any_shown_or_hidden(&cover.switches) {
+    let bed = plants.shown_bed();
+    // Always drain removals, even on a swap. Hidden planting and teardown
+    // must not rescan the old or the newly visible bed.
+    if !changes.any(&cover.modules)
+        && bed == cover.shown_bed
+        && !plants.any_shown_or_hidden(&cover.switches)
+    {
         return;
     }
-    let (crowns, mut switches) = plants.crowns();
+    let crowns = match bed {
+        None => Vec::new(),
+        Some(_) if bed == cover.shown_bed => cover
+            .pending
+            .as_ref()
+            .or(cover.read.as_deref())
+            .map(|scenery| scenery.crowns.clone())
+            .unwrap_or_default(),
+        Some((root, _)) => {
+            #[cfg(test)]
+            {
+                cover.crown_scans += 1;
+            }
+            let start = Instant::now();
+            let crowns = plants.crowns(root);
+            info!(
+                "Home camera crowns: {} from the visible bed in {:.2} ms",
+                crowns.len(),
+                start.elapsed().as_secs_f64() * 1000.
+            );
+            crowns
+        }
+    };
+    cover.shown_bed = bed;
+    let mut switches = Vec::new();
     let mut arriving = false;
     cover.modules.clear();
     for (entity, root, _, shown, ..) in &standing {
@@ -1518,10 +1525,9 @@ mod tests {
             swaying_tree_box(0.15, scale),
             GlobalTransform::from(Transform::from_scale(scale)),
         ));
-        let (crowns, _) = world
-            .run_system_once(|plants: Plants| plants.crowns())
-            .unwrap();
-        crowns
+        world
+            .run_system_once(move |plants: Plants| plants.crowns(root))
+            .unwrap()
     }
 
     #[test]
@@ -2203,7 +2209,11 @@ mod tests {
                 ))
                 .id();
             let planting = world
-                .spawn((GardenRoot::fixture(), Visibility::Hidden))
+                .spawn((
+                    GardenBed::fixture(),
+                    Visibility::Hidden,
+                    GlobalTransform::IDENTITY,
+                ))
                 .id();
             let cell = world.spawn((ChildOf(planting), Visibility::Inherited)).id();
             let cypress = server.load("gardens://species/detail/cypress.glb#Mesh0/Primitive0");
@@ -2325,6 +2335,60 @@ mod tests {
         gardens.uproot();
         gardens.app.update();
         assert_eq!(pending_crowns(&gardens.app), None);
+    }
+
+    #[test]
+    fn only_a_newly_shown_bed_scans_its_outdoor_plants() {
+        let mut gardens = Gardens::planted();
+        let scans = |app: &App| app.world().resource::<CoverMap>().crown_scans;
+        gardens.assert_reads(ORIGINALS, 0);
+        assert_eq!(scans(&gardens.app), 0);
+        gardens.show();
+        gardens.assert_reads(REPLACED, 1);
+        let world = gardens.app.world_mut();
+        let next = world
+            .spawn((
+                GardenBed::fixture(),
+                Visibility::Hidden,
+                GlobalTransform::IDENTITY,
+            ))
+            .id();
+        let cell = world.spawn(ChildOf(next)).id();
+        let mesh = world
+            .resource::<AssetServer>()
+            .load("gardens://species/detail/cypress.glb#Mesh0/Primitive0");
+        for x in [2., 4.] {
+            world.spawn((
+                ChildOf(cell),
+                Mesh3d(mesh.clone()),
+                GardenDecoration("cypress".to_owned()),
+                Aabb::from_min_max(Vec3::NEG_ONE, Vec3::ONE),
+                GlobalTransform::from_xyz(x, 0., 0.),
+            ));
+        }
+        // A module change while both beds exist still uses the old crowns.
+        world
+            .entity_mut(gardens.replacement)
+            .insert(ModuleDigest("a".repeat(64)));
+        gardens.assert_reads(REPLACED, 1);
+        assert_eq!(scans(&gardens.app), 1);
+        let world = gardens.app.world_mut();
+        world
+            .entity_mut(gardens.planting)
+            .remove::<GardenBed>()
+            .insert(Visibility::Hidden);
+        world.entity_mut(next).insert(Visibility::Inherited);
+        gardens.assert_reads(REPLACED, 2);
+        gardens.app.world_mut().despawn(gardens.planting);
+        assert_eq!(gardens.reading(), None);
+        assert_eq!(scans(&gardens.app), 2);
+        gardens
+            .app
+            .world_mut()
+            .entity_mut(next)
+            .insert(Visibility::Hidden);
+        gardens.assert_reads(REPLACED, 0);
+        assert_eq!(scans(&gardens.app), 2);
     }
 
     #[test]
