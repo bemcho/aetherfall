@@ -9,6 +9,8 @@
 //! the prompt. Esc puts the card aside with no command, and a click on the question's Bench hall
 //! brings it back.
 
+mod abstract_display;
+
 use af_cards::card::Card;
 use af_home::{
     command::{HomeAction, Prompt},
@@ -1149,7 +1151,7 @@ fn fold_the_abstract(
         commands.spawn((
             ChildOf(fold.parent()),
             AbstractBody,
-            look.body(&abstract_text.0),
+            look.body(&abstract_display::plain_text(&abstract_text.0)),
         ));
     }
 }
@@ -2997,6 +2999,30 @@ mod panel_tests {
         click_the_toggle(&mut app);
         open_on(&mut app, Some(&id));
         assert_eq!(words::<LibraryPage>(&mut app), folded);
+    }
+
+    #[test]
+    fn the_unfolded_abstract_shows_its_maths_marks_as_plain_text() {
+        const STORED: &str = r"H$_2$S and NH$_4$SH poleward of $40^\circ$N, where $\alpha$ holds.";
+        const SHOWN: &str = r"H₂S and NH₄SH poleward of 40°N, where $\alpha$ holds.";
+        let mut app = library_app(after_the_proof(test_pack()));
+        let id = proved_id(&app);
+        let mut pack = test_pack();
+        let card = pack.cards.iter_mut().find(|card| card.id == id).unwrap();
+        card.real.as_mut().unwrap().abstract_text = Some(STORED.to_owned());
+        app.insert_resource(HomePack(Ok(pack)));
+        open_on(&mut app, Some(&id));
+
+        click_the_toggle(&mut app);
+
+        let page = words::<LibraryPage>(&mut app);
+        assert!(page.iter().any(|line| line == SHOWN), "{page:?}");
+        let toggle = only::<AbstractToggle>(&mut app);
+        let kept = app.world().get::<AbstractToggle>(toggle).unwrap();
+        assert_eq!(kept.0, STORED);
+        let card = real_card(app.world().resource::<HomePack>(), &id).unwrap();
+        let real = card.real.as_ref().unwrap();
+        assert_eq!(real.abstract_text.as_deref(), Some(STORED));
     }
 
     #[test]
