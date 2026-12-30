@@ -92,12 +92,16 @@ fn move_the_pieces(
     }
 }
 
+/// The nodes of models that have come since the last picture.
+type NewNodes<'w, 's> =
+    Query<'w, 's, (Entity, &'static Name, &'static Transform), (Added<Name>, Without<Mesh3d>)>;
+
 /// Models arrive whenever their module has loaded.
 fn tag_the_parts(
     mut commands: Commands,
     mut pieces: ResMut<PlayPieces>,
     mut solids: ResMut<MovingSolids>,
-    nodes: Query<(Entity, &Name, &Transform), (Added<Name>, Without<Mesh3d>)>,
+    nodes: NewNodes,
 ) {
     for (entity, name, stands) in &nodes {
         let Some(piece) = pieces.of_node(name) else {
