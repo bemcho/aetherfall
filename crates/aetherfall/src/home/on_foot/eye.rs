@@ -4,7 +4,9 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use gt_camera::OrbitCamera;
 use gt_settings::ReduceMotion;
 
-use super::{OnFoot, gate, rooms::House, stone::Stone, walker::PeopleScale};
+use super::{
+    OnFoot, fixtures::MovingSolids, gate, rooms::House, stone::Stone, walker::PeopleScale,
+};
 use crate::home::{cover_map::CoverMap, driver::HomeLook};
 
 const JOIN_M: f32 = 5.;
@@ -302,6 +304,7 @@ pub(super) struct Surroundings<'w> {
     house: Res<'w, House>,
     look: Res<'w, HomeLook>,
     cover: Res<'w, CoverMap>,
+    moving: Res<'w, MovingSolids>,
 }
 
 impl Surroundings<'_> {
@@ -309,7 +312,9 @@ impl Surroundings<'_> {
         let before_the_walls = self.stone.ball_way(from, to, radius);
         let root = Vec3::Y * self.look.table.root_height_m();
         let before_the_leaves = gate::way_before_the_leaves(from - root, to - root, radius);
-        before_the_walls.min(1_f32.lerp(before_the_leaves, self.house.holds_an_eye()))
+        before_the_walls
+            .min(1_f32.lerp(before_the_leaves, self.house.holds_an_eye()))
+            .min(self.moving.ball_way(from, to, radius))
     }
 }
 

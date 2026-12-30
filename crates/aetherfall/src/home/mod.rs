@@ -37,7 +37,7 @@ mod art {
     pub(super) mod metal;
     pub(super) mod motion;
     mod orbit_rails;
-    mod people_places;
+    pub(super) mod people_places;
     #[cfg(test)]
     #[expect(
         dead_code,
@@ -404,6 +404,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::hall_lights::add(app);
     art::lamp_light::add(app);
     art::turning::add(app);
+    art::people_places::play::add(app);
     art::levels::add(app);
     art::windows::add(app);
     art::barrel_roofs::add(app);
