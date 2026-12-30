@@ -25,7 +25,7 @@ pub(super) struct JumpRules {
     pub(super) bend_m_s2: f32,
     /// Reference descent for the stuck timer and the maximum drop of a fitted climb.
     pub(super) deepest_fall_m: f32,
-    roll_from_m: f32,
+    pub(super) roll_from_m: f32,
     terminal_m_s: f32,
 }
 
@@ -34,7 +34,7 @@ impl JumpRules {
         4. * self.height_m / self.seconds
     }
 
-    fn gravity_m_s2(&self) -> f32 {
+    pub(super) fn gravity_m_s2(&self) -> f32 {
         8. * self.height_m / (self.seconds * self.seconds)
     }
 
@@ -48,9 +48,14 @@ impl JumpRules {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Jump {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) may_grab: bool,
+    /// Dropping or kicking backwards keeps the body facing the wall.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) from_grip: bool,
     pub(super) from: Vec3,
     peak_y: f32,
-    rises_m_s: f32,
+    pub(super) rises_m_s: f32,
     /// The level velocity as the keys want it to go on, whatever a wall takes of it meanwhile: over
     /// the top of the wall it is there again.
     level_m_s: Vec2,
@@ -72,6 +77,10 @@ impl Jump {
         Self {
             from,
             peak_y: from.y,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            may_grab: true,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            from_grip: false,
             level_m_s: if is_held_up {
                 heading * rules.walk_m_s
             } else {
@@ -90,6 +99,8 @@ impl Jump {
     pub(super) fn fall(from: Vec3, velocity_m_s: Vec2, rules: &WalkRules) -> Self {
         Self {
             rises_m_s: 0.,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            may_grab: false,
             ..Self::new(from, velocity_m_s, Vec2::ZERO, rules)
         }
     }
@@ -103,6 +114,13 @@ impl Jump {
         rules: &WalkRules,
         seconds: f32,
     ) -> (Vec2, Vec2) {
+        // S was the release command. Only subsequent steering can add speed.
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        let heading = if self.from_grip && self.flown_s == 0. {
+            Vec2::ZERO
+        } else {
+            heading
+        };
         let (from, to) = if heading == Vec2::ZERO {
             self.pushed_m_s = Vec2::ZERO;
             (velocity_m_s, velocity_m_s)

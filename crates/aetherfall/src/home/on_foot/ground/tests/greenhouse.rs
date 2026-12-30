@@ -208,6 +208,22 @@ fn a_house_that_goes_stays_solid_while_the_walker_is_in_it() {
 }
 
 #[test]
+fn a_greenhouse_keeps_its_floor_until_the_whole_body_is_clear() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-reach");
+    ground.show_houses_on(vec![PLOT]);
+    settle(&mut ground, BEFORE_IT);
+    ground.show_houses_on(Vec::new());
+
+    let beside = |gap| PLOT - Vec3::X * (HALF_WIDE + gap);
+    // The usual border still protects an upright walker. Only the longer
+    // body keeps the house solid past that border.
+    assert_eq!(ground.houses_round(beside(1.9), BODY.radius_m), [PLOT]);
+    assert!(ground.houses_round(beside(2.1), BODY.radius_m).is_empty());
+    assert_eq!(ground.houses_round(beside(3.5), 3.6), [PLOT]);
+    assert!(ground.houses_round(beside(3.7), 3.6).is_empty());
+}
+
+#[test]
 fn a_walker_far_below_a_plot_does_not_keep_its_house_waiting() {
     let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-below");
     let below = PLOT - Vec3::Y * 20.;

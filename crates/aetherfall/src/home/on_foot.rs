@@ -12,6 +12,8 @@ mod house_lamps;
 mod indoors;
 mod jump;
 mod people;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod ragdoll;
 mod roll;
 mod rooms;
 mod solid;
@@ -173,6 +175,11 @@ pub(super) fn register_source(app: &mut App) {
 
 pub(super) fn add(app: &mut App) {
     use OnFootSystems::*;
+    let update_guide = resource_added::<OnFoot>
+        .or_eager(resource_removed::<OnFoot>)
+        .or_eager(resource_exists_and_changed::<Bindings<Action>>);
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let update_guide = update_guide.or_eager(grip_changed);
     app.init_resource::<Trial>()
         // The camera makes it too, but a Home without one can offer the walk as well.
         .init_resource::<CoverMap>()
@@ -201,11 +208,7 @@ pub(super) fn add(app: &mut App) {
                     .in_set(Read),
                 step.in_set(Step).run_if(walking),
                 pose.in_set(Pose).run_if(walking),
-                name_the_keys.in_set(Pose).run_if(
-                    resource_added::<OnFoot>
-                        .or_eager(resource_removed::<OnFoot>)
-                        .or_eager(resource_exists_and_changed::<Bindings<Action>>),
-                ),
+                name_the_keys.in_set(Pose).run_if(update_guide),
             ),
         )
         .add_systems(
@@ -226,6 +229,8 @@ pub(super) fn add(app: &mut App) {
         )
         .add_systems(OnExit(AppState::Home), exit);
     figure::add(app);
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    ragdoll::add(app);
     rooms::add(app);
     great_hall::add(app);
 }
@@ -264,7 +269,7 @@ pub(crate) fn taken_keys() -> impl Iterator<Item = Binding> {
 }
 
 /// What the player can put on other keys, each a row of On foot in Settings.
-const WALK_ACTIONS: [Action; 7] = [
+const WALK_ACTIONS: &[Action] = &[
     Action::FootJump,
     Action::FootCrouch,
     Action::FootCrawl,
@@ -272,6 +277,8 @@ const WALK_ACTIONS: [Action; 7] = [
     Action::FootRollBack,
     Action::FootRollLeft,
     Action::FootRollRight,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    Action::FootFall,
 ];
 
 fn roll_action(direction: RollDirection) -> Action {
@@ -394,9 +401,13 @@ fn keys_while_walking(bindings: &Bindings<Action>) -> String {
     let rolls = RollDirection::ALL
         .map(|way| key(roll_action(way)))
         .join(" ");
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let rolls = format!("{rolls} roll · {} fall", key(Action::FootFall));
+    #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+    let rolls = format!("{rolls} roll");
     format!(
         "W A S D walk · Shift run · {jump} jump · {crouch} or {CROUCH_TOO_NAME} crouch · {crawl} crawl · \
-         {rolls} roll · mouse turn · right button look around · wheel closer · G leave · Esc Menu"
+         {rolls} · mouse turn · right button look around · wheel closer · G leave · Esc Menu"
     )
 }
 
@@ -604,8 +615,9 @@ fn point(
 
 /// While somebody walks, their keys do nothing else in the city, whatever the player has put on them.
 fn keep_the_walks_keys(mut actions: ResMut<Actions<Action>>, bindings: Res<Bindings<Action>>) {
-    let own = WALK_ACTIONS.map(|action| bindings.binding(action));
-    let is_taken = |key| key == Binding::Key(CROUCH_TOO) || own.contains(&key);
+    let is_taken = |key| {
+        key == Binding::Key(CROUCH_TOO) || WALK_ACTIONS.iter().any(|&a| bindings.binding(a) == key)
+    };
     actions.retain(|action| WALK_ACTIONS.contains(&action) || !is_taken(bindings.binding(action)));
 }
 
@@ -630,7 +642,7 @@ fn read(
             for key in FIXED_KEYS {
                 keys.reset(key);
             }
-            for action in WALK_ACTIONS {
+            for &action in WALK_ACTIONS {
                 match bindings.binding(action) {
                     Binding::Key(key) => keys.reset(key),
                     Binding::Mouse(button) => access.mouse.reset(button),
@@ -645,6 +657,10 @@ fn read(
     // A press in the picture that starts the walk or ends a menu belonged to what was there before.
     let pressed = |action| was_active && actions.just_pressed(action);
     walk.steering.jumps = pressed(Action::FootJump);
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    walk.walker
+        .balance
+        .read(pressed(Action::FootFall), actions.pressed(Action::FootFall));
     walk.steering.rolls = RollDirection::ALL
         .into_iter()
         .find(|&way| pressed(roll_action(way)));
@@ -761,6 +777,12 @@ fn step(
         root: Vec3::Y * look.table.root_height_m(),
     };
     let mut among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    if ragdoll::takes_over(walk, &among_people, seconds.min(0.25)) {
+        return;
+    }
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let before_step = walk.walker;
     if walk.walker.has_climb
         && (walk.steering.jumps || matches!(walk.walker.posture, walker::Posture::Climbing(_)))
     {
@@ -789,6 +811,8 @@ fn step(
     } else {
         walk.walker.step(&among_people, way, &walk.rules, seconds);
     }
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    ragdoll::react(walk, before_step, &among_people, seconds);
     walk.walker.settle(&walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
     // Asked a body's width ahead: right at the stop the feet still creep now and then.
@@ -800,6 +824,10 @@ fn step(
 }
 
 fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    if walk.walker.balance.down() {
+        return;
+    }
     if let Ok(mut root) = figures.get_mut(walk.figure) {
         let Walker { facing, slope, .. } = walk.walker;
         let feet = walk.walker.shown_feet(&walk.rules);
@@ -857,6 +885,17 @@ fn exit(
     }
 }
 
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+fn hanging(walk: &OnFoot) -> bool {
+    matches!(walk.walker.posture,walker::Posture::Climbing(climb) if climb.hanging())
+}
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+fn grip_changed(walk: Option<Res<OnFoot>>, mut before: Local<bool>) -> bool {
+    let now = walk.as_deref().is_some_and(hanging);
+    std::mem::replace(&mut *before, now) != now
+}
+
 /// The line in the corner that names the city's keys names the walk's while somebody walks.
 fn name_the_keys(
     walk: Option<Res<OnFoot>>,
@@ -865,6 +904,11 @@ fn name_the_keys(
     mut texts: Query<&mut Text>,
 ) {
     let words = match walk {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        Some(walk) if hanging(&walk) => format!(
+            "Hanging · W pull up · S let go · {} kick away · G leave · Esc Menu",
+            key_cap(bindings.binding(Action::FootJump))
+        ),
         Some(_) => keys_while_walking(&bindings),
         None => LIVE_TO_BATTLE.to_owned(),
     };

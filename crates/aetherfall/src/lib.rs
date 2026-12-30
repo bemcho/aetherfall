@@ -129,6 +129,8 @@ pub enum Action {
     FootRollBack,
     FootRollLeft,
     FootRollRight,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    FootFall,
 }
 
 impl Action {
@@ -364,7 +366,7 @@ fn apply_preset(
 }
 
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
-    home::on_foot::taken_keys()
+    let settings = home::on_foot::taken_keys()
         .fold(SettingsPlugin::from_args(args, GAME_ID), |settings, key| {
             settings.reserve_except(key, &Action::BESIDE_THE_WALK)
         })
@@ -496,7 +498,17 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Action::FootRollRight,
             Binding::Key(KeyCode::KeyE),
         )
-        .label("foot_roll_right", "Roll right")
+        .label("foot_roll_right", "Roll right");
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let settings = settings
+        .action_in(
+            "On foot",
+            "foot_fall",
+            Action::FootFall,
+            Binding::Key(KeyCode::KeyZ),
+        )
+        .label("foot_fall", "Lose balance (hold to stay down)");
+    settings
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")

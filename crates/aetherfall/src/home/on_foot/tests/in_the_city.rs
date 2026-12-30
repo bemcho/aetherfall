@@ -318,6 +318,39 @@ fn a_greenhouse_that_is_built_during_a_walk_stops_the_walker_too() {
 }
 
 #[test]
+fn a_new_greenhouse_waits_for_the_lying_walkers_boots() {
+    let mut town = town("greenhouse-boots", paving);
+    add_greenhouse(&town.cells);
+    let app = &mut town.app;
+    start(app);
+    key(app, KeyCode::ControlLeft, Pressed);
+    until(app, |app| is_lying(app));
+
+    // The heels reach 2.88 city units behind the middle, past the 2-unit tile border.
+    let near = feet(app) + Vec3::Z * 2.5;
+    let far = near + Vec3::X * 14.;
+    let wall_is_solid = |app: &App, at| {
+        let stone = app.world().resource::<Stone>();
+        stone.knows(at) && !stone.is_clear(at, app.world().resource::<OnFoot>().rules.body())
+    };
+    for wall in [near, far] {
+        app.world_mut()
+            .spawn(StandingHouse(wall + Vec3::Z * HALF_DEEP));
+    }
+    // Both changes share a tile. The other wall proves that the read has finished.
+    until(app, |app| wall_is_solid(app, far));
+    assert!(is_lying(app));
+    assert!(
+        !wall_is_solid(app, near),
+        "glass appeared through the boots"
+    );
+
+    key(app, KeyCode::ControlLeft, Released);
+    until(app, |app| wall_is_solid(app, near));
+    assert_eq!(posture(app), Posture::Standing);
+}
+
+#[test]
 fn a_greenhouse_could_hide_the_street_from_the_pointer() {
     let mut town = town("greenhouse-sight", paving);
     add_greenhouse(&town.cells);
