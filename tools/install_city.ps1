@@ -4,9 +4,12 @@
 # Without ARCHIVE it takes the one that this version of the game needs from the Downloads folder.
 # ARCHIVE may also be a small update that tools\city_updates.txt lists. It holds only what differs
 # from an earlier city, and the rest is copied from that city, which must be installed.
-# With -Target it only prints the folder that this version's city belongs in, and with -Updates it
-# only returns the updates that fit an installed city. install.ps1 asks it that way.
-param([string]$Archive, [switch]$Target, [switch]$Updates)
+# With -BaseArchive that earlier city comes from its own whole archive instead, the one that
+# tools\city_archive.txt lists as the base. It is not installed: only what the new city needs stays.
+# With -Target it only prints the folder that this version's city belongs in, with -Updates it only
+# returns the updates that fit an installed city, and with -Base it only returns the listed base, if
+# there is one. install.ps1 asks it that way.
+param([string]$Archive, [string]$BaseArchive, [switch]$Target, [switch]$Updates, [switch]$Base)
 $ErrorActionPreference = 'Stop'
 
 # Without these the player has no figure to walk with.
@@ -60,6 +63,35 @@ function Read-Updates([string]$List, [string]$Release) {
     }
 }
 
+# The earlier city whose whole archive this version uses, with the update from it. Nothing if the
+# listed archive is this version's own city.
+function Read-Base([string]$List, [object[]]$Steps) {
+    if (-not (Test-Path -LiteralPath $List)) { return }
+    $lines = @(Get-Content -LiteralPath $List -Encoding UTF8 | ForEach-Object { $_.Trim() })
+    $named = @($lines -match '^base-(release|unpacked-bytes)(\s|$)')
+    if (-not $named) { return }
+    $damaged = 'tools\city_archive.txt is damaged. Get a fresh copy of the game and run this again.'
+    $releases = @($named -match '^base-release\s+release-[A-Za-z0-9._-]+$')
+    $sizes = @($named -match '^base-unpacked-bytes\s+0*[1-9][0-9]{0,17}$')
+    $files = @($lines -match '^[A-Za-z0-9_][A-Za-z0-9._-]*\s+[0-9]{1,18}\s+[0-9A-Fa-f]{64}$')
+    if ($named.Count -ne 2 -or $releases.Count -ne 1 -or $sizes.Count -ne 1 -or -not $files) { throw $damaged }
+    $release = ($releases[0] -split '\s+')[1]
+    $step = $Steps | Where-Object { $_.From -eq $release }
+    if (-not $step) {
+        throw "tools\city_updates.txt is damaged: it has no update from $release. Get a fresh copy of the game and run this again."
+    }
+    # The first file is the whole archive, the others are its pieces.
+    $name, $size, $sum = $files[0] -split '\s+'
+    return [pscustomobject]@{
+        Release       = $release
+        UnpackedBytes = [long]($sizes[0] -split '\s+')[1]
+        Name          = $name
+        Size          = [long]$size
+        Sum           = $sum
+        Update        = $step
+    }
+}
+
 function Test-Link($Item) {
     return [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
@@ -89,12 +121,17 @@ function Test-SafeName([string]$Name) {
     return $true
 }
 
-function Stop-DamagedUpdate([string]$Reason) {
-    throw "the update is damaged ($Reason). Nothing was installed."
+function Stop-Damaged([string]$Kind, [string]$Reason) {
+    throw "the $Kind is damaged ($Reason). Nothing was installed."
 }
 
-# Unpacks an update and returns the names of its files, seen from the release's folder.
-function Expand-Update([string]$Path, [string]$Folder, [string]$Release) {
+function Stop-DamagedUpdate([string]$Reason) {
+    Stop-Damaged 'update' $Reason
+}
+
+# Unpacks an archive of one release and returns the names of its files, seen from the release's
+# folder. $Kind names the archive in a refusal.
+function Expand-Release([string]$Path, [string]$Folder, [string]$Release, [string]$Kind) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
@@ -103,13 +140,13 @@ function Expand-Update([string]$Path, [string]$Folder, [string]$Release) {
             $isFolder = $entry.FullName.EndsWith('/')
             $isLink = (($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000
             if ($top -cne $Release -or $isLink -or
-                -not (Test-SafeName $entry.FullName.TrimEnd('/'))) { Stop-DamagedUpdate $entry.FullName }
+                -not (Test-SafeName $entry.FullName.TrimEnd('/'))) { Stop-Damaged $Kind $entry.FullName }
             $file = Join-Path $Folder $entry.FullName
             if ($isFolder) {
                 [IO.Directory]::CreateDirectory($file) | Out-Null
                 continue
             }
-            if (Test-Path -LiteralPath $file) { Stop-DamagedUpdate "$name is in it twice" }
+            if (Test-Path -LiteralPath $file) { Stop-Damaged $Kind "$name is in it twice" }
             [IO.Directory]::CreateDirectory((Split-Path -Parent $file)) | Out-Null
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $file)
             $name
@@ -150,9 +187,10 @@ function Assert-UpdateContents([string]$City, [hashtable]$Sums, [hashtable]$Ship
     }
 }
 
-# Copies the files that did not change. The earlier city is only read.
-function Copy-FromEarlier([string]$Earlier, [string]$City, [hashtable]$Sums, [string[]]$Names) {
-    # All are looked for before the first is copied: a missing one stops at once.
+# Brings the files that did not change. $Take is Copy-Item for an installed city, which is only
+# read, and Move-Item for one that was unpacked for this.
+function Add-FromEarlier([string]$Earlier, [string]$City, [hashtable]$Sums, [string[]]$Names, [string]$Take) {
+    # All are looked for before the first is taken: a missing one stops at once.
     foreach ($name in $Names) {
         if (-not (Test-RealFile $Earlier $name)) {
             throw "$Earlier has no usable $name, which this update needs. Install the whole city instead."
@@ -161,32 +199,55 @@ function Copy-FromEarlier([string]$Earlier, [string]$City, [hashtable]$Sums, [st
     foreach ($name in $Names) {
         $file = Join-Path $City $name
         [IO.Directory]::CreateDirectory((Split-Path -Parent $file)) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $Earlier $name) -Destination $file
-        # The copy is checked, not the original: it is what the game will read.
+        & $Take -LiteralPath (Join-Path $Earlier $name) -Destination $file
+        # The file in its new place is checked, not the original: it is what the game will read.
         if (-not (Test-FileSum $file $Sums[$name])) {
             throw "$Earlier has a changed $name, which this update needs. Install the whole city instead."
         }
     }
 }
 
-function Expand-FromUpdate([string]$Path, $Update, [string]$Data, [string]$Folder, [string]$Release) {
+function Test-Listed([string]$Path, $File) {
+    return (Get-Item -LiteralPath $Path).Length -eq $File.Size -and (Test-FileSum $Path $File.Sum)
+}
+
+function Assert-ListedUpdate([string]$Path, $Update) {
+    Write-Host "install-city: checking $Path"
+    if (-not (Test-Listed $Path $Update)) {
+        throw "$Path is not the update that tools\city_updates.txt lists. Download it again."
+    }
+}
+
+function Expand-FromUpdate([string]$Path, [string]$Earlier, [string]$Folder, [string]$Release, [string]$Take) {
+    Write-Host 'install-city: unpacking the update'
+    $shipped = @{}
+    foreach ($name in Expand-Release $Path $Folder $Release 'update') { $shipped[$name] = $true }
+    Write-Host 'install-city: adding what did not change and checking every file'
+    $city = Join-Path $Folder $Release
+    $sums = Read-CitySums $city
+    Assert-UpdateContents $city $sums $shipped
+    $unchanged = @($sums.Keys | Where-Object { -not $shipped.ContainsKey($_) } | Sort-Object)
+    Add-FromEarlier $Earlier $city $sums $unchanged $Take
+}
+
+function Expand-FromInstalled([string]$Path, $Update, [string]$Data, [string]$Folder, [string]$Release) {
     $earlier = Join-Path $Data $Update.From
     if (-not (Test-RealFolder $earlier)) {
         throw "this update needs $($Update.From) in $Data. Install the whole city instead."
     }
-    Write-Host "install-city: checking $Path"
-    if ((Get-Item -LiteralPath $Path).Length -ne $Update.Size -or
-        -not (Test-FileSum $Path $Update.Sum)) {
-        throw "$Path is not the update that tools\city_updates.txt lists. Download it again."
+    Assert-ListedUpdate $Path $Update
+    Expand-FromUpdate $Path $earlier $Folder $Release 'Copy-Item'
+}
+
+function Expand-FromBase([string]$Path, [string]$BasePath, $Listed, [string]$Folder, [string]$Release) {
+    Assert-ListedUpdate $Path $Listed.Update
+    Write-Host "install-city: checking $BasePath"
+    if (-not (Test-Listed $BasePath $Listed)) {
+        throw "$BasePath is not the archive of $($Listed.Release) that tools\city_archive.txt lists. Download it again."
     }
-    Write-Host "install-city: unpacking the update from $($Update.From)"
-    $shipped = @{}
-    foreach ($name in Expand-Update $Path $Folder $Release) { $shipped[$name] = $true }
-    Write-Host "install-city: copying what did not change from $earlier and checking every file"
-    $city = Join-Path $Folder $Release
-    $sums = Read-CitySums $city
-    Assert-UpdateContents $city $sums $shipped
-    Copy-FromEarlier $earlier $city $sums @($sums.Keys | Where-Object { -not $shipped.ContainsKey($_) } | Sort-Object)
+    Write-Host "install-city: unpacking $($Listed.Release)"
+    Expand-Release $BasePath $Folder $Listed.Release 'base archive' | Out-Null
+    Expand-FromUpdate $Path (Join-Path $Folder $Listed.Release) $Folder $Release 'Move-Item'
 }
 
 # ---- A whole city ----
@@ -217,8 +278,13 @@ if ($Target) {
     exit 0
 }
 $updateList = Join-Path $PSScriptRoot 'city_updates.txt'
+$archiveList = Join-Path $PSScriptRoot 'city_archive.txt'
 if ($Updates) {
     Read-Updates $updateList $release | Where-Object { Test-RealFolder (Join-Path $data $_.From) }
+    exit 0
+}
+if ($Base) {
+    Read-Base $archiveList @(Read-Updates $updateList $release)
     exit 0
 }
 if (-not $Archive) {
@@ -234,13 +300,24 @@ if (Test-Path -LiteralPath $cityFolder) {
 }
 if (-not (Test-Path -LiteralPath $Archive)) { throw "no archive at $Archive" }
 $Archive = (Resolve-Path -LiteralPath $Archive).ProviderPath
-$update = Read-Updates $updateList $release | Where-Object { $_.Name -eq (Split-Path -Leaf $Archive) }
+$steps = @(Read-Updates $updateList $release)
+$update = $steps | Where-Object { $_.Name -eq (Split-Path -Leaf $Archive) }
+if ($BaseArchive) {
+    # Not named $base: PowerShell ignores case, so that would be the -Base switch.
+    $listedBase = Read-Base $archiveList $steps
+    if (-not $update -or -not $listedBase -or $update.From -ne $listedBase.Release) {
+        throw '-BaseArchive goes with the update from the base city that tools\city_archive.txt names.'
+    }
+    if (-not (Test-Path -LiteralPath $BaseArchive)) { throw "no archive at $BaseArchive" }
+    $BaseArchive = (Resolve-Path -LiteralPath $BaseArchive).ProviderPath
+}
 
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 # Unpacked beside its final place, so that the last step is one rename.
 $unpacked = Join-Path $data ('.install-city.' + [guid]::NewGuid())
 try {
-    if ($update) { Expand-FromUpdate $Archive $update $data $unpacked $release }
+    if ($BaseArchive) { Expand-FromBase $Archive $BaseArchive $listedBase $unpacked $release }
+    elseif ($update) { Expand-FromInstalled $Archive $update $data $unpacked $release }
     else { Expand-Whole $Archive $unpacked $release }
     # Move-Item would put the city inside a folder that appeared meanwhile.
     if (Test-Path -LiteralPath $cityFolder) {
