@@ -40,6 +40,13 @@ const RUN: f32 = 0.675;
 const ROLL: f32 = 1.125;
 const WAIT: Duration = Duration::from_secs(30);
 
+impl Ground {
+    /// The standing walker used by the tile fixtures.
+    pub(in super::super) fn hold_around(&mut self, feet: Vec3, heading: Vec2) {
+        self.hold_for_walker(feet, heading, BODY.radius_m);
+    }
+}
+
 const HOME: Cell = Cell { east: 0, south: 0 };
 const EAST: Cell = Cell { east: 1, south: 0 };
 const HOME_TILE: Tile = Tile::Cell(HOME);

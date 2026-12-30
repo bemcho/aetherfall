@@ -278,14 +278,14 @@ impl Ground {
 
     /// Called once a picture. Never waits: takes a read that has finished, lets go of the stone
     /// far from `feet` and starts the next read, one at a time.
-    pub(super) fn hold_around(&mut self, feet: Vec3, heading: Vec2) {
+    pub(super) fn hold_for_walker(&mut self, feet: Vec3, heading: Vec2, reach: f32) {
         self.take_the_finished_read();
         let Some(under) = self.cell_of(feet) else {
             return;
         };
         // After the take, so that what arrives too late is let go at once.
         self.keep_near(feet, under, &[]);
-        let houses = self.houses_round(feet);
+        let houses = self.houses_round(feet, reach);
         self.change_houses(&houses);
         if self.coming.is_none() {
             self.coming = self
@@ -294,8 +294,8 @@ impl Ground {
         }
     }
 
-    /// As `hold_around`, for a line of sight that ends at the first of `places`: its tiles are read
-    /// in that order, then those round its end, where a walk may begin.
+    /// Read the tiles along the line of sight in the order of `places`,
+    /// then the neighbours of the first point, where a walk may begin.
     pub(super) fn hold_in_sight(&mut self, places: &[Vec3]) {
         self.take_the_finished_read();
         let Some((&end, under)) = places
@@ -346,11 +346,14 @@ impl Ground {
 
     /// The houses that the stone shall have while the walker is at `feet`: a house that they stand
     /// in or close by neither comes nor goes. Its walls would hold them fast, or its floor be gone.
-    fn houses_round(&self, feet: Vec3) -> Vec<Vec3> {
+    fn houses_round(&self, feet: Vec3, reach: f32) -> Vec<Vec3> {
         let Some(greenhouse) = &self.greenhouse else {
             return Vec::new();
         };
-        let stays_as_it_is = |plot: Vec3| greenhouse.is_within(plot, feet, self.border_units);
+        // When lying down, `feet` is the body's middle. Its head and
+        // heels can reach past the tile border. Both lengths are city units.
+        let clearance = self.border_units.max(reach);
+        let stays_as_it_is = |plot: Vec3| greenhouse.is_within(plot, feet, clearance);
         let gone = self
             .solid_houses
             .iter()
