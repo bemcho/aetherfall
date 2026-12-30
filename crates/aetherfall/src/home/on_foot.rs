@@ -175,6 +175,10 @@ impl OnFoot {
         let facing = walker.facing + turned_rad;
         match walker.posture {
             walker::Posture::Standing | walker::Posture::Crouched => {}
+            walker::Posture::Rolling(mut roll) => {
+                roll.goes_round(turned_rad);
+                walker.posture = walker::Posture::Rolling(roll);
+            }
             walker::Posture::Lying(_) => {
                 match crawl::room_to_lie(feet, facing, solid, &self.rules) {
                     Some(lying) => walker.posture = walker::Posture::Lying(lying),
@@ -182,7 +186,7 @@ impl OnFoot {
                     None => walker.posture = walker::Posture::Crouched,
                 }
             }
-            _ => return,
+            walker::Posture::InTheAir(_) | walker::Posture::Climbing(_) => return,
         }
         walker.feet = feet;
         walker.facing = facing;

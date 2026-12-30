@@ -66,6 +66,11 @@ impl Roll {
         direction_of(self.yaw) * step.metres
     }
 
+    /// The floor under it has turned, and the way of the roll with it.
+    pub(super) fn goes_round(&mut self, turned_rad: f32) {
+        self.yaw += turned_rad;
+    }
+
     /// Something stands in the way.
     pub(super) fn stop(&mut self) {
         self.stopped = true;

@@ -5,10 +5,16 @@
 use std::time::Duration;
 
 use bevy::{state::app::StatesPlugin, time::TimeUpdateStrategy};
-use gt_collision::SolidMesh;
+use gt_collision::{RollDirection, SolidMesh};
 
 use super::{
-    super::{crawl::room_to_lie, jump::Jump, stone::Footing, walker::Posture},
+    super::{
+        crawl::room_to_lie,
+        jump::Jump,
+        roll::Roll,
+        stone::Footing,
+        walker::{ANY_VELOCITY, Posture, Steering},
+    },
     *,
 };
 use crate::home::{layout::builtin_table, text::HomeText};
@@ -118,6 +124,24 @@ impl Trip {
         let way = ALONG * pace * seconds;
         self.walk.walker.step(&solid, way, &rules, seconds);
         self.solids.settle();
+    }
+
+    /// One picture with the keys let go, through the walk's own keys and pace.
+    fn unkeyed(&mut self, seconds: f32) {
+        self.shift(seconds);
+        let solid = self.solids.around(self.walk.feet(), &self.stone);
+        self.walk.go_along(&solid);
+        let (rules, keys) = (self.walk.rules, Steering::default());
+        let walker = &mut self.walk.walker;
+        walker.follow_keys(keys, 0., &solid, &rules);
+        let way = walker.pace(keys, 0., ANY_VELOCITY, &rules, seconds);
+        walker.step(&solid, way, &rules, seconds);
+        self.solids.settle();
+    }
+
+    fn rolls(&mut self, direction: RollDirection) {
+        self.walk.walker.facing = ahead();
+        self.walk.walker.posture = Posture::Rolling(Roll::new(direction, ahead()));
     }
 
     fn step(&mut self, pace: f32) {
@@ -323,6 +347,79 @@ fn a_real_drop_of_five_metres_beside_the_lift_still_ends_in_a_roll() {
                 _ => false,
             };
             assert!(is_right, "{drop_m} m at {hz}: {posture:?}");
+        }
+    }
+}
+
+#[test]
+fn a_roll_against_the_moving_cars_walls_ends_on_its_floor() {
+    for hz in [20_u16, 60, 144] {
+        for goes_up in [false, true] {
+            for direction in RollDirection::ALL {
+                let case = format!("{direction:?} at {hz}, up: {goes_up}");
+                let mut trip = Trip::in_the_car();
+                if goes_up {
+                    trip.go(0., 14.);
+                    trip.go_to(12.);
+                    trip.go_to(0.);
+                }
+                trip.go(0., 5.);
+                assert!((BOTTOM + 1. ..TOP - 1.).contains(&trip.floor()), "{case}");
+                trip.rolls(direction);
+                // The car is too small for a whole roll, so a wall stops each. Then nobody presses
+                // a key until the car has arrived.
+                for picture in 0..14 * hz {
+                    trip.unkeyed(1. / f32::from(hz));
+                    let off = (trip.height() - trip.floor()).abs();
+                    assert!(off < 0.01, "{case}, picture {picture}: {off} off");
+                    assert!(trip.along().abs() < SHAFT, "{case}: {}", trip.along());
+                }
+                assert_eq!(trip.walk.walker.posture, Posture::Standing, "{case}");
+                trip.assert_at(if goes_up { TOP } else { BOTTOM });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_roll_asked_for_in_a_jump_ends_on_the_cars_floor() {
+    for hz in [20_u16, 60, 144] {
+        let mut trip = Trip::in_the_car();
+        trip.go(0., 5.);
+        trip.jumps(Vec2::ZERO);
+        if let Posture::InTheAir(jump) = &mut trip.walk.walker.posture {
+            jump.then_rolls = Some(RollDirection::Forward);
+        }
+        let mut has_rolled = false;
+        for _ in 0..2 * hz {
+            trip.unkeyed(1. / f32::from(hz));
+            let posture = trip.walk.walker.posture;
+            has_rolled |= matches!(posture, Posture::Rolling(_));
+            if !matches!(posture, Posture::InTheAir(_)) {
+                let off = (trip.height() - trip.floor()).abs();
+                assert!(off < 0.01, "{posture:?} at {hz}: {off} off");
+            }
+        }
+        assert!(has_rolled, "{hz}");
+        assert_eq!(trip.walk.walker.posture, Posture::Standing, "{hz}");
+    }
+}
+
+#[test]
+fn a_car_under_way_takes_nobody_who_rolls_on_the_street() {
+    for hz in [20_u16, 60, 144] {
+        for direction in [RollDirection::Forward, RollDirection::Back] {
+            let mut trip = Trip::from_the_street();
+            trip.go_to(-12.);
+            // It is below and comes up for the player.
+            trip.underside.lift = open_below();
+            trip.rolls(direction);
+            for _ in 0..2 * hz {
+                trip.unkeyed(1. / f32::from(hz));
+                trip.assert_at(TOP);
+            }
+            assert!((BOTTOM + 0.5..TOP).contains(&trip.floor()), "it rides");
+            assert_eq!(trip.walk.walker.posture, Posture::Standing);
         }
     }
 }
