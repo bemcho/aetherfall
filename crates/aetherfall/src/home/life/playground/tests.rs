@@ -7,6 +7,7 @@ use std::{
 
 use super::{shoves::Kind, *};
 use crate::home::{
+    art::city::INSTALLED,
     crowd::distance,
     layout::builtin_table,
     walkers::{
@@ -46,6 +47,7 @@ impl Stand {
             "yard-court-P4" => (Seesaw, [-309.0, -101.0], true),
             "04-P2-1" => (Roundabout, [-93.5, 110.5], false),
             "10-P2-1" => (Roundabout, [215.5, -87.5], false),
+            "05-P2-1" => (Roundabout, [-86.5, 165.0], false),
             _ => panic!("the city has no piece {name}"),
         };
         let seats = match kind {
@@ -226,14 +228,14 @@ impl Afternoon {
 }
 
 #[test]
-fn seven_groups_of_a_grown_person_and_children_use_eleven_pieces() {
+fn eight_groups_of_a_grown_person_and_children_use_twelve_pieces() {
     let afternoon = Afternoon::begins();
     let walkers = afternoon.walkers();
     let grown = walkers.iter().filter(|one| one.role == Role::Adult).count();
-    assert_eq!((afternoon.playgrounds.groups(), grown), (7, 7));
-    assert_eq!(walkers.len(), 7 + 17);
+    assert_eq!((afternoon.playgrounds.groups(), grown), (8, 8));
+    assert_eq!(walkers.len(), 8 + 20);
     // The two swings of a frame are two pieces.
-    assert_eq!(afternoon.playgrounds.pieces().len(), 11);
+    assert_eq!(afternoon.playgrounds.pieces().len(), 12);
     for walker in &walkers {
         let (group, place) = afternoon.playgrounds.place_of(walker.id).unwrap();
         assert_eq!(place == 0, walker.role == Role::Adult, "group {group}");
@@ -410,8 +412,8 @@ fn the_groups_come_after_everybody_and_move_nobody_of_the_streets() {
     let mut both =
         StreetLife::of(&table, &residents).with_playgrounds(PlayPlan::shipped(), &residents);
     let (people, groups) = (alone.headcount().people, alone.headcount().groups);
-    assert_eq!(both.headcount().people, people + 24);
-    assert_eq!(both.headcount().groups, groups + 7);
+    assert_eq!(both.headcount().people, people + 28);
+    assert_eq!(both.headcount().groups, groups + 8);
     assert_eq!(both.headcount().dogs, alone.headcount().dogs);
     for clock_s in [0.0, 10.0, 60.0] {
         alone.advance(clock_s);
@@ -427,8 +429,34 @@ fn the_groups_come_after_everybody_and_move_nobody_of_the_streets() {
     let parties = alone.parties_among(residents.people).count();
     let by_day: Vec<bool> = both.parties_among(residents.people).collect();
     let by_night: Vec<bool> = both.parties_among(residents.people / 5).collect();
-    assert_eq!(by_day[parties..], [true; 7]);
-    assert_eq!(by_night[parties..], [false; 7]);
+    assert_eq!(by_day[parties..], [true; 8]);
+    assert_eq!(by_night[parties..], [false; 8]);
+}
+
+/// A new city can have another floor there. Measure it again before the name changes.
+#[test]
+fn every_floor_of_a_groups_own_was_measured_in_the_installed_city() {
+    let plan = PlayPlan::shipped();
+    let floors: Vec<_> = plan
+        .groups
+        .iter()
+        .filter_map(|group| group.floor.as_ref())
+        .collect();
+    assert_eq!(floors.len(), 1);
+    for floor in floors {
+        assert_eq!(floor.measured_on, INSTALLED.folder_in_data);
+    }
+}
+
+#[test]
+fn a_floor_without_a_height_is_refused() {
+    let text = include_str!("../../../../../../data/home/playgrounds.ron");
+    let broken = text.replace("height_m: 9.65", "height_m: inf");
+    assert_ne!(broken, text);
+    assert!(matches!(
+        PlayPlan::parse(&broken),
+        Err(PlayPlanError::Floor { .. })
+    ));
 }
 
 #[test]

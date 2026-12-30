@@ -115,6 +115,8 @@ struct Group {
     minder: Walker,
     minds_at: Standing,
     children: Vec<Child>,
+    /// The height of their floor over the city's root, where the walk map has none for them.
+    floor_m: Option<f32>,
     plays: Vec<Play>,
     draw: Draw,
     /// How many visits it has begun.
@@ -177,6 +179,12 @@ impl Playgrounds {
             let place = usize::from(walker.0.checked_sub(group.minder.id.0)?);
             (place <= group.children.len()).then_some((index, place))
         })
+    }
+
+    /// The height over the city's root of the floor that this group alone stands on. None where the
+    /// walk map has their ground.
+    pub fn floor_m(&self, group: usize) -> Option<f32> {
+        self.groups[group].floor_m
     }
 
     pub fn moment(&self, (group, place): (usize, usize), clock_s: f32) -> Moment {
@@ -296,6 +304,7 @@ impl Group {
             minds_at: standing(0),
             minder,
             children: children.collect(),
+            floor_m: plan.floor.map(|floor| floor.height_m),
             plays: plan
                 .plays
                 .into_iter()

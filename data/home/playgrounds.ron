@@ -16,8 +16,13 @@
 // is no room to stand, and nobody gets on or off there.
 //
 // Places and gates measured on city r22 by reports/playground-visits/ways.py, every way
-// checked by plan_check.py there. The roundabout 05-P2-1 has no group:
-// the walk map has no ground within 18 units of it.
+// checked by plan_check.py there.
+//
+// `floor` is for a group beside a piece where the walk map has no ground: the height over the city's
+// root, in city units, of the level floor on which the whole group stands and walks. Nobody else
+// takes it. It holds for the one city it was `measured_on`. With every new city it has to be measured
+// and compared again (reports/playground-visits/top_05.py) before that name is changed; a test fails
+// until then.
 (
     // How long a group stays together between two visits to a piece.
     rests_s: (12, 40),
@@ -121,6 +126,23 @@
                     ),
                     (piece: "yard-court-P4", seat: 0, side: Opposite, way: [(-312.8, -94.0)]),
                 ]),
+            ],
+        ),
+        (
+            name: "roundabout behind the west garden",
+            at: (-85.5, 173.5),
+            children: 3,
+            // The floor there is from 9.65 to 9.66.
+            floor: Some((height_m: 9.65, measured_on: "release-2c4e6706-r22/city")),
+            plays: [
+                Roundabout((
+                    piece: "05-P2-1",
+                    middle: (-86.5, 165.0),
+                    walk: 5.4,
+                    // Room all round. The seam lies across from the group.
+                    open: (-90, 269),
+                    ways: [[(-85.1, 170.2)], [(-87.9, 170.2)]],
+                )),
             ],
         ),
     ],

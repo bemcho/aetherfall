@@ -2455,6 +2455,12 @@ impl StreetLife {
         self.playgrounds.as_ref()?.ride_of(walker, clock_s)
     }
 
+    /// The height over the root of the floor under `walker`, where their group has one of its own.
+    pub(super) fn own_floor_m(&self, walker: WalkerId) -> Option<f32> {
+        let (playgrounds, (group, _)) = self.play_place_of(walker)?;
+        playgrounds.floor_m(group)
+    }
+
     /// The children's group of `walker` and their place in it.
     fn play_place_of(&self, walker: WalkerId) -> Option<(&Playgrounds, (usize, usize))> {
         let playgrounds = self.playgrounds.as_ref()?;

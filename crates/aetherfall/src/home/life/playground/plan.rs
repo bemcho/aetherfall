@@ -33,7 +33,24 @@ pub(super) struct GroupPlan {
     pub name: String,
     pub at: Point,
     pub children: u8,
+    /// Where the walk map has no ground for them.
+    #[serde(default)]
+    pub floor: Option<OwnFloor>,
     pub plays: Vec<PlayPlace>,
+}
+
+/// The level floor of one group, measured in the city itself.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OwnFloor {
+    /// Over the city's root, in its units.
+    pub height_m: f32,
+    /// The folder of the city it was measured in. In another one it has to be measured again.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "a test compares it with the installed city")
+    )]
+    pub measured_on: String,
 }
 
 /// One thing that children do together, each on a seat.
@@ -248,6 +265,10 @@ pub enum PlayPlanError {
     NoWay {
         group: String,
     },
+    /// A floor at no height.
+    Floor {
+        group: String,
+    },
     /// A roundabout whose circle or whose open part is none, or with a gate where there is no room.
     Ring {
         group: String,
@@ -270,6 +291,7 @@ impl fmt::Display for PlayPlanError {
                 )
             }
             Self::NoWay { group } => write!(f, "a way of the group {group} has no point"),
+            Self::Floor { group } => write!(f, "the floor of the group {group} has no height"),
             Self::Ring { group, piece } => write!(
                 f,
                 "the group {group} cannot go round the roundabout {piece} as its circle says"
@@ -316,6 +338,11 @@ impl GroupPlan {
                 group: group(),
                 children: self.children,
             });
+        }
+        if let Some(floor) = &self.floor
+            && !floor.height_m.is_finite()
+        {
+            return Err(PlayPlanError::Floor { group: group() });
         }
         for play in &self.plays {
             let crew = play.crew();

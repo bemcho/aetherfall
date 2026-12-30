@@ -43,8 +43,8 @@ use clothes::{ClothesRules, CoatColour, Outfit};
 use figures::ResidentRules;
 use gives_way::{GivesWay, Player, Surroundings};
 use life::{
-    Activity, Headcount, LifeState, Moment, Role, StreetLife, Walker, crew_member, crew_state,
-    playground::PlayPlan,
+    Activity, Headcount, LifeState, Moment, Role, StreetLife, Walker, WalkerId, crew_member,
+    crew_state, playground::PlayPlan,
 };
 
 // The stair-street strips' height, `STAIR_STRIP_HEIGHT_M` in `scene.rs`.
@@ -454,12 +454,12 @@ fn place_street_walkers(
     >,
 ) {
     let table = &look.table;
-    let altitude_m = |at| walker_altitude_m(table, at, || STREET_TOP_M * streets.strip_rise(at));
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
         let planned = streets.moment(walker.id, clock.0);
         let moment = gives_way.beside(walker.id, planned, residents.pace_m_s);
         state.set_if_neq(moment.state);
-        let Some(altitude) = altitude_m(moment.at).or_else(|| altitude_m(planned.at)) else {
+        let places = [moment.at, planned.at];
+        let Some(altitude) = street_altitude_m(table, &streets, walker.id, places) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
@@ -484,6 +484,21 @@ fn place_street_walkers(
         };
         transform.set_if_neq(stood);
     }
+}
+
+/// The altitude of `walker`'s ground: that of their group's own floor, or else of the first of
+/// `places` with ground. None where there is none.
+fn street_altitude_m(
+    table: &TableLayout,
+    streets: &StreetLife,
+    walker: WalkerId,
+    places: [[f32; 2]; 2],
+) -> Option<f32> {
+    if let Some(floor_m) = streets.own_floor_m(walker) {
+        return Some(table.root_height_m() + floor_m);
+    }
+    let mut places = places.into_iter();
+    places.find_map(|at| walker_altitude_m(table, at, || STREET_TOP_M * streets.strip_rise(at)))
 }
 
 fn place_hall_walkers(
@@ -731,10 +746,7 @@ mod tests {
     use bevy::camera::CameraProjection;
     use gt_settings::SettingsOpen;
 
-    use super::{
-        life::{MAX_GROUP, WalkerId},
-        *,
-    };
+    use super::{life::MAX_GROUP, *};
     use crate::{
         home::{
             crowd::PhaseCounts, driver::HomeSpeed, ground::StreetGrid, home_app_mounting,

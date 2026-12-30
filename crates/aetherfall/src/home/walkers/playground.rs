@@ -171,10 +171,11 @@ mod tests {
         super::{
             figures::ResidentRules,
             life::{StreetLife, playground::PlayPlan},
+            street_altitude_m,
         },
         *,
     };
-    use crate::home::layout::builtin_table;
+    use crate::home::{ground::StreetGrid, layout::builtin_table};
 
     const CHILD: WalkerId = WalkerId(7);
     const OTHER: WalkerId = WalkerId(8);
@@ -208,6 +209,30 @@ mod tests {
             equipment.release(seat, CHILD);
             assert!(equipment.claim(seat, OTHER));
         }
+    }
+
+    /// The walk map of this table has no ground at all where people are asked about.
+    #[test]
+    fn only_the_group_with_its_own_floor_stands_where_the_walk_map_has_no_ground() {
+        const NOWHERE: [[f32; 2]; 2] = [[-85.5, 173.5], [-86.5, 170.2]];
+        const ON_THE_MAP: [f32; 2] = [0.5, 0.5];
+        let mut table = builtin_table();
+        table.street_grid = Some(StreetGrid::new([0, 0], 1, &[Some(2.0)]).unwrap());
+        let root = table.root_height_m();
+        let streets = streets();
+        let mut on_their_own_floor = 0;
+        for walker in streets.walkers() {
+            let altitude = |places| street_altitude_m(&table, &streets, walker.id, places);
+            if streets.own_floor_m(walker.id).is_some() {
+                on_their_own_floor += 1;
+                assert_eq!(altitude(NOWHERE), Some(root + 9.65));
+                assert_eq!(altitude([ON_THE_MAP; 2]), Some(root + 9.65));
+            } else {
+                assert_eq!(altitude(NOWHERE), None, "{:?}", walker.id);
+                assert_eq!(altitude([NOWHERE[0], ON_THE_MAP]), Some(root + 2.0));
+            }
+        }
+        assert_eq!(on_their_own_floor, 4);
     }
 
     #[test]
