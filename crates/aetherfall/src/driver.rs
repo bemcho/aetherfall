@@ -12,7 +12,7 @@ use std::{
 use af_bot::{Bot, BotRules};
 use af_home::rate::HomeSpeed;
 use af_sim::{
-    Action, Command, Seat, Sim, SimEvent, TICK_HZ, Tick,
+    Action, Command, Seat, Sim, SimEvent, SquadId, TICK_HZ, Tick,
     data::GameData,
     trace::{CommandLog, MatchSetup, Scenario, hash_line, hashes_text},
 };
@@ -137,14 +137,22 @@ pub struct SimEventMsg {
     pub known_to_human: bool,
 }
 
-fn event_known_to_human(
-    event: &SimEvent,
-    human: Seat,
-    visible_before_step: &std::collections::BTreeSet<af_sim::SquadId>,
-) -> bool {
+// Events can refer to squads removed by the step. Keep the pre-step IDs
+// in simulation order so membership needs no sort or per-tick tree.
+fn capture_visible(sim: &Sim, human: Seat, ids: &mut Vec<SquadId>) {
+    ids.clear();
+    ids.extend(
+        sim.squads()
+            .filter(|squad| sim.sees(human, squad.id))
+            .map(|squad| squad.id),
+    );
+    debug_assert!(ids.is_sorted());
+}
+
+fn event_known_to_human(event: &SimEvent, human: Seat, visible_before_step: &[SquadId]) -> bool {
     match event {
         SimEvent::VolleyFired { squad, .. } | SimEvent::SquadLost { squad, .. } => {
-            visible_before_step.contains(squad)
+            visible_before_step.binary_search(squad).is_ok()
         }
         SimEvent::UnderAttack { seat, .. } => *seat == human,
         _ => true,
@@ -362,8 +370,8 @@ fn step_match(
     tracing: Option<Res<crate::show::BattleTrace>>,
     opponent: Option<ResMut<Opponent>>,
     weighing: Option<ResMut<Weighing>>,
-    mut looks: MessageWriter<LookAt>,
-    mut events: MessageWriter<SimEventMsg>,
+    (mut looks, mut events): (MessageWriter<LookAt>, MessageWriter<SimEventMsg>),
+    mut visible_before_step: Local<Vec<SquadId>>,
 ) {
     // A battle that has ended stands still: no step, and nothing more goes into its log.
     if game.sim.outcome().is_some() {
@@ -427,11 +435,7 @@ fn step_match(
     }
 
     let commands = log.for_tick(tick);
-    let visible_before_step: std::collections::BTreeSet<_> = sim
-        .squads()
-        .filter(|squad| sim.sees(*human, squad.id))
-        .map(|squad| squad.id)
-        .collect();
+    capture_visible(sim, *human, &mut visible_before_step);
     let start = Instant::now();
     sim.step(commands);
     if let Some(mut weighing) = weighing {
@@ -621,7 +625,7 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{
-        Cell, Dest, IslandId, Layer, LossCause, Pos3, Refusal, SquadId,
+        Cell, Dest, IslandId, Layer, LossCause, Pos3, Refusal,
         hash::LAYOUT_VERSION,
         trace::{assert_lines_match, read_fixture, run_log},
     };
@@ -652,8 +656,27 @@ mod tests {
     }
 
     #[test]
+    fn pre_step_visibility_reuses_storage_without_leaking_the_previous_seat() {
+        let scratch = Scratch::new("driver-visible-ids");
+        let app = app(&scratch, &["--scenario", FIREFIGHT]);
+        let sim = &game(&app).sim;
+        let mut ids = Vec::with_capacity(sim.squads().count());
+        let storage = ids.as_ptr();
+        for seat in [Seat::West, Seat::East, Seat::West] {
+            capture_visible(sim, seat, &mut ids);
+            assert_eq!(storage, ids.as_ptr());
+            for squad in sim.squads() {
+                assert_eq!(
+                    ids.binary_search(&squad.id).is_ok(),
+                    sim.sees(seat, squad.id)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn volley_logging_requires_pre_step_visibility() {
-        let visible = std::collections::BTreeSet::from([SquadId(1)]);
+        let visible = [SquadId(1)];
         let volley = |squad| SimEvent::VolleyFired {
             squad,
             target: af_sim::Target::Squad(SquadId(2)),
@@ -672,7 +695,7 @@ mod tests {
 
     #[test]
     fn squad_loss_logging_requires_pre_step_visibility_for_every_cause() {
-        let visible = std::collections::BTreeSet::from([SquadId(1)]);
+        let visible = [SquadId(1)];
         for cause in [
             LossCause::Combat,
             LossCause::Flood,
@@ -698,7 +721,7 @@ mod tests {
 
     #[test]
     fn event_logging_keeps_public_state_and_human_attack_diagnostics() {
-        let visible = std::collections::BTreeSet::new();
+        let visible = [];
         let human_attack = SimEvent::UnderAttack {
             seat: Seat::West,
             what: af_sim::Target::Squad(SquadId(1)),
