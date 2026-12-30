@@ -406,12 +406,15 @@ fn send_the_choice(
 /// Months at a Trial, for the tests of every screen that shows one.
 #[cfg(test)]
 pub(crate) mod trial_homes {
-    use af_cards::use_row::Area;
+    use af_cards::{pack::builtin_slice, use_row::Area};
     use af_home::{
         ids::BenchId,
         jobs::JobChoice,
         sim::HomeSim,
-        testkit::{act_accepted, from_state, run_quietly_to_tick, state_of},
+        testkit::{
+            act_accepted, from_state, home, home_with, run_quietly_to_tick, run_to_tick,
+            start_day1, state_of,
+        },
         time::{dawn_of, dusk_of},
     };
 
@@ -430,7 +433,15 @@ pub(crate) mod trial_homes {
 
     /// Storm Salt at its Trial on the morning of the Call, day 15.
     pub(crate) fn trial_and_call_sim() -> HomeSim {
-        let mut sim = staged_at(dusk_of(10) + 1);
+        // The travel tests reopen this Month through the normal launcher. Its card
+        // pack must match the one in the save, even before anyone asks a Question.
+        let mut sim = home_with(
+            HomeData::builtin().unwrap(),
+            home().setup().clone(),
+            Some(builtin_slice().unwrap()),
+        );
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dusk_of(10) + 1);
         act_accepted(&mut sim, HomeAction::FileTender { area: Area::Planet });
         run_quietly_to_tick(&mut sim, dawn_of(11) + 1);
         let storm_salt = HomeAction::Assign {
