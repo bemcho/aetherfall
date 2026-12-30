@@ -226,12 +226,21 @@ fn pull_up_at(
     let stone = app.world().resource::<Stone>();
     let mut deepest = 0_f32;
     for (seen, tick, palette) in worst {
-        let all = whole
+        let (all, index, point) = whole
             .placed(palette)
-            .map(|p| depth_in_stone(stone, p, ahead, feet.y, &rules))
-            .fold(0., f32::max);
+            .enumerate()
+            .map(|(i, p)| (depth_in_stone(stone, p, ahead, feet.y, &rules), i, p))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("the loaded skin has vertices");
+        let joint = strongest_joint(&whole, &whole.points[index]);
+        let name = app.world().get::<Name>(joint).expect("named skin joint");
+        let offset = (point - feet) / rules.scale.metres(1.);
+        let forward = offset.dot(ahead);
+        let side = offset.dot(Vec3::Y.cross(ahead));
         println!(
-            "PULL {source:?} {rate} Hz tick {tick}: sampled {seen:.4} m, all points {all:.4} m"
+            "PULL {source:?} {rate} Hz tick {tick}: sampled {seen:.4} m, all points {all:.5} m, \
+             joint {name}, vertex {index}, height {:.5}, ahead {forward:.5}, side {side:.5}, world {point:?}",
+            offset.y
         );
         deepest = deepest.max(all);
     }
@@ -257,6 +266,13 @@ fn pull_up_at(
 
 const LIMBS: [&str; 4] = ["left hand", "right hand", "left boot", "right boot"];
 
+fn strongest_joint(skin: &Soles, point: &Sample) -> Entity {
+    let strongest = (0..4)
+        .max_by(|&a, &b| point.weights[a].total_cmp(&point.weights[b]))
+        .expect("four joints");
+    skin.joints[usize::from(point.bones[strongest])].0
+}
+
 /// Which of `LIMBS` carries each point of `skin`, by the joint that pulls it
 /// hardest: a hand or foot, or a joint beyond one.
 fn limbs(world: &World, skin: &Soles) -> Vec<Option<usize>> {
@@ -280,12 +296,7 @@ fn limbs(world: &World, skin: &Soles) -> Vec<Option<usize>> {
     };
     skin.points
         .iter()
-        .map(|point| {
-            let strongest = (0..4)
-                .max_by(|&a, &b| point.weights[a].total_cmp(&point.weights[b]))
-                .expect("four joints");
-            limb_of(skin.joints[usize::from(point.bones[strongest])].0)
-        })
+        .map(|point| limb_of(strongest_joint(skin, point)))
         .collect()
 }
 
@@ -308,10 +319,38 @@ fn depth_in_stone(stone: &Stone, p: Vec3, ahead: Vec3, ground: f32, rules: &Walk
     if way < 1. {
         under.min(1. - way)
     } else if p.y < ground + m(0.3) {
-        under
+        // With no face ahead, only count a boot below the nearby ground.
+        // A coping over empty air can be the highest top on the first ray.
+        let low = ground + m(0.3);
+        stone
+            .floor(p.with_y(low), 0., low - p.y)
+            .map_or(0., |(floor, _)| rules.scale.real(floor - p.y).max(0.))
     } else {
         0.
     }
+}
+
+#[test]
+fn the_rail_coping_is_not_the_floor_under_a_boot() {
+    // The test wall starts 79 cm ahead. A thin stone cap projects 6 cm
+    // towards the walker, leaving air underneath it.
+    let mut faces = climb::obstacle(1.25, 1., 0.);
+    faces.push([
+        Vec3::new(-1., 1.25, -0.73),
+        Vec3::new(1., 1.25, -0.73),
+        Vec3::new(0., 1.25, -0.90),
+    ]);
+    let stone = climb::stone(&faces);
+    let rules = WalkRules::in_metres();
+    let depth = |y| depth_in_stone(&stone, Vec3::new(0., y, -0.76), Vec3::NEG_Z, 0., &rules);
+    assert_eq!(depth(0.12), 0., "open air under the coping");
+    assert!(
+        (depth(-0.05) - 0.05).abs() < 0.0001,
+        "boot sunk 5 cm into the paving"
+    );
+    // A real face still counts, even when the point is far below the top.
+    let inside = depth_in_stone(&stone, Vec3::new(0., 0.12, -0.84), Vec3::NEG_Z, 0., &rules);
+    assert!((0.049..0.053).contains(&inside), "{inside}");
 }
 
 fn feet_under(stone: &Stone, focus: Vec3, rules: &WalkRules) -> Vec3 {
