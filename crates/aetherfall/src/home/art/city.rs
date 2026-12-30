@@ -157,6 +157,16 @@ pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
 
 /// The release the game checks and shows.
 const INSTALLED_ART: &ArtPins<'static> = &INSTALLED.art;
+
+impl CityRelease<'_> {
+    /// The release alone, such as `release-2c4e6706-r22`.
+    fn name(&self) -> &str {
+        self.folder_in_data
+            .split_once('/')
+            .map_or(self.folder_in_data, |(name, _)| name)
+    }
+}
+
 /// The asset source the city's files load from.
 pub(super) const SOURCE: &str = "city";
 /// The asset source the gardens release's files load from, rooted at its folder.
@@ -407,6 +417,8 @@ pub(crate) struct NewCity {
     phase: Phase,
     failure: Option<String>,
     reported_totals: Option<(u64, u64, u64)>,
+    /// Whether the log says that this release loaded. A return to Home warms it up again.
+    reported_loaded: bool,
     parts: Vec<Part>,
     /// The SHA-256 of each checked part's file, by the part's name.
     digests: BTreeMap<String, String>,
@@ -538,6 +550,7 @@ impl NewCity {
             phase: Phase::Idle,
             failure: None,
             reported_totals: None,
+            reported_loaded: false,
             parts: Vec::new(),
             digests: BTreeMap::new(),
             shared_maps: Vec::new(),
@@ -651,6 +664,7 @@ impl NewCity {
         let message = format!(
             "Rock City unavailable\n\n{folder}\n{problem}\n\n{advice}\n\nPress F12 to quit."
         );
+        info!("City release {}: not loaded", INSTALLED.name());
         warn!("Home: city unavailable reason={reason}");
         warn!("{message}");
         self.failure = Some(message);
@@ -825,6 +839,10 @@ impl NewCity {
         warm_up.step(progress.delta_s, !progress.quiet(), rules);
         if warm_up.settled() < rules.settle_s {
             return;
+        }
+        if !self.reported_loaded {
+            info!("City release {}: loaded", INSTALLED.name());
+            self.reported_loaded = true;
         }
         if progress.held {
             self.hold();
