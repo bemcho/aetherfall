@@ -4,6 +4,10 @@
 use std::fmt;
 
 /// Whoever can hold a place.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the city's children take it up next")
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::home) enum Actor {
     Player,
@@ -67,10 +71,6 @@ impl Seats {
     pub(super) fn holder(&self, seat: usize) -> Option<Actor> {
         self.0.get(seat).copied().flatten()
     }
-
-    pub(super) fn first_free(&self) -> Option<usize> {
-        self.0.iter().position(Option::is_none)
-    }
 }
 
 #[cfg(test)]
@@ -89,9 +89,9 @@ mod tests {
             Err(SeatRefused::TakenBy(CHILD))
         );
         assert_eq!(seats.holder(0), Some(CHILD));
-        assert_eq!(seats.first_free(), Some(1));
+        assert_eq!(seats.holder(1), None);
         assert_eq!(seats.claim(1, Actor::Player), Ok(()));
-        assert_eq!(seats.first_free(), None);
+        assert_eq!(seats.holder(1), Some(Actor::Player));
     }
 
     #[test]

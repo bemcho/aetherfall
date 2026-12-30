@@ -7,16 +7,10 @@
 //! - **Its distance** is measured to the piece's own middle, so its reach is counted in.
 //! - **`gt_*`.** None fits: the template has no levels by distance.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pieces' nodes and the walk take it up next")
-)]
 mod motion;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the walk and the city's children take it up next")
-)]
-mod seats;
+pub(in crate::home) mod pieces;
+pub(in crate::home) mod play;
+pub(in crate::home) mod seats;
 
 use super::levels::{Family, Level};
 

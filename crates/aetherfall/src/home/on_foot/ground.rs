@@ -28,7 +28,9 @@ pub(super) mod tests;
 mod water;
 
 use super::{
-    super::art::{city, greenhouse as drawn_greenhouse},
+    super::art::{
+        city, greenhouse as drawn_greenhouse, people_places::pieces::is_of_a_moving_part,
+    },
     indoors::Indoors,
 };
 use greenhouse::{Built, Greenhouse, GreenhouseEntry};
@@ -1004,6 +1006,7 @@ fn read_tile(
     built: Option<&Built>,
 ) -> Result<TileGeometry, GroundError> {
     let mut faces = read_faces(source, register, root)?;
+    faces.retain(|&face| !is_of_a_moving_part(face, root));
     if let Some(built) = built {
         let stone = built.faces(register);
         faces.extend(stone.map_err(|error| GroundError::Greenhouse(Box::new(error)))?);

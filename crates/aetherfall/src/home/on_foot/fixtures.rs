@@ -1,0 +1,691 @@
+//! What moves in the city and must stop or carry a body: boxes whose owners say anew where they are
+//! whenever they move. The stone knows nothing of them, so the walk and the camera ask here as well.
+//!
+//! - **A box** may turn about the upright axis and lean about one level axis. Seen from above it is
+//!   then always a rectangle, which is all that a standing body is held by.
+//! - **Nobody is caught.** Whoever is in a box can go any way that does not lead deeper into it.
+//! - **`gt_*`.** `gt_collision` holds the city's triangles, which do not move. Its pillars stand
+//!   upright on flat ground. Neither leans or carries.
+
+use std::collections::BTreeMap;
+
+use bevy::prelude::*;
+use gt_collision::{BodySize, Flown, StepLimits, Stepped, Support};
+
+use super::stone::{ClimbCheck, Footing, Stone};
+
+/// Way that is lost by rounding far from the city's middle, in city units.
+const ROUNDING: f32 = 2e-4;
+/// The longest piece of a way, as a share of the body's radius.
+const PIECE: f32 = 0.5;
+/// How often a way is turned along the boxes it meets, as in a corner of two.
+const TURNS: usize = 3;
+/// A box that leans more than this has no top to stand on.
+const LEANS_TOO_MUCH: f32 = 0.7;
+/// A body whose middle is nearer to a box than this share of its radius does not fit there.
+const TOUCHES: f32 = 0.8;
+/// What is farther from a body than this is not asked, in city units.
+const NEAR: f32 = 12.;
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::home) struct MovingBox {
+    /// Its middle and turn, in the world. The scale is 1.
+    pub(in crate::home) placed: Transform,
+    /// Half its size, in city units.
+    pub(in crate::home) half: Vec3,
+    /// Of its middle, in city units a second.
+    pub(in crate::home) velocity: Vec3,
+    /// About the world's upright axis.
+    pub(in crate::home) spin_rad_s: f32,
+    /// Whether a body stands on its top and goes along.
+    pub(in crate::home) carries: bool,
+}
+
+/// How near a box is, and which way leads off it. Less than 0 within it.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::home) struct Gap {
+    pub(in crate::home) units: f32,
+    pub(in crate::home) out: Vec2,
+}
+
+impl MovingBox {
+    fn is_near(&self, at: Vec3) -> bool {
+        self.placed.translation.distance(at) < NEAR + self.half.max_element()
+    }
+
+    /// The level axis it leans about, or any if it stands upright.
+    fn level_axis(&self) -> Vec2 {
+        let (right, ahead) = (
+            self.placed.rotation * Vec3::X,
+            self.placed.rotation * Vec3::Z,
+        );
+        let level = if right.y.abs() <= ahead.y.abs() {
+            right
+        } else {
+            ahead
+        };
+        level.xz().normalize_or(Vec2::X)
+    }
+
+    /// How far it reaches from its middle along `way`.
+    fn reach(&self, way: Vec3) -> f32 {
+        [Vec3::X, Vec3::Y, Vec3::Z]
+            .map(|axis| (self.placed.rotation * axis).dot(way).abs() * self.half.dot(axis))
+            .iter()
+            .sum()
+    }
+
+    /// Between the place and the rectangle that the box is from above.
+    pub(in crate::home) fn gap(&self, at: Vec2) -> Gap {
+        let along = self.level_axis();
+        let across = along.perp();
+        let reach = |way: Vec2| self.reach(Vec3::new(way.x, 0., way.y));
+        let half = Vec2::new(reach(along), reach(across));
+        let off = at - self.placed.translation.xz();
+        let off = Vec2::new(off.dot(along), off.dot(across));
+        let past = off.abs() - half;
+        let outside = past.max(Vec2::ZERO);
+        let side = |value: f32| if value < 0. { -1. } else { 1. };
+        let (units, out) = if outside == Vec2::ZERO {
+            if past.x > past.y {
+                (past.x, Vec2::X * side(off.x))
+            } else {
+                (past.y, Vec2::Y * side(off.y))
+            }
+        } else {
+            let sides = Vec2::new(side(off.x), side(off.y));
+            (outside.length(), outside.normalize() * sides)
+        };
+        Gap {
+            units,
+            out: along * out.x + across * out.y,
+        }
+    }
+
+    /// The height of its top at a place over it.
+    pub(in crate::home) fn top_at(&self, at: Vec2) -> Option<f32> {
+        let up = self.placed.rotation * Vec3::Y;
+        if up.y < LEANS_TOO_MUCH || self.gap(at).units > 0. {
+            return None;
+        }
+        let top = self.placed.translation + up * self.half.y;
+        Some(top.y - (at - top.xz()).dot(up.xz()) / up.y)
+    }
+
+    /// Whether a body is as high as it, and does not merely step on its top.
+    pub(in crate::home) fn is_beside(&self, feet: Vec3, body: BodySize, step_up: f32) -> bool {
+        let middle = self.placed.translation.y;
+        let reach = self.reach(Vec3::Y);
+        let top = self
+            .top_at(self.nearest(feet.xz()))
+            .filter(|_| self.carries)
+            .map_or(middle + reach, |top| top - step_up);
+        feet.y + ROUNDING < top && feet.y + body.height_m > middle - reach
+    }
+
+    /// The place on it that is nearest to `at`, seen from above.
+    fn nearest(&self, at: Vec2) -> Vec2 {
+        let Gap { units, out } = self.gap(at);
+        // A little further in, or the rounding leaves it outside.
+        at - out * (units.max(0.) + 0.001)
+    }
+
+    /// Where it has taken what stood at `at` on it `seconds` ago.
+    fn taken_along(&self, at: Vec3, seconds: f32) -> Vec3 {
+        let middle = self.placed.translation;
+        let arm = at - (middle - self.velocity * seconds);
+        middle + Quat::from_rotation_y(self.spin_rad_s * seconds) * arm
+    }
+
+    /// As `SolidMesh::ball_way`. A ball that starts in it goes on.
+    fn ball_way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
+        let into_it = self.placed.rotation.inverse();
+        let from = into_it * (from - self.placed.translation);
+        let way = into_it * (to - self.placed.translation) - from;
+        let half = self.half + Vec3::splat(radius);
+        if from.abs().cmple(half).all() {
+            return 1.;
+        }
+        let (mut enters, mut leaves) = (0_f32, 1_f32);
+        for ((from, way), half) in from
+            .to_array()
+            .into_iter()
+            .zip(way.to_array())
+            .zip(half.to_array())
+        {
+            if way.abs() < f32::EPSILON {
+                if from.abs() > half {
+                    return 1.;
+                }
+                continue;
+            }
+            let (one, other) = ((-half - from) / way, (half - from) / way);
+            enters = enters.max(one.min(other));
+            leaves = leaves.min(one.max(other));
+        }
+        if enters <= leaves { enters } else { 1. }
+    }
+}
+
+/// Where a moving top has taken a body, and how far round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Carried {
+    pub(super) feet: Vec3,
+    pub(super) turned_rad: f32,
+}
+
+/// All moving boxes of the city, each with its owner.
+#[derive(Resource, Default)]
+pub(in crate::home) struct MovingSolids(BTreeMap<&'static str, Vec<MovingBox>>);
+
+impl MovingSolids {
+    /// Replaces the boxes of this owner. An empty list takes them away.
+    pub(in crate::home) fn set(&mut self, owner: &'static str, boxes: Vec<MovingBox>) {
+        if boxes.is_empty() {
+            self.0.remove(owner);
+        } else {
+            self.0.insert(owner, boxes);
+        }
+    }
+
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn near(&self, at: Vec3) -> impl Iterator<Item = &MovingBox> {
+        self.all().filter(move |one| one.is_near(at))
+    }
+
+    fn all(&self) -> impl Iterator<Item = &MovingBox> {
+        self.0.values().flatten()
+    }
+
+    /// As `SolidMesh::ball_way`.
+    pub(super) fn ball_way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
+        self.all()
+            .map(|one| one.ball_way(from, to, radius))
+            .fold(1., f32::min)
+    }
+
+    /// `solid` with the boxes that a body at `feet` could meet in this picture.
+    pub(super) fn around<'a, S>(&self, feet: Vec3, solid: &'a S) -> AmongMoving<'a, S> {
+        AmongMoving {
+            solid,
+            boxes: self
+                .all()
+                .filter(|one| one.is_near(feet))
+                .copied()
+                .collect(),
+        }
+    }
+}
+
+/// What a body stands on, with the moving boxes about it. Lives for one picture.
+pub(super) struct AmongMoving<'a, S> {
+    solid: &'a S,
+    boxes: Vec<MovingBox>,
+}
+
+impl<S: Footing> AmongMoving<'_, S> {
+    /// The highest moving top that a body whose feet are at `from_y` can stand on at a place.
+    fn top(&self, at: Vec2, from_y: f32, limits: StepLimits) -> Option<(f32, &MovingBox)> {
+        self.boxes
+            .iter()
+            .filter(|one| one.carries)
+            .filter_map(|one| Some((one.top_at(at)?, one)))
+            .filter(|(top, _)| (from_y - limits.down_m..=from_y + limits.up_m).contains(top))
+            .max_by(|(one, _), (other, _)| one.total_cmp(other))
+    }
+
+    /// Whoever stands on a moving top goes along with it. The boxes stand where the last `seconds`
+    /// have brought them, the feet still where they were. None for feet on the city's own stone.
+    pub(super) fn carried(&self, feet: Vec3, seconds: f32, limits: StepLimits) -> Option<Carried> {
+        // A plank that sinks leaves the feet behind by a little in each picture.
+        let close = StepLimits {
+            up_m: 0.25 * limits.up_m,
+            down_m: 0.25 * limits.down_m,
+            ..limits
+        };
+        let (_, under) = self.top(feet.xz(), feet.y, close)?;
+        let to = under.taken_along(feet, seconds);
+        Some(Carried {
+            feet: to.with_y(under.top_at(to.xz()).unwrap_or(to.y)),
+            turned_rad: under.spin_rad_s * seconds,
+        })
+    }
+
+    fn beside(
+        &self,
+        feet: Vec3,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> impl Iterator<Item = &MovingBox> {
+        self.boxes
+            .iter()
+            .filter(move |one| one.is_beside(feet, body, limits.up_m))
+    }
+
+    fn is_no_deeper(&self, from: Vec3, to: Vec2, body: BodySize, limits: StepLimits) -> bool {
+        self.beside(from, body, limits).all(|one| {
+            let before = one.gap(from.xz()).units - body.radius_m;
+            one.gap(to).units - body.radius_m >= before.min(0.) - ROUNDING
+        })
+    }
+
+    /// `along` as far as the boxes let it go, along the sides of those it meets.
+    fn way_past(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Vec2 {
+        let mut way = along;
+        for _ in 0..TURNS {
+            let mut met = None;
+            for one in self.beside(feet, body, limits) {
+                let before = (one.gap(feet.xz()).units - body.radius_m).min(0.);
+                let after = one.gap(feet.xz() + way);
+                let deeper = before - (after.units - body.radius_m);
+                if deeper > ROUNDING && met.is_none_or(|(most, _)| deeper > most) {
+                    met = Some((deeper, after.out));
+                }
+            }
+            let Some((deeper, out)) = met else {
+                return way;
+            };
+            way += out * deeper;
+        }
+        if self.is_no_deeper(feet, feet.xz() + way, body, limits) {
+            way
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    fn piece(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        let way = self.way_past(feet, along, body, limits);
+        let is_turned = way.distance(along) > ROUNDING;
+        let on_stone = self.solid.step(feet, way, body, limits);
+        let to = feet.xz() + way;
+        let on_top = |at: Vec2| self.top(at, feet.y, limits).map(|(top, _)| top);
+        // Over a shaft or high on a plank the stone has no floor to offer, only walls to mind.
+        if on_stone.blocked
+            && on_top(feet.xz()).is_some()
+            && let Some(top) = on_top(to)
+            && self
+                .solid
+                .is_clear(Vec3::new(to.x, top.max(on_stone.feet.y), to.y), body)
+        {
+            return Stepped {
+                feet: Vec3::new(to.x, top, to.y),
+                ground_normal: Vec3::Y,
+                blocked: is_turned,
+            };
+        }
+        if !self.is_no_deeper(feet, on_stone.feet.xz(), body, limits) {
+            return Stepped {
+                feet,
+                blocked: true,
+                ..on_stone
+            };
+        }
+        let landed = match on_top(on_stone.feet.xz()) {
+            Some(top) if top > on_stone.feet.y => Stepped {
+                feet: on_stone.feet.with_y(top),
+                ground_normal: Vec3::Y,
+                ..on_stone
+            },
+            _ => on_stone,
+        };
+        Stepped {
+            blocked: landed.blocked || is_turned,
+            ..landed
+        }
+    }
+}
+
+impl<S: Footing> Footing for AmongMoving<'_, S> {
+    fn meets_person(&self, from: Vec3, along: Vec2, body: BodySize) -> bool {
+        self.solid.meets_person(from, along, body)
+    }
+
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        if self.boxes.is_empty() {
+            return self.solid.step(feet, along, body, limits);
+        }
+        let pieces = (along.length() / (body.radius_m * PIECE)).ceil();
+        if !pieces.is_finite() {
+            return self.solid.step(feet, along, body, limits);
+        }
+        let pieces = pieces.max(1.);
+        let mut result = self.piece(feet, along / pieces, body, limits);
+        for _ in 1..pieces as u32 {
+            let next = self.piece(result.feet, along / pieces, body, limits);
+            result = Stepped {
+                blocked: result.blocked || next.blocked,
+                ..next
+            };
+        }
+        result
+    }
+
+    /// Past the boxes as on the ground, and down onto the tops that carry.
+    fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        if self.boxes.is_empty() || seconds <= 0. {
+            return self
+                .solid
+                .step_in_air(feet, velocity, gravity, seconds, body, limits);
+        }
+        // In the air no foot is lifted onto a top.
+        let in_the_air = StepLimits { up_m: 0., ..limits };
+        let along = velocity.xz() * seconds;
+        let way = self.way_past(feet, along, body, in_the_air);
+        let is_turned = way.distance(along) > ROUNDING;
+        let level = if is_turned {
+            way / seconds
+        } else {
+            velocity.xz()
+        };
+        let flown = self.solid.step_in_air(
+            feet,
+            Vec3::new(level.x, velocity.y, level.y),
+            gravity,
+            seconds,
+            body,
+            limits,
+        )?;
+        let flown = Flown {
+            met_wall: flown.met_wall || is_turned,
+            ..flown
+        };
+        let landed_on = self
+            .boxes
+            .iter()
+            .filter(|one| one.carries && flown.feet.y <= feet.y)
+            .filter_map(|one| one.top_at(flown.feet.xz()))
+            .filter(|top| (flown.feet.y..=feet.y + ROUNDING).contains(top))
+            .max_by(f32::total_cmp);
+        Some(match landed_on {
+            Some(top) => Flown {
+                feet: flown.feet.with_y(top),
+                velocity: flown.velocity.with_y(0.),
+                support: Support::Floor { normal: Vec3::Y },
+                seconds_left: 0.,
+                ..flown
+            },
+            None => flown,
+        })
+    }
+
+    /// A body that only touches a box still fits, or it could not stand up beside one.
+    fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
+        let overlaps = |one: &MovingBox| {
+            one.is_beside(feet, body, 0.) && one.gap(feet.xz()).units < TOUCHES * body.radius_m
+        };
+        !self.boxes.iter().any(overlaps) && self.solid.is_clear(feet, body)
+    }
+
+    fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
+        self.solid.is_in_deep_water(feet, limits)
+    }
+
+    fn climbing_stone(&self) -> Option<&Stone> {
+        self.solid.climbing_stone()
+    }
+
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize, check: ClimbCheck) -> bool {
+        self.boxes.iter().all(|one| {
+            let middle = Vec3::Y * (0.5 * body.height_m);
+            one.ball_way(from + middle, to + middle, body.radius_m) >= 1.
+        }) && self.solid.free_for_climb(from, to, body, check)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_4;
+
+    use super::*;
+
+    /// Open ground at the height 0 and none east of `edge`.
+    struct Ground {
+        edge: f32,
+    }
+
+    impl Footing for Ground {
+        fn step(&self, feet: Vec3, along: Vec2, _: BodySize, limits: StepLimits) -> Stepped {
+            let to = feet + Vec3::new(along.x, 0., along.y);
+            let has_floor = to.x < self.edge && feet.y <= limits.down_m;
+            Stepped {
+                feet: if has_floor { to.with_y(0.) } else { feet },
+                ground_normal: Vec3::Y,
+                blocked: !has_floor,
+            }
+        }
+
+        fn step_in_air(
+            &self,
+            feet: Vec3,
+            velocity: Vec3,
+            gravity: f32,
+            seconds: f32,
+            _: BodySize,
+            _: StepLimits,
+        ) -> Option<Flown> {
+            let velocity = velocity - Vec3::Y * gravity * seconds;
+            Some(Flown {
+                feet: feet + velocity * seconds,
+                velocity,
+                support: Support::Air,
+                met_wall: false,
+                met_roof: false,
+                seconds_left: 0.,
+            })
+        }
+
+        fn is_clear(&self, _: Vec3, _: BodySize) -> bool {
+            true
+        }
+
+        fn is_in_deep_water(&self, _: Vec3, _: StepLimits) -> bool {
+            false
+        }
+    }
+
+    const OPEN: Ground = Ground { edge: f32::MAX };
+    const BODY: BodySize = BodySize {
+        radius_m: 0.9,
+        height_m: 5.2,
+    };
+    const LIMITS: StepLimits = StepLimits {
+        up_m: 1.05,
+        down_m: 1.2,
+        steepest_rad: FRAC_PI_4,
+    };
+
+    fn wall() -> MovingBox {
+        MovingBox {
+            placed: Transform::from_xyz(5., 2., 0.),
+            half: Vec3::new(0.5, 2., 3.),
+            velocity: Vec3::ZERO,
+            spin_rad_s: 0.,
+            carries: false,
+        }
+    }
+
+    fn platform(height: f32) -> MovingBox {
+        MovingBox {
+            placed: Transform::from_xyz(0., height - 0.2, 0.),
+            half: Vec3::new(3., 0.2, 3.),
+            carries: true,
+            ..wall()
+        }
+    }
+
+    fn walk(boxes: &[MovingBox], ground: &Ground, mut feet: Vec3, along: Vec2) -> Stepped {
+        let mut solids = MovingSolids::default();
+        solids.set("test", boxes.to_vec());
+        let mut last = None;
+        for _ in 0..60 {
+            let stepped = solids
+                .around(feet, ground)
+                .step(feet, along / 60., BODY, LIMITS);
+            feet = stepped.feet;
+            last = Some(stepped);
+        }
+        last.unwrap()
+    }
+
+    #[test]
+    fn a_body_stops_at_a_box_and_slides_along_it() {
+        let stopped = walk(&[wall()], &OPEN, Vec3::ZERO, Vec2::new(10., 0.));
+        assert!(stopped.blocked);
+        assert!((stopped.feet.x - 3.6).abs() < 0.01, "{}", stopped.feet);
+
+        let slid = walk(&[wall()], &OPEN, Vec3::ZERO, Vec2::new(5., 2.));
+        assert!((slid.feet.x - 3.6).abs() < 0.01, "{}", slid.feet);
+        assert!((slid.feet.z - 2.).abs() < 0.05, "{}", slid.feet);
+    }
+
+    #[test]
+    fn whoever_is_in_a_box_gets_out_and_not_deeper() {
+        let inside = Vec3::new(4.2, 0., 0.);
+        let out = walk(&[wall()], &OPEN, inside, Vec2::new(-3., 0.));
+        assert!((out.feet.x - 1.2).abs() < 0.01, "{}", out.feet);
+        let deeper = walk(&[wall()], &OPEN, inside, Vec2::new(3., 0.));
+        assert!((deeper.feet.x - 4.2).abs() < 0.05, "{}", deeper.feet);
+    }
+
+    #[test]
+    fn a_box_overhead_or_underfoot_holds_nobody() {
+        let mut high = wall();
+        high.placed.translation.y = 8.;
+        let under = walk(&[high], &OPEN, Vec3::ZERO, Vec2::new(10., 0.));
+        assert!((under.feet.x - 10.).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_turned_box_is_as_wide_as_its_corner_reaches() {
+        let mut turned = wall();
+        turned.half = Vec3::new(1., 2., 1.);
+        turned.placed.rotation = Quat::from_rotation_y(FRAC_PI_4);
+        let gap = turned.gap(Vec2::new(0., 0.));
+        assert!((gap.units - (5. - 2_f32.sqrt())).abs() < 1e-3, "{gap:?}");
+        assert!(gap.out.distance(Vec2::NEG_X) < 1e-3, "{gap:?}");
+    }
+
+    #[test]
+    fn a_low_top_is_stepped_on_and_a_high_one_is_not() {
+        let start = Vec3::new(-6., 0., 0.);
+        let on = walk(&[platform(1.)], &OPEN, start, Vec2::new(6., 0.));
+        assert!((on.feet.y - 1.).abs() < 1e-3, "{}", on.feet);
+        let beside = walk(&[platform(1.5)], &OPEN, start, Vec2::new(6., 0.));
+        assert_eq!(beside.feet.y, 0.);
+        assert!((beside.feet.x + 3.9).abs() < 0.01, "{}", beside.feet);
+    }
+
+    #[test]
+    fn over_a_shaft_the_cabins_floor_carries_and_ends() {
+        let shaft = Ground { edge: -10. };
+        let cabin = [platform(0.)];
+        let there = walk(&cabin, &shaft, Vec3::ZERO, Vec2::new(2., 0.));
+        assert!((there.feet.x - 2.).abs() < 0.01 && !there.blocked);
+        let end = walk(&cabin, &shaft, Vec3::ZERO, Vec2::new(9., 0.));
+        assert!(end.blocked && end.feet.x <= 3.01, "{}", end.feet);
+    }
+
+    #[test]
+    fn a_leaning_top_is_as_high_as_it_is_there() {
+        let mut plank = platform(1.);
+        plank.placed.rotation = Quat::from_rotation_z(0.1);
+        let [low, high] = [-2., 2.].map(|x| plank.top_at(Vec2::new(x, 0.)).unwrap());
+        assert!((high - low - 4. * 0.1_f32.tan()).abs() < 1e-3);
+        assert_eq!(plank.top_at(Vec2::new(4., 0.)), None);
+    }
+
+    #[test]
+    fn a_top_that_turns_takes_a_body_round_with_it() {
+        let mut deck = platform(0.7);
+        deck.spin_rad_s = 0.5;
+        let mut solids = MovingSolids::default();
+        solids.set("deck", vec![deck]);
+        let mut feet = Vec3::new(2., 0.7, 0.);
+        for _ in 0..600 {
+            let carried = solids.around(feet, &OPEN).carried(feet, 0.01, LIMITS);
+            feet = carried.unwrap().feet;
+        }
+        let expected = Quat::from_rotation_y(3.) * Vec3::X * 2. + Vec3::Y * 0.7;
+        assert!(feet.distance(expected) < 1e-2, "{feet}");
+        let on_the_ground = Vec3::new(2., 0., 0.);
+        let around = solids.around(on_the_ground, &OPEN);
+        assert_eq!(around.carried(on_the_ground, 0.01, LIMITS), None);
+    }
+
+    #[test]
+    fn a_cabin_takes_a_body_up_and_down_with_it() {
+        for speed in [6., -6.] {
+            let mut solids = MovingSolids::default();
+            let mut feet = Vec3::ZERO;
+            for picture in 1..=120 {
+                let mut cabin = platform(speed * picture as f32 / 60.);
+                cabin.velocity = Vec3::Y * speed;
+                solids.set("cabin", vec![cabin]);
+                let around = solids.around(feet, &OPEN);
+                feet = around.carried(feet, 1. / 60., LIMITS).unwrap().feet;
+            }
+            assert!((feet.y - 2. * speed).abs() < 1e-3, "{feet}");
+        }
+    }
+
+    #[test]
+    fn a_falling_body_lands_on_a_top_that_carries() {
+        let mut solids = MovingSolids::default();
+        solids.set("test", vec![platform(1.5)]);
+        let mut at = (Vec3::new(1., 4., 0.), Vec3::ZERO);
+        for _ in 0..200 {
+            let flown = solids
+                .around(at.0, &OPEN)
+                .step_in_air(at.0, at.1, 30., 1. / 60., BODY, LIMITS)
+                .unwrap();
+            if matches!(flown.support, Support::Floor { .. }) {
+                assert!((flown.feet.y - 1.5).abs() < 1e-3);
+                return;
+            }
+            at = (flown.feet, flown.velocity);
+        }
+        panic!("it fell through to {}", at.0);
+    }
+
+    #[test]
+    fn the_eyes_ball_stops_before_a_box_and_leaves_one() {
+        let mut solids = MovingSolids::default();
+        solids.set("test", vec![wall()]);
+        let way = |from: Vec3, to: Vec3| solids.ball_way(from, to, 0.5);
+        let through = way(Vec3::Y * 2., Vec3::new(10., 2., 0.));
+        assert!((through - 0.4).abs() < 1e-3, "{through}");
+        assert_eq!(way(Vec3::Y * 2., Vec3::new(0., 2., 9.)), 1.);
+        assert_eq!(way(Vec3::new(5., 2., 0.), Vec3::new(9., 2., 0.)), 1.);
+    }
+
+    #[test]
+    fn nobody_fits_into_a_box_but_beside_it() {
+        let mut solids = MovingSolids::default();
+        solids.set("test", vec![wall()]);
+        let fits = |x: f32| {
+            let feet = Vec3::new(x, 0., 0.);
+            solids.around(feet, &OPEN).is_clear(feet, BODY)
+        };
+        assert!(fits(3.6) && !fits(4.2) && !fits(5.));
+    }
+
+    #[test]
+    fn an_owner_replaces_only_its_own_boxes() {
+        let mut solids = MovingSolids::default();
+        solids.set("one", vec![wall()]);
+        solids.set("other", vec![wall(), wall()]);
+        solids.set("other", vec![wall()]);
+        assert_eq!(solids.all().count(), 2);
+        solids.set("one", Vec::new());
+        assert_eq!(solids.all().count(), 1);
+    }
+}

@@ -4,6 +4,7 @@ mod crawl;
 mod edge;
 mod eye;
 mod figure;
+pub(super) mod fixtures;
 pub(crate) mod footsteps;
 mod gate;
 mod great_hall;
@@ -41,7 +42,7 @@ use gt_settings::{Actions, Binding, Bindings, Dialog, ReduceMotion, SettingsSyst
 
 use super::{
     HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, LiveHint,
-    art::city,
+    art::{city, people_places::pieces::Passer},
     bench::BenchInView,
     city_ready,
     cover_map::CoverMap,
@@ -57,6 +58,7 @@ use crate::{
     widgets,
 };
 use crawl::Slope;
+use fixtures::{Carried, MovingSolids};
 #[cfg(test)]
 pub(super) use people::step_in_the_open;
 use people::{AmongPeople, People};
@@ -103,6 +105,40 @@ impl OnFoot {
             self.walker.velocity_m_s
         } else {
             Vec2::ZERO
+        }
+    }
+
+    /// The player as what moves in the city meets them. Nobody while they lie after a fall.
+    pub(super) fn passer(&self) -> Option<Passer> {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.walker.balance.down() {
+            return None;
+        }
+        let rules = &self.rules;
+        let speed_m_s = match self.walker.posture {
+            _ if !self.active => 0.,
+            walker::Posture::Standing if self.steering.runs => rules.run_m_s,
+            walker::Posture::Standing => rules.walk_m_s,
+            walker::Posture::Crouched => rules.crouch_m_s,
+            _ => 0.,
+        };
+        let way = walker::heading(self.steering, self.eye.way_yaw());
+        Some(Passer {
+            feet: self.walker.feet,
+            size: rules.body_in(self.walker.posture),
+            goes: way * rules.scale.metres(speed_m_s),
+        })
+    }
+
+    /// Whoever stands on something that moves goes along with it.
+    fn go_along(&mut self, carried: Option<Carried>) {
+        let stands = matches!(
+            self.walker.posture,
+            walker::Posture::Standing | walker::Posture::Crouched
+        );
+        if let Some(Carried { feet, turned_rad }) = carried.filter(|_| stands) {
+            self.walker.feet = feet;
+            self.walker.facing += turned_rad;
         }
     }
 
@@ -184,6 +220,7 @@ pub(super) fn add(app: &mut App) {
     app.init_resource::<Trial>()
         // The camera makes it too, but a Home without one can offer the walk as well.
         .init_resource::<CoverMap>()
+        .init_resource::<MovingSolids>()
         .configure_sets(
             Update,
             (Read, Step, Pose)
@@ -765,7 +802,7 @@ impl Footing for AsTheGateStands<'_> {
 
 fn step(
     mut person: ResMut<OnFoot>,
-    (stone, people): (Res<Stone>, People),
+    (stone, people, moving): (Res<Stone>, People, Res<MovingSolids>),
     house: Res<rooms::House>,
     look: Res<HomeLook>,
     time: Res<Time<Real>>,
@@ -786,6 +823,8 @@ fn step(
         is_open: gate_is_open,
         root: Vec3::Y * look.table.root_height_m(),
     };
+    let solid = moving.around(walk.walker.feet, &solid);
+    walk.go_along(solid.carried(walk.walker.feet, seconds, walk.rules.limits()));
     let mut among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     if ragdoll::takes_over(walk, &among_people, seconds.min(0.25)) {

@@ -7,7 +7,12 @@ use bevy::{ecs::system::SystemParam, prelude::*, time::TimeUpdateStrategy};
 use gt_ragdoll::RiseStep;
 
 use super::super::{
-    Footing, HomeLook, People, people::Post, roll::MELT_S, rooms::House, walker::Posture,
+    Footing, HomeLook, People,
+    fixtures::{MovingBox, MovingSolids},
+    people::Post,
+    roll::MELT_S,
+    rooms::House,
+    walker::Posture,
 };
 use super::{
     Launch, Lips, OnFoot, Skin, Stone,
@@ -63,6 +68,8 @@ pub(super) struct Fall {
     pub body: Body,
     pub drive: Drive,
     pub terrain: Terrain,
+    /// What moves in the city round the body.
+    moving: Vec<Entity>,
     recovery: Recovery,
     safe: Vec3,
     left: f32,
@@ -91,6 +98,7 @@ pub(super) struct View<'w> {
     stone: Option<Res<'w, Stone>>,
     house: Option<Res<'w, House>>,
     look: Option<Res<'w, HomeLook>>,
+    moving: Option<Res<'w, MovingSolids>>,
     time: Res<'w, Time<Real>>,
 }
 
@@ -330,6 +338,9 @@ pub(super) fn pose(
     let w = &mut walk.walker;
     w.balance.impact = None;
     let before = w.feet.y;
+    if let Some(moving) = &view.moving {
+        fall.stand_among(moving.near(w.feet));
+    }
     let result = fall.advance(skin, &street, w, &clip, intent, dt);
     w.flown_up_m = street.rules.scale.real(w.feet.y - before);
     let mut transforms = entities.p0();
@@ -413,6 +424,7 @@ impl Fall {
             body,
             drive,
             terrain,
+            moving: Vec::new(),
             recovery: default(),
             safe: launch.safe,
             left: 0.,
@@ -421,6 +433,29 @@ impl Fall {
             #[cfg(test)]
             trace: Trace::default(),
         })
+    }
+
+    /// The boxes push the body and it does not push them back.
+    fn stand_among<'a>(&mut self, boxes: impl Iterator<Item = &'a MovingBox>) {
+        let space = self.terrain.space;
+        let world = self.app.world_mut();
+        for entity in self.moving.drain(..) {
+            world.despawn(entity);
+        }
+        for one in boxes {
+            let size = one.half * (2. / space.unit);
+            let placed = one
+                .placed
+                .with_translation(space.metres(one.placed.translation));
+            let entity = world.spawn((
+                RigidBody::Kinematic,
+                Collider::cuboid(size.x, size.y, size.z),
+                placed,
+                LinearVelocity(one.velocity / space.unit),
+                AngularVelocity(Vec3::Y * one.spin_rad_s),
+            ));
+            self.moving.push(entity.id());
+        }
     }
 
     pub fn advance(

@@ -15,6 +15,8 @@ const LONGEST_PICTURE_S: f32 = 0.25;
 /// Slower than this, and as near to its rest, a piece is put down.
 const STILL_RAD_S: f32 = 0.01;
 const STILL_RAD: f32 = 0.004;
+/// The share of its speed that a piece keeps, the other way, after it has met somebody.
+const SOFT: f32 = 0.15;
 
 /// What holds a piece, brings it back and slows it down.
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +117,14 @@ impl Motion {
     /// A shove, as of a child who gives itself a swing.
     pub(super) fn shove(&mut self, more_rad_s: f32) {
         self.speed_rad_s = self.within_the_fastest(self.speed_rad_s + more_rad_s);
+    }
+
+    /// Something soft is in its way.
+    pub(super) fn stop_short(&mut self) {
+        self.speed_rad_s *= -SOFT;
+        self.angle = self.shown_rad();
+        self.angle_before = self.angle;
+        self.left_over_s = 0.0;
     }
 
     pub(super) fn bear(&mut self, load: f32) {
