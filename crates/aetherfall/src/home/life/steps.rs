@@ -2,7 +2,7 @@
 //! step of each of its walks, its turns on the spot at both ends, and what its figure is told all
 //! the while. Everything here follows from the walk clock alone. Times are from the trip's start.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use super::{
     Activity, Pose,
@@ -22,6 +22,9 @@ const ANGLE_SLACK_RAD: f32 = 1e-4;
 const PAWS_EASE_S: f32 = 0.2;
 /// The strides a dog takes on the spot in a quarter turn.
 const STRIDES_A_QUARTER_TURN: f32 = 1.0;
+/// From this angle on a dog shows its whole walk as it steps round. In a smaller turn it takes less
+/// than half a stride and lifts its paws the less, or it would stand still in mid-step.
+const WHOLE_STEPS_FROM_RAD: f32 = FRAC_PI_4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foot {
@@ -200,6 +203,11 @@ fn paws_share(from_rest_s: f32) -> f32 {
     (from_rest_s / PAWS_EASE_S).clamp(0.0, 1.0)
 }
 
+/// The most of its walk that a dog shows in a turn by `angle`: none without a turn.
+fn stepping_share(angle: f32) -> f32 {
+    (angle.abs() / WHOLE_STEPS_FROM_RAD).min(1.0)
+}
+
 fn strides_on_the_spot(angle: f32) -> f32 {
     angle.abs() / FRAC_PI_2 * STRIDES_A_QUARTER_TURN
 }
@@ -340,6 +348,14 @@ impl Arriving {
             Self::TurnsToSit(_) => TURN_ROUND_S,
         }
     }
+
+    fn stepping_share(&self) -> f32 {
+        match self {
+            Self::Turns(turn) => stepping_share(turn.angle),
+            // Its back to the bench is half a turn.
+            Self::TurnsToSit(_) => 1.0,
+        }
+    }
 }
 
 /// One companion's trip: its own way, its walks on it between the party's waits, and the turns at
@@ -458,7 +474,7 @@ impl Itinerary {
         match turning {
             Gait::Turns { angle, done } if self.is_on_paws() => Gait::OnPaws {
                 strides: -strides_on_the_spot(angle) * (1.0 - smooth(done)),
-                share: paws_share(done * self.leaving.lasts_s()),
+                share: paws_share(done * self.leaving.lasts_s()).min(stepping_share(angle)),
             },
             other => other,
         }
@@ -469,7 +485,8 @@ impl Itinerary {
         match turning {
             Gait::Turns { angle, done } if self.is_on_paws() => Gait::OnPaws {
                 strides: strides_on_the_spot(angle) * smooth(done),
-                share: paws_share((1.0 - done) * self.arriving.lasts_s()),
+                share: paws_share((1.0 - done) * self.arriving.lasts_s())
+                    .min(stepping_share(angle)),
             },
             other => other,
         }
@@ -481,18 +498,18 @@ impl Itinerary {
         let RowWalk {
             leaves_s, stands_s, ..
         } = walk.row;
-        let has_turned = leaves_s == self.leaves_s() && self.leaving.lasts_s() > 0.0;
-        let will_turn = stands_s == self.seated_s() && self.arriving.lasts_s() > 0.0;
-        let begins = if has_turned {
-            1.0
+        let turned_with = if leaves_s == self.leaves_s() {
+            stepping_share(self.leaving.angle)
         } else {
-            paws_share(at_s - leaves_s)
+            0.0
         };
-        let ends = if will_turn {
-            1.0
+        let turns_with = if stands_s == self.seated_s() {
+            self.arriving.stepping_share()
         } else {
-            paws_share(stands_s - at_s)
+            0.0
         };
+        let begins = paws_share(at_s - leaves_s).max(turned_with);
+        let ends = paws_share(stands_s - at_s).max(turns_with);
         Gait::OnPaws {
             strides: 0.0,
             share: begins.min(ends),

@@ -8,7 +8,7 @@ use bevy::prelude::{Quat, Vec3};
 use super::{
     bench::TurnRound,
     row::{halt_way, set_off_way},
-    steps::Walk,
+    steps::{Turn, Walk},
     track::{left_angle, share_between, turned},
     *,
 };
@@ -773,6 +773,44 @@ fn a_dog_steps_round_before_it_leaves_and_once_it_is_there() {
     let there = pose_at(closed_s);
     assert!(distance(there.facing, WEST) < 1e-3, "{there:?}");
     assert_eq!(on_paws(there.gait), (0.0, 0.0));
+}
+
+/// The dog's walk through a trip east that begins and ends with a turn by `angle_deg`, picture by
+/// picture: the most of it that shows in the turns, and the most by which it changes at once.
+fn shown_and_changed_with_turns_by(angle_deg: f32) -> [f32; 2] {
+    let (south, east) = angle_deg.to_radians().sin_cos();
+    let aside: Point = [east, south];
+    let mut dog = Itinerary::new(straight_track(10.0), None, 0.6, [aside, aside]);
+    let row = RowWalk::over([0.0, 10.0], 2.0, None).delayed(dog.turns_first_s());
+    dog.walk_in(row);
+    let turn_s = Turn::between(aside, [1.0, 0.0]).lasts_s();
+    assert_eq!([row.leaves_s, dog.arriving.lasts_s()], [turn_s; 2]);
+    let closed_s = row.stands_s + turn_s;
+    let share_at = |at_s| on_paws(dog.under_way(at_s, closed_s).gait).1;
+    let (mut in_turns, mut at_once) = (0.0_f32, 0.0_f32);
+    for picture in 1..=(closed_s * PICTURES_HZ) as u16 {
+        let at_s = f32::from(picture) / PICTURES_HZ;
+        let share = share_at(at_s);
+        at_once = at_once.max((share - share_at(at_s - 1.0 / PICTURES_HZ)).abs());
+        if !(row.leaves_s..=row.stands_s).contains(&at_s) {
+            in_turns = in_turns.max(share);
+        }
+    }
+    [in_turns, at_once]
+}
+
+#[test]
+fn a_dog_hardly_lifts_its_paws_for_a_tiny_turn_and_steps_in_full_for_a_large_one() {
+    // A fifth of a second from standing to walking.
+    const MOST_AT_ONCE: f32 = 0.09;
+    for (angle_deg, shown) in [(1.5, 1.5 / 45.0), (20.0, 20.0 / 45.0), (90.0, 1.0)] {
+        let [in_turns, at_once] = shown_and_changed_with_turns_by(angle_deg);
+        assert!(
+            (in_turns - shown).abs() < 1e-3,
+            "{angle_deg}°: {in_turns} of the walk in the turns, not {shown}"
+        );
+        assert!(at_once <= MOST_AT_ONCE, "{angle_deg}°: {at_once} at once");
+    }
 }
 
 #[test]
