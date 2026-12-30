@@ -436,6 +436,18 @@ fn the_groups_come_after_everybody_and_move_nobody_of_the_streets() {
             let id = walker.id;
             assert_eq!(alone.party_of(id), both.party_of(id));
             assert_eq!(alone.moment(id, clock_s), both.moment(id, clock_s));
+            assert_eq!(
+                alone.foreseen(id, clock_s + 0.5),
+                both.foreseen(id, clock_s + 0.5)
+            );
+        }
+        // Avoidance also looks ahead for the visitors who have no street trip.
+        for walker in both.walkers().skip(alone.walkers().count()) {
+            let ahead = clock_s + 0.5;
+            assert_eq!(
+                both.foreseen(walker.id, ahead),
+                both.moment(walker.id, ahead)
+            );
         }
     }
     let ids: BTreeSet<WalkerId> = both.walkers().map(|walker| walker.id).collect();

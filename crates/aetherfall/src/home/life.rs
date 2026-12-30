@@ -2554,11 +2554,11 @@ impl StreetLife {
     /// Where `walker` will be at `clock_s`, as far as that is planned: at the end of its trip it
     /// stays where it is.
     pub(in crate::home) fn foreseen(&self, walker: WalkerId, clock_s: f32) -> Moment {
-        if self.play_place_of(walker).is_some() {
-            return self.moment(walker, clock_s);
+        if let Some((playgrounds, place)) = self.play_place_of(walker) {
+            return playgrounds.moment(place, clock_s);
         }
-        let (_, party, _) = self.place_of(walker);
-        self.moment(walker, clock_s.min(party.trip.over_s()))
+        let (area, party, seat) = self.place_of(walker);
+        party.moment(&area.town, seat, clock_s.min(party.trip.over_s()))
     }
 
     /// Where `walker` stands to sit down, if their party goes to a bench or is on one.
