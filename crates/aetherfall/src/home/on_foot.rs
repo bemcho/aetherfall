@@ -134,7 +134,6 @@ impl OnFoot {
     }
 
     /// Whether some of the body is in the box. Whoever lies reaches as far as their hands.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the lift's doors ask it next"))]
     pub(super) fn is_in(&self, room: &MovingBox) -> bool {
         let touches = |feet: Vec3, size: BodySize| {
             room.is_beside(feet, size, 0.) && room.gap(feet.xz()).units < size.radius_m
@@ -587,6 +586,9 @@ impl Trial {
         match result {
             Ok(stone) => {
                 show_in_notice(notices, stone.point_words());
+                if matches!(&stone, Stone::City(ground) if ground.moving_lift) {
+                    commands.insert_resource(underside::LiftAccess);
+                }
                 commands.insert_resource(stone);
             }
             Err(error) => {

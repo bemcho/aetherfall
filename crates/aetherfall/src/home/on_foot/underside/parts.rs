@@ -11,10 +11,6 @@ use bevy::prelude::*;
 use super::lift::Landing;
 use crate::home::on_foot::fixtures::MovingBox;
 
-/// A node of this name stands beside `cabin` in a city whose lift is high enough for people and whose
-/// walking cells hold none of the parts that move. Without it nothing here moves. It goes with the car.
-pub(super) const MARKER: &str = "Underside lift in service";
-
 const MIDDLE: Vec3 = Vec3::new(-59.46, 0., 304.68);
 /// The way's direction on (x, z).
 const ALONG: Vec2 = Vec2::new(-0.322_68, 0.946_51);
@@ -23,29 +19,30 @@ const STREET_FLOOR: f32 = -0.25;
 const TRAVEL: f32 = 69.55;
 /// From the first leaf to the last one of a doorway, along from the car's middle.
 const LEAVES_FROM: f32 = 3.567;
-const LEAVES_TO: f32 = 4.143;
-/// Between the landing's leaves and the car's grille.
-const GRILLE_TO: f32 = 3.63;
-const LEAF_WIDTH: f32 = 2.008;
+const LEAVES_TO: f32 = 4.035;
+/// The brass landing doors clear the outside of the car's grilles.
+const GRILLE_TO: f32 = 3.666;
+const LANDING_FROM: f32 = 3.738;
+const LEAF_WIDTH: f32 = 2.009;
 const LEAF_SLIDES: f32 = 2.064;
 const LANDING_LEAF_HEIGHT: f32 = 6.3;
 const GRILLE_HEIGHT: f32 = 5.866;
 const CAR_HALF_LENGTH: f32 = 3.719;
-const CAR_INSIDE: f32 = 2.668;
-const CAR_OUTSIDE: f32 = 2.854;
-const CAR_FLOOR_DEPTH: f32 = 0.36;
+const CAR_INSIDE: f32 = 2.5706;
+const CAR_OUTSIDE: f32 = 2.8543;
+const CAR_FLOOR_DEPTH: f32 = 0.3601;
 /// The lowest of the lamp.
 const CAR_CEILING: f32 = 6.337;
 const CAR_TOP: f32 = 6.849;
 /// The posts beside the grilles, as wide as from an open leaf to the wall.
-const JAMB_FROM: Vec2 = Vec2::new(1.971, 3.407);
-const JAMB_TO: f32 = 3.64;
+const JAMB_FROM: Vec2 = Vec2::new(1.971, 3.3702);
+const JAMB_TO: f32 = 3.6865;
 /// How far a sill reaches out under the landing's own floor.
 const SILL_TO: f32 = 4.3;
-const LOCK_FROM: f32 = 55.126;
+const LOCK_FROM: f32 = 55.123;
 const LOCK_TO: f32 = 55.702;
-const LOCK_LEAF_WIDTH: f32 = 2.789;
-const LOCK_LEAF_HEIGHT: f32 = 6.474;
+const LOCK_LEAF_WIDTH: f32 = 2.790;
+const LOCK_LEAF_HEIGHT: f32 = 6.475;
 const LOCK_LEAF_SLIDES: f32 = 3.022;
 
 /// How near a walker comes before a door opens: 5 real metres, as at the great gate.
@@ -123,9 +120,6 @@ pub(super) const NODES: [(&str, Part); 11] = {
 pub(super) fn part_of(node: &str) -> Option<Part> {
     if let Some((_, part)) = NODES.iter().find(|(name, _)| *name == node) {
         return Some(*part);
-    }
-    if node == MARKER {
-        return Some(Part::Car);
     }
     // Two of them clothe each landing leaf, before and behind, in three levels.
     let (level, number) = node.strip_prefix("lift-leaf-")?.split_once('-')?;
@@ -310,7 +304,7 @@ fn doors() -> impl Iterator<Item = Shape> {
             ),
             leaf(
                 Part::LandingLeaf(landing, side),
-                GRILLE_TO,
+                LANDING_FROM,
                 LEAVES_TO,
                 floor_of(landing),
                 LANDING_LEAF_HEIGHT,
@@ -380,8 +374,7 @@ mod tests {
 
     #[test]
     fn the_boxes_lie_on_the_models() {
-        // From the car's middle at the street's floor, in real metres and with z to the street, as
-        // `reports/underside-demo/trial.log` prints the refit in both its levels.
+        // The compound fit in both model levels, in real metres from the cabin at street level.
         let (street, laboratory) = (Landing::Street, Landing::Laboratory);
         let measured = [
             (
@@ -396,13 +389,13 @@ mod tests {
             ),
             (
                 Part::LandingLeaf(street, Side::East),
-                Vec3::new(0., 0., 1.214),
-                Vec3::new(0.669, 2.1, 1.377),
+                Vec3::new(0., 0., 1.246),
+                Vec3::new(0.6694, 2.1, 1.345),
             ),
             (
                 Part::LandingLeaf(laboratory, Side::West),
-                Vec3::new(-0.669, -23.183, -1.377),
-                Vec3::new(0., -21.083, -1.214),
+                Vec3::new(-0.6694, -23.183, -1.345),
+                Vec3::new(0., -21.083, -1.246),
             ),
             (
                 Part::LockLeaf(Side::East),
@@ -428,7 +421,6 @@ mod tests {
         for shape in shapes().filter(|shape| !matches!(shape.part, Part::Sill(_))) {
             assert!(NODES.iter().any(|(_, part)| *part == shape.part));
         }
-        assert_eq!(part_of(MARKER), Some(Part::Car));
     }
 
     #[test]

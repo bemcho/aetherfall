@@ -408,7 +408,7 @@ mod in_home {
         solids.settle();
     }
 
-    fn home(nodes: impl IntoIterator<Item = &'static str>) -> App {
+    fn home(nodes: impl IntoIterator<Item = &'static str>, moving_lift: bool) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin))
             .init_state::<AppState>()
@@ -421,6 +421,9 @@ mod in_home {
                 text: HomeText::builtin().expect("Home's words"),
             });
         add(&mut app);
+        if moving_lift {
+            app.insert_resource(LiftAccess);
+        }
         app.add_systems(
             Update,
             goes_along
@@ -441,7 +444,7 @@ mod in_home {
     }
 
     fn city_with_a_lift() -> App {
-        home(every_node().chain([parts::MARKER, "lift-leaf-near-001"]))
+        home(every_node().chain(["lift-leaf-near-001"]), true)
     }
 
     fn root(app: &App) -> Vec3 {
@@ -488,7 +491,7 @@ mod in_home {
 
     #[test]
     fn a_city_without_the_marker_stays_as_it_is_modelled() {
-        let mut app = home(every_node().chain(["lift-leaf-near-001"]));
+        let mut app = home(every_node().chain(["lift-leaf-near-001"]), false);
         for along in [-8., 0.] {
             stand(&mut app, along);
             wait(&mut app, 14);
@@ -502,6 +505,18 @@ mod in_home {
             );
             assert!((feet_y(&app) - TOP).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn loading_the_walk_cells_later_starts_a_previously_static_lift() {
+        let mut app = home(every_node().chain(["lift-leaf-near-001"]), false);
+        assert_eq!(way_in(&app), 1.);
+        app.insert_resource(LiftAccess);
+        app.update();
+        assert!(way_in(&app) < 1.);
+        stand(&mut app, -8.);
+        wait(&mut app, 2);
+        assert_eq!(way_in(&app), 1.);
     }
 
     #[test]
@@ -520,10 +535,8 @@ mod in_home {
 
         stand(&mut app, 0.);
         wait(&mut app, 14);
-        for name in ["cabin", parts::MARKER] {
-            let down = moved(&mut app, name);
-            assert!(down.distance(Vec3::Y * (BOTTOM - TOP)) < 1e-3, "{name}");
-        }
+        let down = moved(&mut app, "cabin");
+        assert!(down.distance(Vec3::Y * (BOTTOM - TOP)) < 1e-3);
         assert!((feet_y(&app) - BOTTOM).abs() < 0.05, "{}", feet_y(&app));
         assert_eq!(moved(&mut app, "upperwest"), Vec3::ZERO);
         assert!(moved(&mut app, "lowerwest").length() > 2.);
@@ -567,7 +580,7 @@ mod in_home {
     #[test]
     fn a_marked_city_that_lacks_a_part_keeps_its_doors_shut() {
         let nodes = every_node().filter(|name| *name != "lowereast");
-        let mut app = home(nodes.chain([parts::MARKER]));
+        let mut app = home(nodes, true);
         stand(&mut app, -8.);
         wait(&mut app, 14);
         assert!(way_in(&app) < 1.);

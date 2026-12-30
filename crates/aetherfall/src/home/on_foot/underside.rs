@@ -6,7 +6,7 @@
 //! - **One pose.** The model's nodes and the solid boxes are placed from the same [`Pose`] in the
 //!   same picture, before the walker's step.
 //! - **Its clock** is the city's own. It stands still while a menu or a card holds the walk.
-//! - **Only in a city made for it.** The model has to carry [`parts::MARKER`]. In every other city
+//! - **Only in a city made for it.** The walk cell index identifies a working lift. In every other city
 //!   the parts stay as they are modelled, and this module gives the walk nothing.
 //! - **`gt_*`.** None fits: `gt_collision` has the body and its steps, but no lift, no sliding door
 //!   and nothing that carries a body.
@@ -32,6 +32,10 @@ use lift::{DoorsForPassers, Landing, Lift, Seen};
 use parts::{Part, Pose};
 
 const OWNER: &str = "underside";
+
+/// Issued only after the walk loader checks the index against the active city register.
+#[derive(Resource)]
+pub(super) struct LiftAccess;
 /// The approved motion of the lock's leaves.
 const LOCK_S: f32 = 1.4;
 /// How far a bystander reaches, as a share of their reach to a side: a dog is so much longer than wide.
@@ -43,7 +47,7 @@ enum Service {
     /// Not a city for it, or not known yet.
     #[default]
     None,
-    /// The model has the marker but not all parts. The doors stay shut, or the shaft would be open.
+    /// The city lacks one of the parts. Keep the landings shut over the empty shaft.
     Shut,
     Runs,
 }
@@ -155,7 +159,10 @@ pub(super) fn add(app: &mut App) {
             Update,
             (
                 tag_the_parts,
-                go_into_service.run_if(home_first_shows_the_city()),
+                go_into_service
+                    .run_if(resource_exists::<LiftAccess>)
+                    .run_if(city::ready)
+                    .run_if(|underside: Res<Underside>| underside.service == Service::None),
                 (run, place_the_parts)
                     .chain()
                     .run_if(|underside: Res<Underside>| underside.service != Service::None),
@@ -174,14 +181,6 @@ fn start_anew(mut underside: ResMut<Underside>) {
     };
 }
 
-/// True once. Bevy asks every condition of a system each frame, whatever its set says, so Home's state
-/// belongs in here before `run_once` is used up.
-fn home_first_shows_the_city() -> impl SystemCondition<()> {
-    in_state(AppState::Home)
-        .and_then(city::ready)
-        .and_then(run_once)
-}
-
 /// A drawn piece is a child of its node and can carry the same name: only the node moves.
 type NewNode = (Added<Name>, Without<Mesh3d>);
 
@@ -198,9 +197,6 @@ fn tag_the_parts(mut commands: Commands, nodes: Query<(Entity, &Name, &Transform
 
 fn go_into_service(mut underside: ResMut<Underside>, nodes: Query<&Name, With<Moves>>) {
     let found: BTreeSet<&str> = nodes.iter().map(Name::as_str).collect();
-    if !found.contains(parts::MARKER) {
-        return;
-    }
     let missing: Vec<&str> = parts::NODES
         .iter()
         .map(|(name, _)| *name)
