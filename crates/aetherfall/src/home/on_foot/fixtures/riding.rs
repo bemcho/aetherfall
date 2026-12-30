@@ -2,14 +2,15 @@
 //! over a shaft that the walking cells leave without a floor.
 
 use bevy::prelude::*;
-use gt_collision::SolidMesh;
+use gt_collision::{RollDirection, SolidMesh};
 
 use super::{MovingBox, MovingSolids};
 use crate::home::on_foot::{
     OnFoot,
     crawl::room_to_lie,
     jump::Jump,
-    walker::{Posture, WalkRules},
+    roll::Roll,
+    walker::{ANY_VELOCITY, Posture, Steering, WalkRules, direction_of},
 };
 
 /// The city's root is about as high, and the floats there are as coarse.
@@ -92,6 +93,19 @@ impl Ride {
         self.solids.settle();
     }
 
+    /// A whole picture of the walk without a key, on these boxes.
+    fn unkeyed(&mut self, boxes: Vec<MovingBox>, seconds: f32) {
+        self.solids.set("lift", boxes);
+        let solid = self.solids.around(self.walk.feet(), &self.shaft);
+        self.walk.go_along(&solid);
+        let (rules, keys) = (self.walk.rules, Steering::default());
+        let walker = &mut self.walk.walker;
+        walker.follow_keys(keys, 0., &solid, &rules);
+        let way = walker.pace(keys, 0., ANY_VELOCITY, &rules, seconds);
+        walker.step(&solid, way, &rules, seconds);
+        self.solids.settle();
+    }
+
     fn assert_on(&self, floor: f32, case: &str) {
         let walker = &self.walk.walker;
         let off = (walker.feet.y - floor).abs();
@@ -164,6 +178,73 @@ fn a_stall_in_the_fastest_part_takes_a_jump_along() {
         let from = jump.from.y - (TOP - depth(clock_s));
         assert!(from.abs() < 0.01, "{from} at {clock_s}");
     }
+}
+
+/// An open floor that is long enough for a whole roll.
+fn long_floor(height: f32) -> Vec<MovingBox> {
+    vec![MovingBox {
+        placed: Transform::from_xyz(0., height - 0.18, 0.),
+        half: Vec3::new(2.85, 0.18, 10.),
+        velocity: Vec3::ZERO,
+        spin_rad_s: 0.,
+        carries: true,
+    }]
+}
+
+#[test]
+fn a_roll_that_nothing_stops_ends_on_the_moving_floor() {
+    for rate in [20_u16, 60, 144] {
+        for goes_up in [false, true] {
+            let height = |clock_s: f32| {
+                let down = depth(clock_s);
+                TOP - if goes_up { TRAVEL - down } else { down }
+            };
+            let case = format!("{rate} pictures a second, up: {goes_up}");
+            let mut ride =
+                passenger(|_, _, _| Posture::Rolling(Roll::new(RollDirection::Forward, 0.)));
+            let begins_s = 3.;
+            let from = Vec3::new(0., height(begins_s), 3.);
+            ride.walk.walker.facing = 0.;
+            ride.walk.walker.feet = from;
+            ride.solids.set("lift", long_floor(from.y));
+            ride.solids.settle();
+            // The roll takes 0.5 s, and then the player stands still.
+            for picture in 1..=2 * rate {
+                let floor = height(begins_s + f32::from(picture) / f32::from(rate));
+                ride.unkeyed(long_floor(floor), 1. / f32::from(rate));
+                let off = (ride.walk.feet().y - floor).abs();
+                assert!(off < 0.01, "{case}, picture {picture}: {off} off");
+            }
+            assert_eq!(ride.walk.walker.posture, Posture::Standing, "{case}");
+            let rolled = ride.walk.feet().xz().distance(from.xz());
+            assert!((5.5..6.5).contains(&rolled), "{case}: {rolled}");
+        }
+    }
+}
+
+#[test]
+fn a_roll_turns_with_a_floor_that_turns() {
+    let mut ride = passenger(|_, _, _| Posture::Rolling(Roll::new(RollDirection::Forward, 0.)));
+    ride.walk.walker.facing = 0.;
+    ride.solids.set("lift", long_floor(TOP));
+    ride.solids.settle();
+    let mut turned = long_floor(TOP);
+    turned[0].placed.rotation = Quat::from_rotation_y(0.3);
+    ride.solids.set("lift", turned);
+    let solid = ride.solids.around(ride.walk.feet(), &ride.shaft);
+    ride.walk.go_along(&solid);
+    let walker = &ride.walk.walker;
+    assert!(
+        (walker.facing.abs() - 0.3).abs() < 1e-3,
+        "{}",
+        walker.facing
+    );
+    let Posture::Rolling(mut roll) = walker.posture else {
+        panic!("it still rolls");
+    };
+    let way = roll.advance(&default(), Vec2::ZERO, &ride.walk.rules.roll, 0.05);
+    let off = way.normalize().distance(direction_of(walker.facing));
+    assert!(off < 1e-3, "{way} for {}", walker.facing);
 }
 
 #[test]
