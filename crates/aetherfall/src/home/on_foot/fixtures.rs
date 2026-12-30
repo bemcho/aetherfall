@@ -16,6 +16,10 @@ use super::stone::{ClimbCheck, Footing, Stone};
 
 /// Way that is lost by rounding far from the city's middle, in city units.
 const ROUNDING: f32 = 2e-4;
+/// Heights count from the bottom of the sea, so more is lost of them.
+const HEIGHT_ROUNDING: f32 = 2e-3;
+/// Feet as near to a top as this stood on it, in city units.
+const STOOD_ON: f32 = 0.05;
 /// The longest piece of a way, as a share of the body's radius.
 const PIECE: f32 = 0.5;
 /// How often a way is turned along the boxes it meets, as in a corner of two.
@@ -102,6 +106,11 @@ impl MovingBox {
         }
     }
 
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn rests(&self) -> bool {
+        self.velocity == Vec3::ZERO && self.spin_rad_s == 0.
+    }
+
     /// The height of its top at a place over it.
     pub(in crate::home) fn top_at(&self, at: Vec2) -> Option<f32> {
         let up = self.placed.rotation * Vec3::Y;
@@ -120,7 +129,7 @@ impl MovingBox {
             .top_at(self.nearest(feet.xz()))
             .filter(|_| self.carries)
             .map_or(middle + reach, |top| top - step_up);
-        feet.y + ROUNDING < top && feet.y + body.height_m > middle - reach
+        feet.y + HEIGHT_ROUNDING < top && feet.y + body.height_m > middle - reach
     }
 
     /// The place on it that is nearest to `at`, seen from above.
@@ -128,13 +137,6 @@ impl MovingBox {
         let Gap { units, out } = self.gap(at);
         // A little further in, or the rounding leaves it outside.
         at - out * (units.max(0.) + 0.001)
-    }
-
-    /// Where it has taken what stood at `at` on it `seconds` ago.
-    fn taken_along(&self, at: Vec3, seconds: f32) -> Vec3 {
-        let middle = self.placed.translation;
-        let arm = at - (middle - self.velocity * seconds);
-        middle + Quat::from_rotation_y(self.spin_rad_s * seconds) * arm
     }
 
     /// As `SolidMesh::ball_way`. A ball that starts in it goes on.
@@ -174,17 +176,64 @@ pub(super) struct Carried {
     pub(super) turned_rad: f32,
 }
 
+/// A box where this picture draws it, and where it stood when the walk last asked.
+#[derive(Clone, Copy, Debug)]
+struct Moved {
+    now: MovingBox,
+    before: Transform,
+}
+
+impl Moved {
+    fn top_before(&self, at: Vec2) -> Option<f32> {
+        let before = MovingBox {
+            placed: self.before,
+            ..self.now
+        };
+        before.top_at(at)
+    }
+
+    /// Where whoever stood on it at `feet` is now. By its change of place and not by its speed, so
+    /// neither a stall nor a floor that is faster in every picture leaves them behind.
+    fn takes(&self, feet: Vec3) -> Carried {
+        let turn = self.now.placed.rotation * self.before.rotation.inverse();
+        let to = self.now.placed.translation + turn * (feet - self.before.translation);
+        let ahead = turn * Vec3::X;
+        Carried {
+            feet: to.with_y(self.now.top_at(to.xz()).unwrap_or(to.y)),
+            turned_rad: (-ahead.z).atan2(ahead.x),
+        }
+    }
+}
+
 /// All moving boxes of the city, each with its owner.
 #[derive(Resource, Default)]
-pub(in crate::home) struct MovingSolids(BTreeMap<&'static str, Vec<MovingBox>>);
+pub(in crate::home) struct MovingSolids(BTreeMap<&'static str, Vec<Moved>>);
 
 impl MovingSolids {
-    /// Replaces the boxes of this owner. An empty list takes them away.
+    /// Replaces the boxes of this owner, who gives them in the same order each time. An empty list
+    /// takes them away.
     pub(in crate::home) fn set(&mut self, owner: &'static str, boxes: Vec<MovingBox>) {
         if boxes.is_empty() {
             self.0.remove(owner);
-        } else {
-            self.0.insert(owner, boxes);
+            return;
+        }
+        let last = self.0.remove(owner).unwrap_or_default();
+        let are_the_same = last.len() == boxes.len();
+        let moved = boxes.into_iter().enumerate().map(|(index, now)| Moved {
+            before: if are_the_same {
+                last[index].before
+            } else {
+                now.placed
+            },
+            now,
+        });
+        self.0.insert(owner, moved.collect());
+    }
+
+    /// The walk has asked. What nobody moves from here on stands still.
+    pub(super) fn settle(&mut self) {
+        for moved in self.0.values_mut().flatten() {
+            moved.before = moved.now.placed;
         }
     }
 
@@ -194,7 +243,7 @@ impl MovingSolids {
     }
 
     fn all(&self) -> impl Iterator<Item = &MovingBox> {
-        self.0.values().flatten()
+        self.0.values().flatten().map(|moved| &moved.now)
     }
 
     /// As `SolidMesh::ball_way`.
@@ -206,13 +255,14 @@ impl MovingSolids {
 
     /// `solid` with the boxes that a body at `feet` could meet in this picture.
     pub(super) fn around<'a, S>(&self, feet: Vec3, solid: &'a S) -> AmongMoving<'a, S> {
+        let near = self
+            .0
+            .values()
+            .flatten()
+            .filter(|one| one.now.is_near(feet));
         AmongMoving {
             solid,
-            boxes: self
-                .all()
-                .filter(|one| one.is_near(feet))
-                .copied()
-                .collect(),
+            boxes: near.copied().collect(),
         }
     }
 }
@@ -220,35 +270,51 @@ impl MovingSolids {
 /// What a body stands on, with the moving boxes about it. Lives for one picture.
 pub(super) struct AmongMoving<'a, S> {
     solid: &'a S,
-    boxes: Vec<MovingBox>,
+    boxes: Vec<Moved>,
+}
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+impl<'a, S> AmongMoving<'a, S> {
+    /// `solid` with boxes that somebody else has gathered.
+    pub(super) fn of(solid: &'a S, boxes: &[MovingBox]) -> Self {
+        let still = |&now: &MovingBox| Moved {
+            now,
+            before: now.placed,
+        };
+        Self {
+            solid,
+            boxes: boxes.iter().map(still).collect(),
+        }
+    }
 }
 
 impl<S: Footing> AmongMoving<'_, S> {
-    /// The highest moving top that a body whose feet are at `from_y` can stand on at a place.
-    fn top(&self, at: Vec2, from_y: f32, limits: StepLimits) -> Option<(f32, &MovingBox)> {
-        self.boxes
-            .iter()
-            .filter(|one| one.carries)
-            .filter_map(|one| Some((one.top_at(at)?, one)))
-            .filter(|(top, _)| (from_y - limits.down_m..=from_y + limits.up_m).contains(top))
-            .max_by(|(one, _), (other, _)| one.total_cmp(other))
+    fn boxes(&self) -> impl Iterator<Item = &MovingBox> {
+        self.boxes.iter().map(|moved| &moved.now)
     }
 
-    /// Whoever stands on a moving top goes along with it. The boxes stand where the last `seconds`
-    /// have brought them, the feet still where they were. None for feet on the city's own stone.
-    pub(super) fn carried(&self, feet: Vec3, seconds: f32, limits: StepLimits) -> Option<Carried> {
-        // A plank that sinks leaves the feet behind by a little in each picture.
-        let close = StepLimits {
-            up_m: 0.25 * limits.up_m,
-            down_m: 0.25 * limits.down_m,
-            ..limits
+    /// The highest moving top that a body whose feet are at `from_y` can stand on at a place.
+    fn top(&self, at: Vec2, from_y: f32, limits: StepLimits) -> Option<f32> {
+        self.boxes()
+            .filter(|one| one.carries)
+            .filter_map(|one| one.top_at(at))
+            .filter(|top| (from_y - limits.down_m..=from_y + limits.up_m).contains(top))
+            .max_by(f32::total_cmp)
+    }
+
+    /// Where a moving top has taken whoever stood on it at `feet`. None for feet on the city's own
+    /// stone or on a top that has not moved.
+    pub(super) fn carried(&self, feet: Vec3) -> Option<Carried> {
+        let stood_on = |moved: &&Moved| {
+            let top = moved.top_before(feet.xz());
+            moved.now.carries && top.is_some_and(|top| (feet.y - top).abs() < STOOD_ON)
         };
-        let (_, under) = self.top(feet.xz(), feet.y, close)?;
-        let to = under.taken_along(feet, seconds);
-        Some(Carried {
-            feet: to.with_y(under.top_at(to.xz()).unwrap_or(to.y)),
-            turned_rad: under.spin_rad_s * seconds,
-        })
+        let highest = |one: &&Moved, other: &&Moved| {
+            let top = |moved: &Moved| moved.top_before(feet.xz()).unwrap_or(f32::MIN);
+            top(one).total_cmp(&top(other))
+        };
+        let under = self.boxes.iter().filter(stood_on).max_by(highest)?;
+        (under.before != under.now.placed).then(|| under.takes(feet))
     }
 
     fn beside(
@@ -257,8 +323,7 @@ impl<S: Footing> AmongMoving<'_, S> {
         body: BodySize,
         limits: StepLimits,
     ) -> impl Iterator<Item = &MovingBox> {
-        self.boxes
-            .iter()
+        self.boxes()
             .filter(move |one| one.is_beside(feet, body, limits.up_m))
     }
 
@@ -299,7 +364,7 @@ impl<S: Footing> AmongMoving<'_, S> {
         let is_turned = way.distance(along) > ROUNDING;
         let on_stone = self.solid.step(feet, way, body, limits);
         let to = feet.xz() + way;
-        let on_top = |at: Vec2| self.top(at, feet.y, limits).map(|(top, _)| top);
+        let on_top = |at: Vec2| self.top(at, feet.y, limits);
         // Over a shaft or high on a plank the stone has no floor to offer, only walls to mind.
         if on_stone.blocked
             && on_top(feet.xz()).is_some()
@@ -398,12 +463,18 @@ impl<S: Footing> Footing for AmongMoving<'_, S> {
             met_wall: flown.met_wall || is_turned,
             ..flown
         };
+        // Also a floor that has come up past the feet in this picture.
         let landed_on = self
             .boxes
             .iter()
-            .filter(|one| one.carries && flown.feet.y <= feet.y)
-            .filter_map(|one| one.top_at(flown.feet.xz()))
-            .filter(|top| (flown.feet.y..=feet.y + ROUNDING).contains(top))
+            .filter(|moved| moved.now.carries)
+            .filter_map(|moved| {
+                let top = moved.now.top_at(flown.feet.xz())?;
+                let before = moved.top_before(feet.xz()).unwrap_or(top);
+                let has_crossed =
+                    feet.y + HEIGHT_ROUNDING >= before.min(top) && flown.feet.y <= top;
+                has_crossed.then_some(top)
+            })
             .max_by(f32::total_cmp);
         Some(match landed_on {
             Some(top) => Flown {
@@ -422,7 +493,7 @@ impl<S: Footing> Footing for AmongMoving<'_, S> {
         let overlaps = |one: &MovingBox| {
             one.is_beside(feet, body, 0.) && one.gap(feet.xz()).units < TOUCHES * body.radius_m
         };
-        !self.boxes.iter().any(overlaps) && self.solid.is_clear(feet, body)
+        !self.boxes().any(overlaps) && self.solid.is_clear(feet, body)
     }
 
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
@@ -434,12 +505,15 @@ impl<S: Footing> Footing for AmongMoving<'_, S> {
     }
 
     fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize, check: ClimbCheck) -> bool {
-        self.boxes.iter().all(|one| {
+        self.boxes().all(|one| {
             let middle = Vec3::Y * (0.5 * body.height_m);
             one.ball_way(from + middle, to + middle, body.radius_m) >= 1.
         }) && self.solid.free_for_climb(from, to, body, check)
     }
 }
+
+#[cfg(test)]
+mod riding;
 
 #[cfg(test)]
 mod tests {
@@ -606,35 +680,66 @@ mod tests {
     #[test]
     fn a_top_that_turns_takes_a_body_round_with_it() {
         let mut deck = platform(0.7);
-        deck.spin_rad_s = 0.5;
         let mut solids = MovingSolids::default();
         solids.set("deck", vec![deck]);
         let mut feet = Vec3::new(2., 0.7, 0.);
-        for _ in 0..600 {
-            let carried = solids.around(feet, &OPEN).carried(feet, 0.01, LIMITS);
-            feet = carried.unwrap().feet;
+        for picture in 1..=600 {
+            deck.placed.rotation = Quat::from_rotation_y(0.005 * picture as f32);
+            solids.set("deck", vec![deck]);
+            let carried = solids.around(feet, &OPEN).carried(feet).unwrap();
+            assert!((carried.turned_rad - 0.005).abs() < 1e-4, "{carried:?}");
+            feet = carried.feet;
+            solids.settle();
         }
         let expected = Quat::from_rotation_y(3.) * Vec3::X * 2. + Vec3::Y * 0.7;
         assert!(feet.distance(expected) < 1e-2, "{feet}");
         let on_the_ground = Vec3::new(2., 0., 0.);
         let around = solids.around(on_the_ground, &OPEN);
-        assert_eq!(around.carried(on_the_ground, 0.01, LIMITS), None);
+        assert_eq!(around.carried(on_the_ground), None);
     }
 
     #[test]
-    fn a_cabin_takes_a_body_up_and_down_with_it() {
-        for speed in [6., -6.] {
+    fn a_fast_floor_takes_a_body_with_it_at_a_low_picture_rate() {
+        for speed in [13., -13.] {
             let mut solids = MovingSolids::default();
-            let mut feet = Vec3::ZERO;
-            for picture in 1..=120 {
-                let mut cabin = platform(speed * picture as f32 / 60.);
-                cabin.velocity = Vec3::Y * speed;
-                solids.set("cabin", vec![cabin]);
-                let around = solids.around(feet, &OPEN);
-                feet = around.carried(feet, 1. / 60., LIMITS).unwrap().feet;
+            solids.set("cabin", vec![platform(1600.)]);
+            solids.settle();
+            let mut feet = Vec3::Y * 1600.;
+            for picture in 1..=20 {
+                let height = 1600. + speed * 0.1 * picture as f32;
+                solids.set("cabin", vec![platform(height)]);
+                feet = solids.around(feet, &OPEN).carried(feet).unwrap().feet;
+                assert!((feet.y - height).abs() < 1e-3, "{feet}");
+                assert!(solids.around(feet, &OPEN).is_clear(feet, BODY));
+                solids.settle();
             }
-            assert!((feet.y - 2. * speed).abs() < 1e-3, "{feet}");
         }
+    }
+
+    #[test]
+    fn what_nobody_sets_again_stands_still() {
+        let mut solids = MovingSolids::default();
+        solids.set("cabin", vec![platform(0.)]);
+        solids.set("cabin", vec![platform(3.)]);
+        let carried = |solids: &MovingSolids, feet| solids.around(feet, &OPEN).carried(feet);
+        assert_eq!(carried(&solids, Vec3::ZERO).unwrap().feet, Vec3::Y * 3.);
+        solids.settle();
+        assert_eq!(carried(&solids, Vec3::Y * 3.), None);
+    }
+
+    #[test]
+    fn a_rising_floor_does_not_pass_a_body_in_the_air() {
+        let mut solids = MovingSolids::default();
+        solids.set("cabin", vec![platform(0.)]);
+        solids.settle();
+        solids.set("cabin", vec![platform(0.6)]);
+        let feet = Vec3::Y * 0.1;
+        let flown = solids
+            .around(feet, &Ground { edge: -10. })
+            .step_in_air(feet, Vec3::ZERO, 30., 1. / 60., BODY, LIMITS)
+            .unwrap();
+        assert!(matches!(flown.support, Support::Floor { .. }));
+        assert_eq!(flown.feet.y, 0.6);
     }
 
     #[test]

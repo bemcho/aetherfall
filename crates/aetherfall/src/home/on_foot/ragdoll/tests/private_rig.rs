@@ -587,6 +587,7 @@ fn installed_m04_lands_on_the_actual_compass_paving() {
         rules: WalkRules::trial(),
         posts: vec![],
         closed_gate: None,
+        moving: vec![],
     };
     let (floor, _) = stone.floor(at, 0.12, 0.12).expect("compass square floor");
     let start = at.with_y(floor) + Vec3::Y * street.rules.scale.metres(0.7);

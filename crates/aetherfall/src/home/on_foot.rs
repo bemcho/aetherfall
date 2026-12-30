@@ -59,7 +59,7 @@ use crate::{
     widgets,
 };
 use crawl::Slope;
-use fixtures::{Carried, MovingSolids};
+use fixtures::{AmongMoving, Carried, MovingBox, MovingSolids};
 #[cfg(test)]
 pub(super) use people::step_in_the_open;
 use people::{AmongPeople, People};
@@ -131,16 +131,53 @@ impl OnFoot {
         })
     }
 
-    /// Whoever stands on something that moves goes along with it.
-    fn go_along(&mut self, carried: Option<Carried>) {
-        let stands = matches!(
-            self.walker.posture,
-            walker::Posture::Standing | walker::Posture::Crouched
-        );
-        if let Some(Carried { feet, turned_rad }) = carried.filter(|_| stands) {
-            self.walker.feet = feet;
-            self.walker.facing += turned_rad;
+    /// Whether some of the body is in the box. Whoever lies reaches as far as their hands.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the lift's doors ask it next"))]
+    pub(super) fn is_in(&self, room: &MovingBox) -> bool {
+        let touches = |feet: Vec3, size: BodySize| {
+            room.is_beside(feet, size, 0.) && room.gap(feet.xz()).units < size.radius_m
+        };
+        let (walker, rules) = (&self.walker, &self.rules);
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if walker.balance.down() {
+            // Limbs lie any way round.
+            let post = rules.lying_post();
+            let sprawled = BodySize {
+                radius_m: post.radius_m + rules.scale.metres(rules.lying_ahead_m),
+                ..post
+            };
+            return touches(walker.feet, sprawled);
         }
+        match &walker.posture {
+            walker::Posture::Lying(lying) => {
+                let mut posts = lying.posts().iter();
+                posts.any(|&post| touches(post, rules.lying_post()))
+            }
+            &posture => touches(walker.feet, rules.body_in(posture)),
+        }
+    }
+
+    /// Whoever is on something that moves goes along with it. A lying body is laid down anew, for
+    /// each of its supports has to find its floor there.
+    fn go_along(&mut self, solid: &AmongMoving<'_, impl Footing>) {
+        let Some(Carried { feet, turned_rad }) = solid.carried(self.walker.feet) else {
+            return;
+        };
+        let walker = &mut self.walker;
+        let facing = walker.facing + turned_rad;
+        match walker.posture {
+            walker::Posture::Standing | walker::Posture::Crouched => {}
+            walker::Posture::Lying(_) => {
+                match crawl::room_to_lie(feet, facing, solid, &self.rules) {
+                    Some(lying) => walker.posture = walker::Posture::Lying(lying),
+                    // Rather on the floor with less than its whole length checked than left behind.
+                    None => walker.posture = walker::Posture::Crouched,
+                }
+            }
+            _ => return,
+        }
+        walker.feet = feet;
+        walker.facing = facing;
     }
 
     /// Somebody at `feet` who goes `goes_m_s`, for tests of what the city does about them.
@@ -246,6 +283,7 @@ pub(super) fn add(app: &mut App) {
                     .chain()
                     .in_set(Read),
                 step.in_set(Step).run_if(walking),
+                forget_where_boxes_stood.in_set(Step).after(step),
                 pose.in_set(Pose).run_if(walking),
                 name_the_keys.in_set(Pose).run_if(update_guide),
             ),
@@ -826,7 +864,7 @@ fn step(
         root: Vec3::Y * look.table.root_height_m(),
     };
     let solid = moving.around(walk.walker.feet, &solid);
-    walk.go_along(solid.carried(walk.walker.feet, seconds, walk.rules.limits()));
+    walk.go_along(&solid);
     let mut among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     if ragdoll::takes_over(walk, &among_people, seconds.min(0.25)) {
@@ -872,6 +910,10 @@ fn step(
         show_in_notice(&mut notices, NOT_WALKED_YET);
     }
     *was_lost_ahead = is_lost_ahead;
+}
+
+fn forget_where_boxes_stood(mut moving: ResMut<MovingSolids>) {
+    moving.settle();
 }
 
 fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
