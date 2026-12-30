@@ -170,6 +170,8 @@ fn pull_up_at(
     let whole = Soles::thinned(app.world_mut(), f32::INFINITY, usize::MAX);
     let stone = installed_stone(focus);
     let feet = feet_under(&stone, focus, &rules);
+    let ahead = direction_of(yaw).extend(0.).xzy();
+    let probe = SkinProbe::new(&stone, feet, ahead, &rules);
     app.insert_resource(stone);
     {
         let mut walk = app.world_mut().resource_mut::<OnFoot>();
@@ -185,7 +187,6 @@ fn pull_up_at(
         walk.walker.balance.reach = reach;
     }
     let limbs = limbs(app.world(), &sampled);
-    let ahead = direction_of(yaw).extend(0.).xzy();
     let dt = 1. / f32::from(rate);
     let at = |seconds: f32| (seconds * f32::from(rate)).round() as u32;
     let (press, pull) = (at(0.27), at(1.5));
@@ -212,7 +213,7 @@ fn pull_up_at(
         let stone = world.resource::<Stone>();
         let mut deepest = 0_f32;
         for (i, p) in sampled.displayed(world).enumerate() {
-            let depth = depth_in_stone(stone, p, ahead, feet.y, &rules);
+            let depth = probe.depth_in_stone(stone, p);
             deepest = deepest.max(depth);
             if let Some(limb) = limbs[i]
                 && depth > limb_deepest[limb].0
@@ -239,7 +240,7 @@ fn pull_up_at(
         let (all, index, point) = whole
             .placed(palette)
             .enumerate()
-            .map(|(i, p)| (depth_in_stone(stone, p, ahead, feet.y, &rules), i, p))
+            .map(|(i, p)| (probe.depth_in_stone(stone, p), i, p))
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .expect("the loaded skin has vertices");
         let joint = strongest_joint(&whole, &whole.points[index]);
@@ -310,55 +311,71 @@ fn limbs(world: &World, skin: &Soles) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// A point behind the front face or sunk in the ground may lie next to
-/// a riser. Measure the shortest exit up, back or across the stair.
-fn depth_in_stone(stone: &Stone, p: Vec3, ahead: Vec3, ground: f32, rules: &WalkRules) -> f32 {
-    let m = |v| rules.scale.metres(v);
-    let roof = ground + m(3.);
-    // Let the vertical ray find the actual tread below the point.
-    // Ending it at the skin can miss that tread and make floor()'s
-    // crack-filling ball pick the edge of a higher neighbour instead.
-    let below = p.y - m(0.3);
-    let over = (roof - below).max(0.);
-    let Some((top, _)) = stone.floor(p.with_y(roof), 0., over) else {
-        return 0.;
-    };
-    let under = rules.scale.real(top - p.y).max(0.);
-    if under == 0. {
-        return 0.;
-    }
-    let outside = p - ahead * m(1.);
-    let way = stone.ball_way(outside, p, m(0.001));
-    let depth = if way < 1. {
-        under.min(1. - way)
-    } else if p.y < ground + m(0.3) {
-        // With no face ahead, only count a boot below the nearby ground.
-        // A coping over empty air can be the highest top on the first ray.
-        let low = ground + m(0.3);
-        stone
-            .floor(p.with_y(low), 0., low - below)
-            .map_or(0., |(floor, _)| rules.scale.real(floor - p.y).max(0.))
-    } else {
-        return 0.;
-    };
-    if depth <= 0. {
-        return 0.;
-    }
-    // Cast inward from each side. Start one probe radius beyond the
-    // current depth. The distance travelled is how much shorter that
-    // exit is, including when the edge is less than a millimetre away.
-    let radius = 0.001;
-    let span = depth + radius;
-    let across = Vec3::Y.cross(ahead) * m(span);
-    let sideways = |offset: Vec3| {
-        let way = stone.ball_way(p + offset, p, m(radius));
-        if way < 1. {
-            (depth - span * way).max(0.)
-        } else {
-            depth
+/// The local triangles are fixed for the duration of this jump. The
+/// exposed edges of a stair can be much nearer than a ball probe's radius.
+struct SkinProbe {
+    space: terrain::Space,
+    patch: avian3d::prelude::Collider,
+    ahead: Vec3,
+}
+
+impl SkinProbe {
+    fn new(stone: &Stone, feet: Vec3, ahead: Vec3, rules: &WalkRules) -> Self {
+        let space = terrain::Space {
+            origin: feet,
+            unit: rules.scale.metres(1.),
+        };
+        Self {
+            space,
+            patch: terrain::contact_patch(stone, space),
+            ahead,
         }
-    };
-    sideways(across).min(sideways(-across))
+    }
+
+    /// Check the top and the approaching face first. When the point is
+    /// inside, cast from the skin to both sides to find a nearer exit.
+    fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
+        let ground = self.space.origin.y;
+        let m = |v| v * self.space.unit;
+        let roof = ground + m(3.);
+        // Let the vertical ray find the actual tread below the point.
+        // Ending it at the skin can miss that tread and make floor()'s
+        // crack-filling ball pick the edge of a higher neighbour instead.
+        let below = p.y - m(0.3);
+        let over = (roof - below).max(0.);
+        let Some((top, _)) = stone.floor(p.with_y(roof), 0., over) else {
+            return 0.;
+        };
+        let under = (top - p.y) / self.space.unit;
+        if under <= 0. {
+            return 0.;
+        }
+        let outside = p - self.ahead * m(1.);
+        let way = stone.ball_way(outside, p, m(0.001));
+        let depth = if way < 1. {
+            under.min(1. - way)
+        } else if p.y < ground + m(0.3) {
+            // With no face ahead, only count a boot below the nearby ground.
+            // A coping over empty air can be the highest top on the first ray.
+            let low = ground + m(0.3);
+            stone
+                .floor(p.with_y(low), 0., low - below)
+                .map_or(0., |(floor, _)| (floor - p.y) / self.space.unit)
+        } else {
+            return 0.;
+        };
+        if depth <= 0. {
+            return 0.;
+        }
+        let from = self.space.metres(p);
+        let side = Vec3::Y.cross(self.ahead);
+        let exit = |dir: Vec3| {
+            self.patch
+                .cast_ray(Vec3::ZERO, Quat::IDENTITY, from, dir, depth, false)
+                .map_or(depth, |(distance, _)| distance)
+        };
+        exit(side).min(exit(-side))
+    }
 }
 
 #[test]
@@ -373,14 +390,15 @@ fn the_rail_coping_is_not_the_floor_under_a_boot() {
     ]);
     let stone = climb::stone(&faces);
     let rules = WalkRules::in_metres();
-    let depth = |y| depth_in_stone(&stone, Vec3::new(0., y, -0.76), Vec3::NEG_Z, 0., &rules);
+    let probe = SkinProbe::new(&stone, Vec3::ZERO, Vec3::NEG_Z, &rules);
+    let depth = |y| probe.depth_in_stone(&stone, Vec3::new(0., y, -0.76));
     assert_eq!(depth(0.12), 0., "open air under the coping");
     assert!(
         (depth(-0.05) - 0.05).abs() < 0.0001,
         "boot sunk 5 cm into the paving"
     );
     // A real face still counts, even when the point is far below the top.
-    let inside = depth_in_stone(&stone, Vec3::new(0., 0.12, -0.84), Vec3::NEG_Z, 0., &rules);
+    let inside = probe.depth_in_stone(&stone, Vec3::new(0., 0.12, -0.84));
     assert!((0.049..0.053).contains(&inside), "{inside}");
 }
 
@@ -394,9 +412,10 @@ fn the_higher_tread_beside_a_boot_does_not_count_as_ground_under_it() {
         .collect::<Vec<_>>();
     let stone = climb::stone(&faces);
     let rules = WalkRules::in_metres();
+    let probe = SkinProbe::new(&stone, Vec3::ZERO, Vec3::NEG_Z, &rules);
     let depth = |side: f32, y| {
         let point = Vec3::new(-0.79 + side, y, 0.);
-        depth_in_stone(&stone, point, Vec3::NEG_Z, 0., &rules)
+        probe.depth_in_stone(&stone, point)
     };
     assert_eq!(depth(0.0049, 0.008), 0., "in air beside the higher tread");
     assert!(
@@ -416,10 +435,11 @@ fn the_depth_at_a_riser_uses_either_side_without_hiding_a_sunk_boot() {
     // turn round. The near and far sides must give the same reading.
     let stone = climb::stone(&climb::obstacle(0.10, 0.10, 0.));
     for ahead in [Vec3::X, Vec3::NEG_X] {
+        let probe = SkinProbe::new(&stone, Vec3::ZERO, ahead, &rules);
         for inside in [0.00003, 0.0036, 0.05] {
             for z in [-0.79 - inside, -0.89 + inside] {
                 let p = Vec3::new(0., 0.05, z);
-                let measured = depth_in_stone(&stone, p, ahead, 0., &rules);
+                let measured = probe.depth_in_stone(&stone, p);
                 assert!(
                     (measured - inside).abs() < 0.00002,
                     "{p} facing {ahead}: {measured} m, expected {inside} m"

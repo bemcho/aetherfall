@@ -210,6 +210,12 @@ fn patch(stone: &Stone, space: Space, at: Vec3) -> Option<Collider> {
     Collider::try_trimesh(vertices, triangles).ok()
 }
 
+/// Use the same local triangles as a fall for the skin's contact checks.
+#[cfg(test)]
+pub(super) fn contact_patch(stone: &Stone, space: Space) -> Collider {
+    patch(stone, space, space.origin).expect("stone around the takeoff")
+}
+
 impl Terrain {
     pub fn spawn(world: &mut World, street: &Street, origin: Vec3) -> Option<Self> {
         let space = Space {
