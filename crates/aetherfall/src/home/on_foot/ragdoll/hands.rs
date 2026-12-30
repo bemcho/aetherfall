@@ -62,6 +62,7 @@ fn follow_elbow(
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct Lips {
     pub edge: Vec2,
+    pub crouch_m: f32,
     pub hands: [Vec2; 2],
 }
 
@@ -92,7 +93,8 @@ impl Skin {
         let assist = (1. - (phase / 0.48).clamp(0., 1.)) * weight;
         // Reach from raised shoulders. Keep the pelvis away from the stone
         // so the knees have room to fold and the toes can press the face.
-        local[0].translation += Vec3::new(0., 0.075, -0.063) * (assist / self.scale);
+        local[0].translation +=
+            Vec3::new(0., 0.075 - lips.crouch_m, -0.063) * (assist / self.scale);
         local[1].rotation = (Quat::from_rotation_x(0.23 * assist) * local[1].rotation).normalize();
         local[rig.head].rotation =
             (Quat::from_rotation_x(-0.49 * assist) * local[rig.head].rotation).normalize();
