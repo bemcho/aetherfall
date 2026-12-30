@@ -3,8 +3,7 @@
 # Linux. Windows has tools/install_city.ps1.
 #   sh tools/install_city.sh [ARCHIVE]
 # Without ARCHIVE it takes the one that this version of the game needs from ~/Downloads.
-#   sh tools/install_city.sh --target
-# only prints the folder that this version's city belongs in. install.sh asks it that way.
+# --target prints the installation folder. --update prints a usable archive row, if any.
 set -eu
 
 fail() {
@@ -51,7 +50,85 @@ check_sums() {
     done
 }
 
-[ "$#" -le 1 ] || fail 'usage: sh tools/install_city.sh [ARCHIVE | --target]'
+# The checkout pins the update before any of its contents can be used.
+# With no filename, return all supported bases installed on this computer.
+update_for() {
+    [ -f "$root/tools/city_updates.txt" ] || return 0
+    updates=$(awk -v target="$release" '
+        { sub(/\r$/, "") }
+        !NF || /^#/ { next }
+        NF != 5 || $1 !~ /^release-[a-zA-Z0-9_.-]+-r[a-zA-Z0-9]+$/ ||
+            $2 !~ /^release-[a-zA-Z0-9_.-]+-r[a-zA-Z0-9]+$/ || $1 == $2 ||
+            $3 !~ /^aetherfall-city-r[a-zA-Z0-9]+-to-r[a-zA-Z0-9]+\.zip$/ ||
+            $4 !~ /^[1-9][0-9]*$/ || length($5) != 64 || $5 !~ /^[0-9a-f]+$/ ||
+            seen[$3]++ || pair[$1,$2]++ { exit 1 }
+        $2 == target { print $1, $3, $4, $5 }
+    ' "$root/tools/city_updates.txt") || fail 'invalid city update list'
+    while read -r previous file bytes digest; do
+        [ -n "$previous" ] || continue
+        if [ -n "$1" ]; then
+            [ "$file" = "$1" ] || continue
+        else
+            [ -d "$data/$previous" ] && [ ! -L "$data/$previous" ] || continue
+        fi
+        printf '%s %s %s %s\n' "$previous" "$file" "$bytes" "$digest"
+    done <<EOF
+$updates
+EOF
+}
+
+# Exit 3 permits the outer installer to fetch the full pack. A failed
+# transfer, an interrupt or a disk error should instead stop the installation.
+bad_base() {
+    echo "install-city: cannot reuse files from $base" >&2
+    exit 3
+}
+
+regular_tree() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    unusual=$(find "$1" ! -type f ! -type d -print) || return 1
+    [ -z "$unusual" ]
+}
+
+# Check paths before any copy. Each changed file must belong to exactly one
+# target list. Files that disappeared between releases are never copied.
+check_update_inventory() (
+    cd "$1" || exit 1
+    find . -type f -print | LC_ALL=C awk '
+        FILENAME != "-" {
+            split(FILENAME, dirs, "/")
+            name = substr($0, 67)
+            path = "./" dirs[1] "/" name
+            if (substr($0, 1, 64) !~ /^[a-f0-9]+$/ || substr($0, 65, 2) != "  " ||
+                name !~ /^[a-zA-Z0-9._ \/-]+$/ || ("/" name "/") ~ /\/\.\.?\/|\/\// ||
+                listed[path]++) exit 1
+            next
+        }
+        /^\.\/SEAL\.json$/ || /^\.\/(city|gardens|greenhouse|walk)\/SHA256SUMS$/ { next }
+        !($0 in listed) { exit 1 }
+    ' city/SHA256SUMS gardens/SHA256SUMS greenhouse/SHA256SUMS walk/SHA256SUMS -
+)
+
+reuse_files() {
+    regular_tree "$base" || bad_base
+    regular_tree "$1" && [ -f "$1/SEAL.json" ] || fail 'invalid city update'
+    check_update_inventory "$1" || fail 'invalid file list or unlisted file in city update'
+    for part in city gardens greenhouse walk; do
+        list=$1/$part/SHA256SUMS
+        [ -s "$list" ] || fail "missing update file list for $part"
+        while IFS= read -r row; do
+            name=${row#*  }
+            dest=$1/$part/$name
+            [ ! -f "$dest" ] || continue
+            src=$base/$part/$name
+            [ -f "$src" ] || bad_base
+            [ -d "${dest%/*}" ] || mkdir -p "${dest%/*}"
+            cp "$src" "$dest" || fail "could not copy $src"
+        done < "$list"
+    done
+}
+
+[ "$#" -le 1 ] || fail 'usage: sh tools/install_city.sh [ARCHIVE | --target | --update]'
 root=$(cd "$(dirname "$0")/.." && pwd)
 release=$(release_of_the_game)
 [ -n "$release" ] || fail 'cannot read which city this version of the game needs'
@@ -60,6 +137,10 @@ target="$data/$release"
 lock="$data/.install-lock"
 if [ "${1:-}" = --target ]; then
     printf '%s\n' "$target"
+    exit 0
+fi
+if [ "${1:-}" = --update ]; then
+    update_for ""
     exit 0
 fi
 archive=${1:-"$HOME/Downloads/aetherfall-city-${release##*-}.zip"}
@@ -75,10 +156,28 @@ unzip_file() {
     /usr/bin/env unzip "$@"
 }
 [ -f "$archive" ] || fail "no archive at $archive. Name it: sh tools/install_city.sh ARCHIVE"
+update=$(update_for "${archive##*/}") || exit 1
+if [ -n "$update" ]; then
+    read -r previous file bytes digest <<EOF
+$update
+EOF
+    base=$data/$previous
+    if command -v shasum > /dev/null; then
+        actual=$(shasum -a 256 < "$archive")
+    else
+        actual=$(sha256sum < "$archive")
+    fi
+    [ "$(wc -c < "$archive")" -eq "$bytes" ] && [ "${actual%% *}" = "$digest" ] ||
+        fail 'city update size or checksum mismatch'
+fi
 listing=$(unzip_file -Z1 "$archive" 2> /dev/null) ||
     fail "cannot list $archive. Check the archive and install unzip with -Z1 support (Info-ZIP). On Debian and Ubuntu: sudo apt install unzip. On Alpine: apk add unzip"
 [ "$(printf '%s\n' "$listing" | sed 's|/.*||' | sort -u)" = "$release" ] ||
     fail "$archive does not hold $release, the city that this version of the game needs"
+if [ -n "$update" ]; then
+    printf '%s\n' "$listing" | awk '/(^|\/)\.\.?($|\/)|\/\/|\\/ || seen[$0]++ { exit 1 }' ||
+        fail 'unsafe or duplicate update filename'
+fi
 unset listing
 
 mkdir -p "$data"
@@ -123,8 +222,15 @@ unpacked=$(trap '' HUP INT QUIT TERM; exec mktemp -d "$data/.install-city.XXXXXX
 printf 'install-city: unpacking %s\n' "$archive"
 unzip_file -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
 chmod -R u+rwX "$unpacked"
+if [ -n "$update" ]; then
+    printf 'install-city: reusing unchanged files from %s\n' "$base"
+    reuse_files "$unpacked/$release"
+fi
 printf 'install-city: checking every file\n'
-check_sums "$unpacked/$release" || fail 'the archive is damaged: download it again'
+if ! check_sums "$unpacked/$release"; then
+    [ -z "$update" ] || bad_base
+    fail 'the archive is damaged: download it again'
+fi
 # mv would put the city inside a folder that appeared meanwhile.
 [ ! -e "$target" ] || fail "$target appeared while this run was unpacking. Run this again: it checks that city."
 mv "$unpacked/$release" "$target"
