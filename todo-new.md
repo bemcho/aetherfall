@@ -171,8 +171,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Player movement and city defects after R21
 
-- [ ] **[agent3] Finish climbing on the ledge.** M. Reproduce the unwanted final step in the [30 December recording](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/after-r21-motion/climb-finish.webm). When movement input stops, settle on usable support. Test continued input, narrow rail crossings, braking and uncontrolled falls on both rigs at multiple frame rates. Keep the 35 mm boot check.
-- [ ] **[agent3] Climb uneven edges and the raised doorway.** L. In `home/on_foot`, judge each hand's reach on sloping rock and uneven ledges, the swept body and room to stand. Exercise different hand heights and spacing, the [pictured doorway](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/after-r21-motion/raised-door.png), genuine obstructions and unreachable holds. Keep the parked rock experiment separate.
+- [ ] **[agent3] Let the hands find holds to either side of the shoulders.** L. The two hands already find different heights and depths. Vary their spacing when real holds are narrower or wider than the shoulders. Check each arm's full reach, palm contact and the swept path against the stone. Revisit the fixed 35 cm rise behind the grip and the walking slope test currently used for palms. Keep the standing feet supported and reject an overhang that leaves no room. Test the narrow sill, oblique rail, rounded rock, rising lip, unreachable holds and the [raised door](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/after-r21-motion/raised-door.png). The owner allows 60 mm of boot contact during an uphill landing. Keep the other 35 mm checks. Leave the parked rock experiment separate.
 - [ ] **[3d_assets] Add stairs to the raised entrance at RC31.** M. The [pictured approach](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/after-r21-motion/stairs.png) leads to west-facing door 021. The Cradle label points beyond it. Fit an existing stair flight from the court at east −117, south −17, height 8.480 to the paving at east −113, height 15.995. Check both models, contact, headroom, walking both ways and the routes beside it.
 
 - [ ] **[DF-orc-1] Review the remaining ridges after R21.** R21 repairs five paving and rock sites and fits four soil returns into the bank. Check the west dome ledge under the dogrose, the distant slot at east 268.09, south −240.3, the remaining high wall north of the vault and the next group of houses. Keep supporting slopes and the held east house intact. Compare both models, roots, camera views and all walking links. The R21 evidence is in [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r21](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r21).
@@ -272,7 +271,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Low priority
 
-- [ ] **[agent4]** **Tooltips: the F7 and F8 windows and the read-only city names have none.** `home/preview.rs`, `home/art/city/names.rs`. S. Found in task `tooltips-city`.
+- [ ] **[Home] Add tooltips to the read-only panels and city names.** S. Check F7, the F8 preview and the city names in `home/preview.rs` and `home/art/city/names.rs`. The live Science Bench has button help.
 
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
@@ -319,9 +318,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Bench panel and walk tests, follow-up (agent4, 23/12/2026)
 
-- [ ] **[agent4]** The Bench panel judges its picks when it opens, not again at Assign (`home/cards.rs`).
-  Aether spent meanwhile, for example on a shelf, gives an order that the rules refuse. Nothing is lost.
-  Judge them again at Assign, or build the panel anew when the ledger changes. S.
 - [ ] **[agent4]** One shared list of the settings lines a walk is expected to write, instead of a copy in
   each of seventeen `tools/test_walk_*.py`. A new default setting now changes them all. S.
 
@@ -405,7 +401,13 @@ Wave 1 delivered Pause (`0d150c9`), click and box selection, the playtest stack 
 
 ### [Home and research after R21](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-24-research-and-home-next.md)
 
-- [ ] **[agent2] H6 Make the Science Bench interactive.** L. F8 in live Home should let the player see both jobs, their progress and next steps, assign eligible work and open available Trial leads and Library findings. Reuse Home actions and window controls. Check busy and idle halls, no cards, test cards, clock holds, small windows and the read-only Rock City preview. H1 supplies the real papers separately.
+As of 30 December, pre `73e7391a` has the two research topics, the Quiet Say, the interactive Science Bench and the choice of exact or formatted symbols for an abstract. F8 shows both jobs and can open the tree wall, assignments, Trial, Tender and Library. Assign checks both picks and the purse again. F3 and the standalone city keep their read-only panels. The [owner checklist](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/PLAYTEST-PRE.md) covers these changes in steps 49–51. The game still ships with no real research cards.
+
+- [ ] **[Home] H1 Find a suitable starter paper.** M. Keep the existing Tier 2 rule and the checks in R035–R040. The free [simulated lightning draft](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/h1-lightning/reading.html) passed the local checker and 13 quotation checks, but came out Tier 4. It has no independent approval. Review the gap between shortlist screening and the draft's prerequisites before asking for another production run. The December 30 permission covered one free draft only.
+- [ ] **[Home] H3 Give the Trial a decision.** M. At the halfway point of research let the player choose an open or closed Trial. Test both outcomes and save and reload across the decision. Follow the [Home plan](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-24-research-and-home-next.md) for what changes.
+- [ ] **[Home] H8 Carry a Month forward.** L. Keep findings, Library entries and built uses in the following Month. Give the next Month varied events. Prove the transition with two consecutive Months, old saves and replay. Keep the completed Month available in Load.
+
+The citywide residents and animal tasks are under M17. Building visits are under R-LIFE, the greenhouse row and upgrade under the new city work, and the Braid bench and keepsakes under M20 and M21.
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · [packsmith review](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/launch-m15-workshop-attempt1-111430-79dgf4bd/result.md) · [workshop status](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m15-workshop-a.md)
 
@@ -450,7 +452,7 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ### [M17](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m17-town-life-events.md) · 1 Home HUD
 
-- [ ] **[Home] Fix animal movement.** M. Start with both dog models in `data/home/residents.ron`. Trace stride against distance in `home/walkers/actors.rs` and the party route in `home/life`. Compare walking, turning, stopping and restarting on flat streets, slopes and steps. Check paws for sliding, floating and sinking, and make sure dogs stay with their companions. Keep a repeatable case and close views of each model before and after. Owner, 30 December.
+- [ ] **[Home] Check the outer steps and turns with both dogs.** The gait follows the slope along the route. At the side of the great stair, a turning dog's paw can still sit about 11 cm above its step. The downhill end of the collision shape can stop the player around 15 cm early near the ground. Check [playtest 56](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/PLAYTEST-PRE.md) before tuning either. Keep all existing contacts on flat paving and the central stair. See [measurements](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/animal-movement/SLOPES.md).
 - [ ] **[Home] Let NPCs walk throughout Rock City.** L. R21 assigns 121 residents to six areas, with 60 on the square, 30 in the north-west field, 15 in the west field, 6 on the north-east terrace, 3 before the Cradle and 7 by the south-west water. Extend `data/home/streets.ron`, `tools/find_city_ways.py` and `home/crowd/city` to cover the remaining walkable districts, including narrow garden paths, courtyards, gazebos and quays. Connect adjoining streets where the ground permits. Show destinations on each disconnected area and report any unreachable ones. Check the installed city's ground, furniture and plants, two-way traffic on narrow paths, people giving way and a ten-minute replay with no trapped parties. Preserve the existing routes. Owner, 30 December. See the [street survey](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/people-places/WHOLE-CITY-PEOPLE.md) and [capacity checks](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/people-streets/RESULT-2-SHORT.md).
   There are only 4, 3 and 5 waiting places in the last three areas. Raising the terrace to 12 emptied it. Adding 16 in the north-west affected later parties, so check every area after any count change. Keep the separate performance comparison of 0, 280 and 560 extra residents with shadows and two short films for the owner. At most 80 residents and dogs use detailed figures today.
 

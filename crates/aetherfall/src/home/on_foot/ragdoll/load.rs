@@ -37,6 +37,18 @@ impl Balance {
     }
 }
 
+/// Sweep forward in the figure's frame. Return only the part of the
+/// reach beyond contact, in real metres, even on a rotated city tile.
+fn wall_overlap(stone: &Stone, actor: Transform, point: Vec3, radius: f32) -> f32 {
+    if point.z <= 0. {
+        return 0.;
+    }
+    let from = actor.transform_point(point.with_z(0.));
+    let to = actor.transform_point(point);
+    let way = stone.ball_way(from, to, radius * actor.scale.x);
+    point.z * (1. - way)
+}
+
 impl Skin {
     /// A joint in the actor's frame. All motion targets and IK are expressed
     /// here, before city scale, facing or the camera have been applied.
@@ -92,6 +104,57 @@ impl Skin {
         local[c].rotation = gt_anim::aim_end(turns, end.rotation, local[c].rotation, aim);
         local[a].rotation = first;
         local[b].rotation = second;
+    }
+
+    /// A rail or rock can project well beyond the face where the hands
+    /// closed. Probe each toe at its actual height and pitch, keeping the
+    /// existing knee bend and sole orientation as the ankle moves back.
+    pub(super) fn brace_toes(&self, pose: &mut [Transform], actor: Transform, stone: &Stone) {
+        for leg in self.layout().legs {
+            let ankle = self.joint(pose, leg[2]);
+            let bind = self.joint(&self.bind, leg[2]);
+            let turn = ankle.rotation * bind.rotation.inverse();
+            let toe = if self.roadside { 0.201 } else { 0.189 };
+            let mut back = 0_f32;
+            for x in [-0.035, 0.045] {
+                let centre = Vec3::new(
+                    x * bind.translation.x.signum(),
+                    0.055 - bind.translation.y,
+                    toe - 0.04,
+                );
+                let at = ankle.translation + turn * centre;
+                back = back.max(wall_overlap(stone, actor, at, 0.052));
+            }
+            if back > 0. {
+                let pole = self.knee_pole(pose, leg);
+                let goal = ankle.translation - Vec3::Z * back;
+                self.plant(pose, leg, goal, pole, ankle.rotation);
+            }
+        }
+    }
+
+    /// Once the palms release, leave room for the head and gloves while
+    /// straightening up. The spine can rock back without shifting the feet.
+    pub(super) fn clear_panel(&self, pose: &mut [Transform], actor: Transform, stone: &Stone) {
+        let rig = self.layout();
+        let head = self.joint(pose, rig.head).translation;
+        let back = wall_overlap(stone, actor, head + Vec3::Y * 0.10, 0.22);
+        if back > 0. {
+            let spine = self.joint(pose, 1);
+            let above = head.y - spine.translation.y;
+            let turn = Quat::from_rotation_x(-back.atan2(above.max(0.1)));
+            self.face(pose, 1, turn * spine.rotation);
+        }
+        for arm in rig.arms {
+            let wrist = self.joint(pose, arm[2]);
+            let back = wall_overlap(stone, actor, wrist.translation, 0.17);
+            if back > 0. {
+                let goal = wrist.translation - Vec3::Z * back;
+                let elbow = self.joint(pose, arm[1]).translation;
+                let shoulder = self.joint(pose, arm[0]).translation;
+                self.plant(pose, arm, goal, elbow - shoulder, wrist.rotation);
+            }
+        }
     }
 
     /// A jump from touching distance can swing a bent knee through
