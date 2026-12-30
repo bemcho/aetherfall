@@ -754,24 +754,42 @@ fn a_dog_steps_round_before_it_leaves_and_once_it_is_there() {
         (row.stands_s, EAST, 0.0, 1.0),
     ] {
         let pose = pose_at(at_s);
-        assert!(distance(pose.facing, facing) < 1e-3, "{pose:?}");
-        assert_eq!(on_paws(pose.gait), (strides, share), "{pose:?}");
+        assert!(
+            distance(pose.facing, facing) < 1e-3,
+            "{:?} {:?}",
+            pose.facing,
+            pose.gait
+        );
+        assert_eq!(
+            on_paws(pose.gait),
+            (strides, share),
+            "{:?} {:?}",
+            pose.facing,
+            pose.gait
+        );
     }
     for (at_s, strides) in [
         (HALF_TURN_S * 0.5, -1.0),
         (row.stands_s + HALF_TURN_S * 0.5, 1.0),
     ] {
         let pose = pose_at(at_s);
-        assert!(pose.facing[0].abs() < 1e-3, "{pose:?}");
+        assert!(
+            pose.facing[0].abs() < 1e-3,
+            "{:?} {:?}",
+            pose.facing,
+            pose.gait
+        );
         assert_eq!(pose.speed_m_s, 0.0);
         let shown = on_paws(pose.gait);
         assert!(
             (shown.0 - strides).abs() < 1e-3 && shown.1 == 1.0,
-            "{pose:?}"
+            "{:?} {:?}",
+            pose.facing,
+            pose.gait
         );
     }
     let there = pose_at(closed_s);
-    assert!(distance(there.facing, WEST) < 1e-3, "{there:?}");
+    assert!(distance(there.facing, WEST) < 1e-3, "{:?}", there.facing);
     assert_eq!(on_paws(there.gait), (0.0, 0.0));
 }
 
