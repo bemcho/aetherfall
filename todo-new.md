@@ -272,7 +272,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Low priority
 
-- [ ] **[agent4]** **Tooltips: the F7 and F8 windows and the read-only city names have none.** `home/preview.rs`, `home/art/city/names.rs`. S. Found in task `tooltips-city`.
+- [ ] **[Home] Add tooltips to the read-only panels and city names.** S. Check F7, the F8 preview and the city names in `home/preview.rs` and `home/art/city/names.rs`. The live Science Bench has button help.
 
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
@@ -319,9 +319,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Bench panel and walk tests, follow-up (agent4, 23/12/2026)
 
-- [ ] **[agent4]** The Bench panel judges its picks when it opens, not again at Assign (`home/cards.rs`).
-  Aether spent meanwhile, for example on a shelf, gives an order that the rules refuse. Nothing is lost.
-  Judge them again at Assign, or build the panel anew when the ledger changes. S.
 - [ ] **[agent4]** One shared list of the settings lines a walk is expected to write, instead of a copy in
   each of seventeen `tools/test_walk_*.py`. A new default setting now changes them all. S.
 
@@ -405,7 +402,13 @@ Wave 1 delivered Pause (`0d150c9`), click and box selection, the playtest stack 
 
 ### [Home and research after R21](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-24-research-and-home-next.md)
 
-- [ ] **[agent2] H6 Make the Science Bench interactive.** L. F8 in live Home should let the player see both jobs, their progress and next steps, assign eligible work and open available Trial leads and Library findings. Reuse Home actions and window controls. Check busy and idle halls, no cards, test cards, clock holds, small windows and the read-only Rock City preview. H1 supplies the real papers separately.
+As of 30 December, pre `73e7391a` has the two research topics, the Quiet Say, the interactive Science Bench and the choice of exact or formatted symbols for an abstract. F8 shows both jobs and can open the tree wall, assignments, Trial, Tender and Library. Assign checks both picks and the purse again. F3 and the standalone city keep their read-only panels. The [owner checklist](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/PLAYTEST-PRE.md) covers these changes in steps 49–51. The game still ships with no real research cards.
+
+- [ ] **[Home] H1 Find a suitable starter paper.** M. Keep the existing Tier 2 rule and the checks in R035–R040. The free [simulated lightning draft](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/h1-lightning/reading.html) passed the local checker and 13 quotation checks, but came out Tier 4. It has no independent approval. Review the gap between shortlist screening and the draft's prerequisites before asking for another production run. The December 30 permission covered one free draft only.
+- [ ] **[Home] H3 Give the Trial a decision.** M. At the halfway point of research let the player choose an open or closed Trial. Test both outcomes and save and reload across the decision. Follow the [Home plan](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-24-research-and-home-next.md) for what changes.
+- [ ] **[Home] H8 Carry a Month forward.** L. Keep findings, Library entries and built uses in the following Month. Give the next Month varied events. Prove the transition with two consecutive Months, old saves and replay. Keep the completed Month available in Load.
+
+The citywide residents and animal tasks are under M17. Building visits are under R-LIFE, the greenhouse row and upgrade under the new city work, and the Braid bench and keepsakes under M20 and M21.
 
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · [packsmith review](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/launch-m15-workshop-attempt1-111430-79dgf4bd/result.md) · [workshop status](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m15-workshop-a.md)
 
