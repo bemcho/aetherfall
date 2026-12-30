@@ -5529,10 +5529,13 @@ class PiecesOfR12(PieceRules, TowersCity):
                     lambda nodes, size=size: nodes[0].update(scale=[size] * 3))
 
     def test_the_sizes_are_those_of_the_file(self):
-        """A small door's lamp is as much smaller as the door, and a leaf is 2.36 m wide."""
+        """Each hinged leaf matches its frame. Lift panels have their own width."""
         sizes = release.LEVELLED_KINDS["great-doors"].sizes
         self.assertEqual({kind: [*held] for kind, held in sizes.items()}, {
-            "great-door": [0.68, 0.74, 0.88, 1], "city-lamp-wall": [1.6132000000000002, 2.18],
+            "great-door": [0.68, 0.74, 0.88, 1],
+            "door-left": [0.68, 0.74, 0.88, 1],
+            "door-right": [0.68, 0.74, 0.88, 1],
+            "city-lamp-wall": [1.6132000000000002, 2.18],
             "lift-leaf": [0.4013605442176871]})
 
     def test_a_door_is_turned_upright_only(self):

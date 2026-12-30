@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # One short Home launch for the paired entrances, lift, residents and the walking rig.
 set -euo pipefail
 tree=$(cd "${PWQ_TREE:?run the city access walk through pwq focused-verify}" && pwd -P)
 cd "$tree"
-source "$tree/tools/walk_flags.sh"
+. "$tree/tools/walk_flags.sh"
 walk_omit_flag --still-people
 tag=city-access
 out="$tree/target/playtest/walk-$tag"
@@ -16,7 +17,7 @@ walk_settings 'display.mode = windowed' 'display.size = 1280x720' 'game.gardens 
 # The same paving used by the walker controls. Let the independent ground and skin loads finish.
 steps='sleep:1 shot:home key:F1:0.2 waitlog:Home\swindows:\sHidden:10'
 steps+=' key:L:0.2 waitlog:City\snames:\sHidden:10 key:g:0.2 at:604:270'
-steps+=' waitlog:The\sway\sunder\sthe\scity:\sthe\slift\sis\sin\sservice:45 sleep:0.5 shot:ground'
+steps+=' waitlog:The\sway\sunder\sthe\scity:\sthe\slift\sis\sin\sservice:45 sleep:1 shot:ground'
 steps+=' drag:1:0:0:0.2 waitlog:Walk\sfigure:\sactive\sragdoll\sready:45 sleep:1 shot:standing'
 steps+=' down:w down:space sleep:0.34 shot:jump sleep:0.65 up:space up:w sleep:1 shot:landing'
 steps+=' key:g:0.2 sleep:0.5 shot:return'

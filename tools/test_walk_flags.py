@@ -96,7 +96,8 @@ class WalkFlagsTests(unittest.TestCase):
     def test_people_walk_only_in_the_walks_that_film_or_time_them(self):
         omitting = {script.name for script in TOOLS.glob("walk_*.sh")
                     if "walk_omit_flag --still-people" in script.read_text().splitlines()}
-        self.assertEqual(omitting, {"walk_home_skeleton.sh", "walk_home_frames.sh"})
+        self.assertEqual(omitting, {"walk_home_skeleton.sh", "walk_home_frames.sh",
+                                    "walk_city_access.sh"})
 
     def test_only_adapters_switch_to_bash_before_any_other_command(self):
         self.assertNotRegex(FLAGS.read_text(), r"\bexec\b")
@@ -123,7 +124,8 @@ class WalkFlagsTests(unittest.TestCase):
                     "walk_home_waterfall.sh", "walk_home_weather.sh")
                 self.assertEqual('"${walk_live_home_flags[@]}"' in source,
                                  live or script.name in (
-                                     "walk_frame_rate.sh", "walk_month_end.sh", "walk_splash.sh"))
+                                     "walk_city_access.sh", "walk_frame_rate.sh",
+                                     "walk_month_end.sh", "walk_splash.sh"))
 
     def test_walk_settings_stores_clouds_shade_and_tooltips_off_unless_the_walk_names_them(self):
         for lines, expected in [
