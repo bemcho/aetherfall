@@ -26,6 +26,12 @@ class IncrementalInstall(Installation):
         del previous["walk/figures/Tidewarden-Bevy.glb"]
         self.old = city(self.data / "release-test-r8", previous)
         self.new = city(self.scratch / RELEASE, payload)
+        full = self.scratch / ARCHIVE
+        with zipfile.ZipFile(full, "w") as archive:
+            for name, blob in contents(self.new).items():
+                archive.writestr(f"{RELEASE}/{name}", blob)
+        self.archive = self.server.files[ARCHIVE] = full.read_bytes()
+        self.write_list(self.checkout, [(ARCHIVE, self.archive)])
         self.row = make(self.old, self.new, self.scratch / "updates")
         self.patch = self.scratch / "updates" / self.row.split()[2]
         self.listing = self.checkout / "tools/city_updates.txt"
@@ -83,6 +89,16 @@ class IncrementalInstall(Installation):
         self.assertEqual(self.server.requests, [(self.patch.name, "bytes=31-")])
         self.assertEqual(contents(self.city), contents(self.new))
 
+    def test_a_nearly_complete_full_download_can_be_cheaper(self):
+        pieces = self.release_in_pieces()
+        self.download.parent.mkdir()
+        first, last = pieces
+        (self.download.parent / first).write_bytes(pieces[first])
+        (self.download.parent / (last + ".part")).write_bytes(pieces[last][:-10])
+        self.assert_done(self.install())
+        self.assertEqual(self.server.requests, [(last, f"bytes={len(pieces[last]) - 10}-")])
+        self.assertEqual(contents(self.city), contents(self.new))
+
     def test_manual_update_will_not_import_a_linked_tree_or_a_broken_base(self):
         original = self.old / "gardens"
         target = self.scratch / "outside"
@@ -107,6 +123,15 @@ class IncrementalInstall(Installation):
         self.assertNotEqual(run.returncode, 0)
         self.assertFalse(self.city.exists())
         self.assertFalse((self.data / "extra").exists())
+
+    def test_unlisted_file_in_update_is_refused_even_inside_the_target(self):
+        with zipfile.ZipFile(self.patch, "a") as z:
+            z.writestr(f"{RELEASE}/city/extra", b"unwanted")
+        self.listing.write_text(" ".join(self.row.split()[:3]) +
+                                f" {self.patch.stat().st_size} {hashlib.sha256(self.patch.read_bytes()).hexdigest()}\n")
+        run = self.manual(self.patch)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertFalse(self.city.exists())
 
     def test_manual_update_must_match_the_pinned_archive(self):
         self.patch.write_bytes(self.patch.read_bytes() + b"bad")

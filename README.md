@@ -29,9 +29,16 @@ On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
-The script says what is missing and asks before it installs any tool. R22 is a
-5.53 GB download and 8.41 GB unpacked. Keep about 21 GB free for the city while
-its pieces are joined and unpacked. Allow several GB more for the first build,
+The script says what is missing and asks before it installs any tool.
+**Updating from R21 downloads 265.4 MB.** Keep R21 installed and run the
+installer from the updated checkout. It reuses 1,811 unchanged files,
+checks the complete R22 copy and leaves R21 intact. Allow about 9.2 GB
+of free space for this upgrade. A missing or damaged file needed from
+R21 can trigger a full download.
+
+A fresh R22 install downloads 5.53 GB and unpacks to 8.41 GB. Keep about
+21 GB free for the city while its pieces are joined and unpacked.
+Allow several GB more for the first build,
 which can take a while. At the end the script
 asks, one by one, whether to delete downloaded city archives, other city versions
 and build leftovers. Enter means no. Saves and settings are never touched.
@@ -113,6 +120,13 @@ character download are needed. To play as a different adult, set
 
 The one-line installer follows public main. For a manual install, use the
 [city-r22 release](https://github.com/bemcho/aetherfall/releases/tag/city-r22).
+
+**If R21 is installed**, the [R21 to R22 update](https://github.com/bemcho/aetherfall/releases/download/city-r22/aetherfall-city-r21-to-r22.zip)
+also works offline. Put the ZIP in Downloads with its original name and
+run the updated installer. It checks the ZIP against `tools/city_updates.txt`.
+Keep the old city in its usual place until the new one is ready.
+
+**For a manual full install**, use the three pieces below.
 
 Download `aetherfall-city-r22.zip.1`, `aetherfall-city-r22.zip.2` and
 `aetherfall-city-r22.zip.3` into your Downloads folder. Join them in that order.

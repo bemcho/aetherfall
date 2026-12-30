@@ -611,6 +611,28 @@ release_lock() {
     [ -z "$pending_exit" ] || exit "$pending_exit"
 }
 
+# Compare remaining transfer bytes, excluding the room for joining the full ZIP.
+select_update() {
+    candidates=$(run_city_installer --update) || return 1
+    [ -n "$candidates" ] || return 0
+    best=$(bytes_to_download)
+    if [ -n "$pieces" ]; then best=$((best - archive_size)); fi
+    choice=
+    while read -r previous name size sum; do
+        needed=$(bytes_missing "$name" "$size")
+        if [ -f "$HOME/Downloads/$name" ] && fits "$HOME/Downloads/$name" "$size" "$sum"; then
+            needed=0
+        fi
+        if [ "$needed" -lt "$best" ]; then
+            best=$needed
+            choice="$previous $name $size $sum"
+        fi
+    done <<EOF
+$candidates
+EOF
+    printf '%s\n' "$choice"
+}
+
 # tools/install_city.sh owns the city: it unpacks, checks every file and leaves a good city alone.
 install_city() {
     if [ -e "$target" ]; then
@@ -625,7 +647,7 @@ install_city() {
     # supply unchanged files while the standard downloader fetches one update.
     update=
     if [ ! -f "$downloads/$archive_name" ] && [ ! -f "$HOME/Downloads/$archive_name" ]; then
-        update=$(run_city_installer --update) || give_up $? 'cannot read the city update list'
+        update=$(select_update) || give_up $? 'cannot read the city update list'
     fi
     if [ -n "$update" ]; then
         read -r previous archive_name archive_size archive_sum <<EOF

@@ -51,17 +51,18 @@ check_sums() {
 }
 
 # The checkout pins the update before any of its contents can be used.
-# With no filename, choose the first supported base installed on this computer.
+# With no filename, return all supported bases installed on this computer.
 update_for() {
     [ -f "$root/tools/city_updates.txt" ] || return 0
     updates=$(awk -v target="$release" '
         { sub(/\r$/, "") }
-        !NF || /^#/ || $2 != target { next }
-        NF != 5 || $1 !~ /^release-[a-zA-Z0-9_.-]+-r[a-zA-Z0-9]+$/ || $1 == target ||
+        !NF || /^#/ { next }
+        NF != 5 || $1 !~ /^release-[a-zA-Z0-9_.-]+-r[a-zA-Z0-9]+$/ ||
+            $2 !~ /^release-[a-zA-Z0-9_.-]+-r[a-zA-Z0-9]+$/ || $1 == $2 ||
             $3 !~ /^aetherfall-city-r[a-zA-Z0-9]+-to-r[a-zA-Z0-9]+\.zip$/ ||
             $4 !~ /^[1-9][0-9]*$/ || length($5) != 64 || $5 !~ /^[0-9a-f]+$/ ||
-            seen[$3]++ { exit 1 }
-        { print $1, $3, $4, $5 }
+            seen[$3]++ || pair[$1,$2]++ { exit 1 }
+        $2 == target { print $1, $3, $4, $5 }
     ' "$root/tools/city_updates.txt") || fail 'invalid city update list'
     while read -r previous file bytes digest; do
         [ -n "$previous" ] || continue
@@ -71,7 +72,6 @@ update_for() {
             [ -d "$data/$previous" ] && [ ! -L "$data/$previous" ] || continue
         fi
         printf '%s %s %s %s\n' "$previous" "$file" "$bytes" "$digest"
-        return 0
     done <<EOF
 $updates
 EOF
@@ -90,17 +90,34 @@ regular_tree() {
     [ -z "$unusual" ]
 }
 
+# Check paths before any copy. Each changed file must belong to exactly one
+# target list. Files that disappeared between releases are never copied.
+check_update_inventory() (
+    cd "$1" || exit 1
+    find . -type f -print | LC_ALL=C awk '
+        FILENAME != "-" {
+            split(FILENAME, dirs, "/")
+            name = substr($0, 67)
+            path = "./" dirs[1] "/" name
+            if (substr($0, 1, 64) !~ /^[a-f0-9]+$/ || substr($0, 65, 2) != "  " ||
+                name !~ /^[a-zA-Z0-9._ \/-]+$/ || ("/" name "/") ~ /\/\.\.?\/|\/\// ||
+                listed[path]++) exit 1
+            next
+        }
+        /^\.\/SEAL\.json$/ || /^\.\/(city|gardens|greenhouse|walk)\/SHA256SUMS$/ { next }
+        !($0 in listed) { exit 1 }
+    ' city/SHA256SUMS gardens/SHA256SUMS greenhouse/SHA256SUMS walk/SHA256SUMS -
+)
+
 reuse_files() {
     regular_tree "$base" || bad_base
     regular_tree "$1" && [ -f "$1/SEAL.json" ] || fail 'invalid city update'
+    check_update_inventory "$1" || fail 'invalid file list or unlisted file in city update'
     for part in city gardens greenhouse walk; do
         list=$1/$part/SHA256SUMS
         [ -s "$list" ] || fail "missing update file list for $part"
         while IFS= read -r row; do
             name=${row#*  }
-            case "/$name/" in
-                *//* | */../* | */./* | *\\*) fail 'unsafe update filename' ;;
-            esac
             dest=$1/$part/$name
             [ ! -f "$dest" ] || continue
             src=$base/$part/$name
