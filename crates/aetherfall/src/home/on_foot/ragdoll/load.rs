@@ -6,6 +6,8 @@ use bevy::prelude::*;
 
 /// A boot reaches this far down for lower stone; past it, it is over a drop.
 const LOWER_BOOT_M: f32 = 0.20;
+/// How fast the hips go down to such a boot, and come back.
+pub(super) const SINK_M_S: f32 = 0.3;
 
 impl Balance {
     pub(super) fn unload(&mut self) {
@@ -128,15 +130,15 @@ impl Skin {
         bend - axis * bend.dot(axis)
     }
 
-    /// A climb can end with one boot over lower stone. Lowers the hips until
-    /// that boot reaches it; `seat_boots` then bends the other leg.
-    pub(super) fn sink_to_the_lower_boot(
+    /// A climb can end with one boot over lower stone. How far the hips must
+    /// go down, in real metres, for that boot to reach it.
+    pub(super) fn drop_to_the_lower_boot(
         &self,
-        local: &mut [Transform],
+        local: &[Transform],
         stone: &Stone,
         rules: &WalkRules,
         actor: Transform,
-    ) {
+    ) -> f32 {
         let drop_under = |leg: [usize; 3]| -> Option<f32> {
             let ankle = actor.transform_point(self.joint(local, leg[2]).translation);
             let under = ankle.with_y(actor.translation.y);
@@ -146,9 +148,15 @@ impl Skin {
             (drop > 0.02 && drop <= LOWER_BOOT_M).then_some(drop)
         };
         let legs = self.layout().legs;
-        if let Some(drop) = legs.into_iter().filter_map(drop_under).reduce(f32::max) {
-            local[0].translation.y -= drop / self.scale;
-        }
+        legs.into_iter()
+            .filter_map(drop_under)
+            .reduce(f32::max)
+            .unwrap_or_default()
+    }
+
+    /// Lowers the hips by real metres; seating the boots then bends the legs.
+    pub(super) fn lower_the_hips(&self, local: &mut [Transform], by_m: f32) {
+        local[0].translation.y -= by_m / self.scale;
     }
 
     /// Correct the *blended* feet before physics reads them. Two clips

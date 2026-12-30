@@ -12,6 +12,7 @@ use super::{
     body::Body,
     drive::Drive,
     heading,
+    load::SINK_M_S,
     recovery::Recovery,
     terrain::{Street, Terrain},
 };
@@ -31,6 +32,8 @@ pub(in super::super) struct Stage {
     fall: Option<Fall>,
     /// Where the last climb put the walker down, until it moves from there.
     climbed_to: Option<Vec3>,
+    /// How far the hips are down for a boot over lower stone.
+    sunk_m: f32,
 }
 
 /// A low grip can be only a few centimetres off the floor. Keep the
@@ -229,6 +232,9 @@ pub(super) fn pose(
             || matches!(posture,Posture::Climbing(c) if c.is_high_step() || c.landed());
         let reaching = matches!(posture,Posture::InTheAir(j) if j.may_grab)
             || matches!(posture,Posture::Climbing(c) if c.hanging());
+        if !on_stone {
+            stage.sunk_m = 0.;
+        }
         if (on_stone || reaching)
             && let Some(stone) = view.stone.as_deref()
         {
@@ -239,8 +245,13 @@ pub(super) fn pose(
                 walk.rules.scale.metres(1.),
             );
             if on_stone {
-                if stage.climbed_to.is_some() {
-                    skin.sink_to_the_lower_boot(&mut clip, stone, &walk.rules, actor);
+                let wanted = stage.climbed_to.map_or(0., |_| {
+                    skin.drop_to_the_lower_boot(&clip, stone, &walk.rules, actor)
+                });
+                let step = SINK_M_S * dt;
+                stage.sunk_m = wanted.clamp(stage.sunk_m - step, stage.sunk_m + step);
+                skin.lower_the_hips(&mut clip, stage.sunk_m);
+                if stage.climbed_to.is_some() || stage.sunk_m > 0. {
                     skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor);
                 } else {
                     skin.seat_boots(&mut clip, stone, &walk.rules, actor);

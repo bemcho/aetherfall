@@ -1,5 +1,6 @@
-//! Which condition turned a climb down, and the value it saw. Only the tests
-//! of the private trial keep the notes; elsewhere no value is even measured.
+//! Which condition turned a climb down, and the value it saw. The tests of the
+//! private trial keep the notes; the game writes them to its debug log, and
+//! measures no value while that is off.
 
 /// One failed condition. Lengths are real metres; `side` is -1 for one hand
 /// and 1 for the other; `found` is how far a surface lies from where it was
@@ -150,7 +151,12 @@ pub(super) fn note(why: impl FnOnce() -> Refusal) {
         NOTES.with_borrow_mut(|notes| notes.push(why));
     }
     #[cfg(not(all(test, feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
-    let _ = why;
+    {
+        if bevy::log::tracing::enabled!(bevy::log::Level::DEBUG) {
+            let why = why();
+            bevy::log::debug!("Climb refused: {why:?}");
+        }
+    }
 }
 
 /// Notes why, and gives nothing.

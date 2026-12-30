@@ -605,9 +605,12 @@ impl Climb {
         }
     }
 
-    /// Down farther than a hand-assisted crossing carries a body.
+    /// Down farther than a hand-assisted crossing carries a body, or so far
+    /// under the top that the body must roll.
     fn falls_far(&self, rules: &WalkRules) -> bool {
-        self.from.y - self.landing.y > rules.scale.metres(rules.jump.deepest_fall_m)
+        let m = |v| rules.scale.metres(v);
+        self.from.y - self.landing.y > m(rules.jump.deepest_fall_m)
+            || self.exit.y - self.landing.y >= m(rules.jump.roll_from_m)
     }
 
     /// Over the standing place of a long way down, the rest is a fall like any
@@ -745,8 +748,6 @@ fn landing_lift(seconds: f32) -> f32 {
     0.
 }
 
-/// Probe the actual palm and heel positions. A deep step must also be long
-/// enough for the toe of the other boot. A short shelf is neither exit.
 /// How far under its takeoff a climb may come down. The trial takes any
 /// depth, and the body falls by its own rules; without it the old limit holds.
 fn deepest_drop_m(rules: &WalkRules) -> f32 {
@@ -757,6 +758,8 @@ fn deepest_drop_m(rules: &WalkRules) -> f32 {
     }
 }
 
+/// Probe the actual palm and heel positions. A deep step must also be long
+/// enough for the toe of the other boot. A short shelf is neither exit.
 fn holds_the_pose(
     stone: &Stone,
     front: Vec3,

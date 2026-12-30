@@ -14,9 +14,12 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 const WRIST_BEHIND_M: f32 = 0.045;
 /// How far to each side the face's direction is read.
 const FACING_M: f32 = 0.13;
-/// The hands take lips this far under what the walker vaults: the vault
-/// needs a level top, and a rounded lip is held below its crown.
-const UNDER_THE_VAULT_M: f32 = 0.20;
+/// The lowest lip the hands take: a standing figure's arms reach no lower.
+const LOWEST_HELD_M: f32 = 0.95;
+/// A body that touches a wall can read this much nearer to it than its radius.
+const TOUCHING_M: f32 = 0.02;
+/// A hang that meets the floor is tried this much higher each time.
+const HANG_STEP_M: f32 = 0.05;
 const RAISE_SHOULDERS_M: f32 = 0.075;
 const CATCH_S: f32 = 0.22;
 const REACH_S: f32 = 0.18;
@@ -142,7 +145,7 @@ impl Climb {
         let projected = Walker { feet: apex, ..*w };
         let hold = Self::at_wall(&projected, w.feet, stone, forward, rules)?;
         let gap = scale.real((hold.grip?.edge - w.feet).dot(hold.forward));
-        let height = scale.real(hold.exit.y - w.feet.y);
+        let height = scale.real(hold.grip?.edge.y - w.feet.y);
         // Keep ordinary takeoffs, including a stationary sideways grab.
         if gap <= rules.climb.grip_distance_m
             && reach
@@ -233,13 +236,14 @@ impl Climb {
             .map(|point| scale.real((point - w.feet).dot(forward)))
             .fold(f32::INFINITY, f32::min);
         let gap = distance.max(close);
-        if distance < scale.real(rules.body().radius_m) - 0.005 || gap > rules.climb.grip_distance_m
+        if distance < scale.real(rules.body().radius_m) - TOUCHING_M
+            || gap > rules.climb.grip_distance_m
         {
             return refuse(|| Refusal::FaceOutOfReach {
                 distance_m: distance,
             });
         }
-        let low_lip = rules.body().height_m * rules.climb.height_share - m(UNDER_THE_VAULT_M);
+        let low_lip = m(LOWEST_HELD_M);
         let lowest = takeoff.y + low_lip - m(HANDS_APART_M);
         let hand = |sign: f32| {
             let plane = column(forward, sign * reach.half_m) + forward * m(distance);
@@ -289,11 +293,17 @@ impl Climb {
                 return refuse(|| Refusal::ArmThroughStone { side: sign });
             }
         }
-        let stand_y = (top - m(hanging_m)).max(takeoff.y + m(0.045));
-        let at = (edge - forward * m(gap)).with_y(stand_y);
-        if !unobstructed(stone, w.feet, at, rules.body(), rules) {
-            return refuse(|| Refusal::WayToGripBlocked);
-        }
+        // The arms' full length would put the feet at `stretched`. On a stair the
+        // floor under the body may stand higher than at the takeoff.
+        let stretched = (top - m(hanging_m)).max(takeoff.y + m(0.045));
+        let raised = (1_u16..)
+            .map(|n| stretched + f32::from(n) * m(HANG_STEP_M))
+            .take_while(|&y| y <= w.feet.y);
+        let at = std::iter::once(stretched)
+            .chain(raised)
+            .map(|y| (edge - forward * m(gap)).with_y(y))
+            .find(|&at| unobstructed(stone, w.feet, at, rules.body(), rules))
+            .or_else(|| refuse(|| Refusal::WayToGripBlocked))?;
         let Finish { exit, landing } = finish(stone, edge, forward, rules)?;
         Some(Self {
             lead_foot: None,
@@ -435,9 +445,15 @@ impl Climb {
         let edge = self.grip.unwrap().edge;
         let t = self.stroke();
         // Where the top rises behind the lip, so does the way of the body.
+        // The clip walks on. Where the standing place is nearer than the clip
+        // would go, the body stops over it.
+        let past = rules.scale.real((self.exit - edge).dot(self.forward));
+        let mut along = TRAVEL_M * t - FRONT_M;
+        if past < TRAVEL_M - FRONT_M - FIT_M {
+            along = along.min(past);
+        }
         let at = edge
-            + (self.forward * (TRAVEL_M * t - FRONT_M) + Vec3::Y * (t - 1.))
-                * rules.scale.metres(1.)
+            + (self.forward * along + Vec3::Y * (t - 1.)) * rules.scale.metres(1.)
             + Vec3::Y * (self.exit.y - edge.y);
         self.start.lerp(at, smooth(self.phase() / JOIN))
     }
