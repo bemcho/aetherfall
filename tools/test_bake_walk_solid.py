@@ -109,6 +109,19 @@ class WalkSolid(unittest.TestCase):
         self.bake()
         self.assertEqual(before, self.out.read_bytes())
 
+    def test_surface_names_follow_their_faces_through_material_filtering(self):
+        plain = dict(attributes={"POSITION": 0}, indices=1)
+        surfaces = [dict(plain, material=i) for i in range(3)] + [plain]
+        raw = triangle(corners=FLOOR, meshes=[dict(primitives=surfaces)],
+                       materials=[dict(name="Rock floor"), dict(name="Glass"), dict(name="Paving")])
+        part = dict(id="gate", translation=[3, 5, 7])
+        box = baker.Box(np.zeros(3), np.full(3, 10.))
+        groups = list(baker.solid_surfaces(raw, part, baker.Obstacles(False), box))
+        self.assertEqual([name for name, _ in groups], ["Rock floor", "Paving", ""])
+        faces = list(baker.solid_faces(raw, part, baker.Obstacles(False), box))
+        np.testing.assert_array_equal(faces, [triangles for _, triangles in groups])
+        np.testing.assert_array_equal(faces[0][0], np.array(FLOOR) + [3, 5, 7])
+
     def test_default_scene_nested_matrix_rotation_scale_and_normalized_shorts(self):
         self.install(gate=(quantized_triangle(), [3, 36, 100]))
         self.assertEqual(self.bake()["parts"], {"gate": 1})

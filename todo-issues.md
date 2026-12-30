@@ -1,5 +1,13 @@
 # Open issues
 
+## Upload the R20 city archive before main is pushed
+
+Found by the independent review of city R20 on 30/12/2026.
+`tools/city_archive.txt` and `README.md` name the release `city-r20`, which is not on GitHub yet.
+A fresh install from this version finds no city until it is there. With the owner's consent, upload
+the three pieces and their sums from
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/archive-r20/out`, then push main.
+
 ## Compare all paths before accepting a pocket behind furniture
 
 On 29/12/2026 the west pond bench change exposed a gap in
@@ -1623,6 +1631,15 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   test the queue cgroup, executable path and job kind together. Keep real
   playtest and release binaries visible even when launched by a file descriptor.
   Until then reserve a window with no queue tests for the proof.
+- **Opposite case on 29/12/2026 at 19:47.** During the owner's private R19 walk,
+  PID 2771355 reported the name `4` while its executable resolved to
+  `/home/bemcho/.local/state/roadside-queue/1c6bdbeb44d743e0abf7fc58d7ee12bf/out/target/playtest/aetherfall`.
+  The lead's name-only preflight missed the game and headless job `e514dfcd` started.
+  The team cancelled that job and confirmed the queue was idle. When updating
+  the owner-play check, include a real file-descriptor launch in the tests.
+  Inspect the executable path at admission as well as while the job runs.
+  Require both the temporary fixture path and the matching queue job cgroup
+  before skipping a stand-in.
 
 ## A shader that borrows from a file nobody registers makes the game wait for ever
 

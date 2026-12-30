@@ -133,18 +133,20 @@ struct FilePin<'a> {
 /// floor, the water and the quays are R17's.
 /// R19 moves one bench to the river and two to the rock beside the west pond's oak. The stone
 /// around them and the walking ground change. The floor, table, maps and water still match R18.
+/// R20 lowers the raised earth strips and thin ridges beside the paving and closes the gaps in the
+/// ground. One house's foot in the table is 0.1 city units lower. The floor, maps and water still match R19.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r19/city",
+    folder_in_data: "release-2c4e6706-r20/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "0778d6dd290ae7324a820a7185ab9b9119e7ffd39bb402dd78e07f83d6b6151d",
-        register_pin: "c8391349f24f9f24fd63895288662d56a102c4ed2b77e7c6938d60b1f49bd671",
+        placement_pin: "0ba6cd59ae928d66b78e27742fd852b23423d7e2e3e4ca7c380f0f07c191b216",
+        register_pin: "295595e9ad786af38b9006a486cff70b2e4db3455d9a2fab7d670474f51fea5d",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "0ac6644ec17bbbbcc9c5dad8d52f27be147bf1074150749c85225aea20271266",
+    table_pin: "4ec54850855f86dfe85df7fb6cca5eebda8b77e2f30f5df94bae77ffc213ae00",
     heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 

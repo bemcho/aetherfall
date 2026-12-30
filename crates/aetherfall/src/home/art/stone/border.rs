@@ -7,7 +7,8 @@
 //! The seams part of the island (`island-seams.glb`) holds the meshes along the lines where a floor
 //! meets a rock. There a material's name says what lies across the line (`Rock floor | to rift`) and
 //! each point how far the line is, and the shader makes the border from that ([`Side::Meets`],
-//! [`Side::DarkRock`], [`Side::SandyDarkRock`]).
+//! [`Side::DarkRock`], [`Side::SandyDarkRock`]). The garden banks on street slopes use
+//! the same measurement where rock meets the earthen path or the sandstone below it.
 //!
 //! A release without marks (R6 and before) loads and draws nothing more. A marked mesh that cannot
 //! be blended (no vertex colour, no city root, or the city does not list the other map) keeps the
@@ -102,13 +103,15 @@ pub(super) enum Side {
     DarkRock(Family),
     /// The same, with the sand rock running out over it by the vertex alpha.
     SandyDarkRock(Family),
+    /// An upright wall. Its transition follows the measured distance along the masonry.
+    Sandstone,
 }
 
 impl Side {
     /// The stone across the border.
     pub(super) fn neighbour(self) -> Family {
         match self {
-            Self::Paving | Self::GreyRock => Family::BankRock,
+            Self::Paving | Self::GreyRock | Self::Sandstone => Family::BankRock,
             Self::Rock => Family::Flags,
             Self::Meets(family) | Self::DarkRock(family) | Self::SandyDarkRock(family) => family,
         }
@@ -132,6 +135,7 @@ impl Side {
             Self::Meets(_) => 3,
             Self::DarkRock(_) => 4,
             Self::SandyDarkRock(_) => 5,
+            Self::Sandstone => 6,
         }
     }
 
@@ -145,12 +149,22 @@ impl Side {
 const SEAMS_PART: &str = "island-seams.glb";
 
 /// The marked materials: the model's file name, the material's exact name in it, and its side.
-const MARKS: [(&str, &str, Side); 14] = [
+const MARKS: [(&str, &str, Side); 16] = [
     ("island.glb", "Warm paving | bank", Side::Paving),
     (
         "street-slopes-and-retaining-edges.glb",
         "Warm paving | bank",
         Side::Paving,
+    ),
+    (
+        "street-slopes-and-retaining-edges.glb",
+        "Sunwarmed rift | to rock-floor",
+        Side::Meets(Family::RockFloor),
+    ),
+    (
+        "street-slopes-and-retaining-edges.glb",
+        "Sandstone courses | to bank-rock",
+        Side::Sandstone,
     ),
     ("island.glb", "Sunwarmed rift | bank", Side::Rock),
     ("island.glb", "Basalt | sand", Side::GreyRock),
@@ -647,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_of_the_seams_part_gives_its_side_and_family_in_that_part_alone() {
+    fn a_name_of_the_seams_part_gives_its_side_and_family() {
         for (name, side) in MEASURED {
             for model in [SEAMS, FAR_SEAMS] {
                 assert_eq!(mark_of(&path(model), name), Some(side), "{model} {name}");
@@ -674,6 +688,59 @@ mod tests {
             GREY,
         ] {
             assert_eq!(mark_of(&path(SEAMS), name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_garden_banks_blend_into_rock_floor_in_both_slope_models() {
+        const BANK: &str = "Sunwarmed rift | to rock-floor";
+        for model in [
+            "city://modules/detail/street-slopes-and-retaining-edges.glb",
+            SLOPES,
+        ] {
+            assert_eq!(
+                mark_of(&path(model), BANK),
+                Some(Side::Meets(Family::RockFloor))
+            );
+            assert_eq!(mark_of(&path(model), "Sunwarmed rift"), None);
+            assert_eq!(mark_of(&path(model), "Sunwarmed rift | to flags"), None);
+            let mut app = city_app(&[]);
+            let source = material_of(
+                &mut app,
+                model,
+                0,
+                "city://modules/maps/bank-rock-colour.png",
+            );
+            let bank = named(&mut app, &source, BANK);
+            app.update();
+            assert_eq!(
+                incoming_of(&app, bank),
+                "city://modules/maps/rock-floor-colour.png"
+            );
+            assert_eq!(wearing_border(&mut app), 1);
+        }
+    }
+
+    #[test]
+    fn a_garden_wall_keeps_its_ashlar_grid_where_the_rock_fades_out() {
+        const RETURN: &str = "Sandstone courses | to bank-rock";
+        assert_eq!(mark_of(&path(ISLAND), RETURN), None);
+        assert_eq!(mark_of(&path(SEAMS), RETURN), None);
+        for model in [
+            "city://modules/detail/street-slopes-and-retaining-edges.glb",
+            SLOPES,
+        ] {
+            assert_eq!(mark_of(&path(model), "Sandstone courses"), None);
+            let mut app = city_app(&[]);
+            let map = colour_map("ashlar");
+            let source = material_of(&mut app, model, 1, &map);
+            let wall = named(&mut app, &source, RETURN);
+            app.update();
+            let stone = &weathered(&app, wall).extension;
+            assert_eq!(stone.laying, blocks(6, 12));
+            assert_eq!(stone.seam.map(|seam| seam.side), Some(Side::Sandstone));
+            assert_eq!(incoming_of(&app, wall), colour_map("bank-rock"));
+            assert_eq!(wearing_border(&mut app), 1);
         }
     }
 
@@ -1283,6 +1350,7 @@ mod tests {
             ("MEETS_SIDE", Side::Meets(Family::Rift)),
             ("DARK_SIDE", Side::DarkRock(Family::Flags)),
             ("SANDY_DARK_SIDE", Side::SandyDarkRock(Family::Flags)),
+            ("SANDSTONE_SIDE", Side::Sandstone),
         ] {
             let line = format!("const {name}: u32 = {}u;", side.in_shader());
             assert!(SOURCE.contains(&line), "{line}");
@@ -1328,7 +1396,7 @@ mod tests {
             Side::Rock => faded(paving, rock) * ((up - 0.15) * 1.75).clamp(0.0, 1.0),
             Side::Paving => faded(1.0 - paving, rock),
             Side::GreyRock => 0.0,
-            Side::Meets(_) | Side::DarkRock(_) | Side::SandyDarkRock(_) => {
+            Side::Meets(_) | Side::DarkRock(_) | Side::SandyDarkRock(_) | Side::Sandstone => {
                 panic!("a measured line has no fade")
             }
         }
@@ -1758,6 +1826,31 @@ mod tests {
                         "{rock:?} at {distance}: {by_floor} and {by_rock}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_straight_wall_crosses_the_blend_once_without_floor_noise() {
+        let wall = body_of("fn sandstone_amount(");
+        assert!(wall.contains("(alpha - 0.5) * ALPHA_SPAN"));
+        assert!(wall.contains("1.0 - smoothstep(-0.25 * BAND, 0.25 * BAND, distance)"));
+        for word in ["noise", "wear", "wave", "place", "pixel"] {
+            assert!(!wall.contains(word), "unexpected {word} on a wall");
+        }
+        let amount = body_of("fn measured_amount(");
+        let branch = "if stone.side == SANDSTONE_SIDE {\n        return sandstone_amount(alpha);";
+        let (before_noise, _) = amount.split_once("floor_share(").expect("the floor case");
+        assert!(before_noise.contains(branch));
+        let mut previous = 1.0;
+        for i in -75..=75 {
+            let distance = i as f32 * 0.01;
+            let t = (0.5 + distance / 0.6).clamp(0.0, 1.0);
+            let rock = 1.0 - t * t * (3.0 - 2.0 * t);
+            assert!(rock <= previous);
+            previous = rock;
+            if matches!(i, -75 | 0 | 75) {
+                assert!(near(rock, 0.5 - distance / 1.5));
             }
         }
     }
