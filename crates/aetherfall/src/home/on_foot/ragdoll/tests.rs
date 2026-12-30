@@ -407,6 +407,84 @@ fn wrists_and_ankles_carry_real_mass_and_one_shove_has_one_impulse() {
 }
 
 #[test]
+fn the_swinging_arm_keeps_turning_without_accelerating_the_walker() {
+    use avian3d::prelude::{AngularVelocity, LinearVelocity};
+    let skin = m04();
+    let stone = square();
+    let street = street(&stone);
+    let launch = Launch {
+        velocity: Vec3::new(1.5, -2., 4.),
+        shove: Vec3::ZERO,
+        safe: Vec3::ZERO,
+    };
+    let yaw = Quat::from_rotation_y(1.2);
+    let mut previous = skin.bind.clone();
+    // The animation can supply either sign of the same rotation.
+    previous[3].rotation = -Quat::from_rotation_x(-0.1);
+    let fall = Fall::new(
+        &skin,
+        &street,
+        launch,
+        Transform::from_rotation(yaw),
+        &skin.bind,
+        Some(&previous),
+        0.025,
+    )
+    .unwrap();
+    let world = fall.app.world();
+    let mut parts = fall.body.bodies().zip(&fall.body.rig.body().parts);
+    let pelvis = parts.next().unwrap().0;
+    let wrist = parts.find(|(_, part)| part.bone == 5).unwrap().0;
+    let speed = |e| world.get::<LinearVelocity>(e).unwrap().0;
+    let spin = world.get::<AngularVelocity>(wrist).unwrap().0;
+    assert!(spin.distance(yaw * Vec3::X * 4.) < 0.001, "{spin:?}");
+    assert!(speed(wrist).distance(speed(pelvis)) > 1.);
+    let momentum = fall.drive.momentum(world);
+    assert!(momentum.distance(launch.velocity * RULES.mass_kg) < 0.001);
+}
+
+#[test]
+fn unusable_pose_history_leaves_the_original_fall_and_shove_intact() {
+    use avian3d::prelude::{AngularVelocity, LinearVelocity};
+    let skin = m04();
+    let stone = square();
+    let street = street(&stone);
+    let launch = Launch {
+        velocity: Vec3::NEG_Y * 5.,
+        shove: Vec3::X * RULES.shove_ns,
+        safe: Vec3::ZERO,
+    };
+    let velocities = |previous: Option<&[Transform]>, dt| {
+        let fall = Fall::new(
+            &skin,
+            &street,
+            launch,
+            Transform::IDENTITY,
+            &skin.bind,
+            previous,
+            dt,
+        )
+        .unwrap();
+        let world = fall.app.world();
+        fall.body
+            .bodies()
+            .map(|e| {
+                (
+                    world.get::<LinearVelocity>(e).unwrap().0,
+                    world.get::<AngularVelocity>(e).unwrap().0,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut previous = skin.bind.clone();
+    previous[3].rotation = Quat::from_rotation_x(0.5);
+    let rigid = velocities(None, 0.);
+    assert_eq!(velocities(Some(&previous), 0.), rigid);
+    assert_eq!(velocities(Some(&previous), 0.101), rigid);
+    assert_eq!(velocities(Some(&previous[..5]), 0.025), rigid);
+}
+
+#[test]
 fn the_solver_clock_stops_and_protective_input_cannot_kick_the_body_in_air() {
     let skin = m04();
     let stone = square();
@@ -491,8 +569,7 @@ fn a_hard_landing_braces_settles_and_returns_control_on_the_paving() {
     }
 }
 
-#[test]
-fn a_real_fixed_world_in_the_pose_system_pauses_and_leaves_no_actor_or_clock_behind() {
+fn pose_app(dt: f32) -> (App, Entity) {
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
 
@@ -500,7 +577,7 @@ fn a_real_fixed_world_in_the_pose_system_pauses_and_leaves_no_actor_or_clock_beh
     app.add_plugins((MinimalPlugins, TransformPlugin))
         .insert_resource(Time::<Fixed>::from_hz(20.))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
-            1. / 60.,
+            dt,
         )));
     add(&mut app);
     app.insert_resource(square());
@@ -515,12 +592,67 @@ fn a_real_fixed_world_in_the_pose_system_pauses_and_leaves_no_actor_or_clock_beh
     walk.rules = WalkRules::in_metres();
     walk.figure = figure;
     walk.active = true;
-    walk.walker.balance.ready = true;
-    walk.walker.balance.read(true, true);
-    assert!(begin(&mut walk.walker, &square(), &walk.rules, 1. / 60.));
     app.insert_resource(walk);
     app.finish();
     app.cleanup();
+    (app, hip)
+}
+
+fn start_fall(app: &mut App, dt: f32) {
+    let walk = app.world_mut().resource_mut::<OnFoot>().into_inner();
+    walk.walker.balance.ready = true;
+    walk.walker.balance.read(true, true);
+    assert!(begin(&mut walk.walker, &square(), &walk.rules, dt));
+}
+
+#[test]
+fn a_missing_skin_or_bone_breaks_the_motion_history_before_a_fall() {
+    // At 5 ms the first frame ends before the 120 Hz solver tick. We can
+    // inspect exactly the velocities that the pose system handed to physics.
+    const DT: f32 = 0.005;
+    #[derive(Debug)]
+    enum Gap {
+        None,
+        Skin,
+        Bone,
+    }
+    for gap in [Gap::None, Gap::Skin, Gap::Bone] {
+        let (mut app, _) = pose_app(DT);
+        let actor = app.world().resource::<OnFoot>().figure;
+        let arm = app.world().get::<Skin>(actor).unwrap().nodes[3];
+        app.world_mut().get_mut::<Transform>(arm).unwrap().rotation = Quat::from_rotation_x(0.3);
+        app.update();
+        match gap {
+            Gap::None => {}
+            Gap::Skin => {
+                let skin = app.world_mut().entity_mut(actor).take::<Skin>().unwrap();
+                app.update();
+                app.world_mut().entity_mut(actor).insert(skin);
+            }
+            Gap::Bone => {
+                let local = app.world_mut().entity_mut(arm).take::<Transform>().unwrap();
+                app.update();
+                app.world_mut().entity_mut(arm).insert(local);
+            }
+        }
+        app.world_mut().get_mut::<Transform>(arm).unwrap().rotation = Quat::IDENTITY;
+        start_fall(&mut app, DT);
+        app.update();
+        let stage = app.world().get_non_send::<scene::Stage>().unwrap();
+        let fall = stage.active_fall().unwrap();
+        let speeds = fall.body.rig.speed(fall.app.world());
+        match gap {
+            Gap::None => assert!(speeds.1 > 1., "{speeds:?}"),
+            Gap::Skin | Gap::Bone => assert_eq!(speeds, (0., 0.), "{gap:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_real_fixed_world_in_the_pose_system_pauses_and_leaves_no_actor_or_clock_behind() {
+    use std::time::Duration;
+    let (mut app, hip) = pose_app(1. / 60.);
+    start_fall(&mut app, 1. / 60.);
     for _ in 0..15 {
         app.update();
     }
