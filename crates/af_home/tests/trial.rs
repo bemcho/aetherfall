@@ -320,6 +320,46 @@ fn on_the_morning_of_the_call_the_trial_can_be_answered_while_the_call_waits() {
 }
 
 #[test]
+fn going_to_the_weighing_closes_an_unanswered_trial_once_and_for_good() {
+    let mut sim = at_the_trial_on_the_morning_of_the_call();
+    let by_default = chosen(STORM_SALT, TrialManner::Closed, true);
+
+    act_accepted(&mut sim, HomeAction::GoToWeighing);
+
+    assert!(sim.events().contains(&by_default));
+    run_to_block(&mut sim, TICKS_PER_DAY);
+    let mut reopened = reloaded(&sim);
+    for gate in [&mut sim, &mut reopened] {
+        assert_eq!(gate.ledger().day, 15, "day 16 has not begun");
+        assert_eq!(gate.ledger().prompts, [Prompt::AwaitResult]);
+        let kept = gate.ledger().trial_manners.get(STORM_SALT);
+        assert_eq!(kept, Some(&TrialManner::Closed));
+        let late = choose(STORM_SALT, TrialManner::Open);
+        assert_refused(gate, late, HomeRefusal::NotOffered);
+
+        let report = carried(Faction::Tidewardens);
+        act_accepted(gate, HomeAction::RecordWeighing(report));
+        assert_eq!(gate.ledger().day, 16);
+        assert!(!gate.events().contains(&by_default), "closed once");
+    }
+    assert_eq!(reopened.state_hash(), sim.state_hash());
+}
+
+#[test]
+fn going_to_the_weighing_keeps_the_choice_that_was_made() {
+    for manner in MANNERS {
+        let mut sim = at_the_trial_on_the_morning_of_the_call();
+        act_accepted(&mut sim, choose(STORM_SALT, manner));
+
+        act_accepted(&mut sim, HomeAction::GoToWeighing);
+
+        let settled = |event: &HomeEvent| matches!(event, HomeEvent::TrialChosen { .. });
+        assert!(!sim.events().iter().any(settled));
+        assert_eq!(manner_of(sim.ledger(), STORM_SALT), manner);
+    }
+}
+
+#[test]
 fn a_trial_left_open_for_the_battle_is_closed_on_the_dawn_after_it() {
     let mut sim = at_the_trial_on_the_morning_of_the_call();
 

@@ -301,7 +301,7 @@ impl HomeSim {
         covenant::echo_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
         question::default_pick_at_dawn(&mut self.state, &mut self.events);
-        trial::default_at_dawn(&mut self.state, &mut self.events);
+        trial::close_all_unanswered(&mut self.state, &mut self.events);
         jobs::trial_check_at_dawn(
             &mut self.state,
             &self.data,

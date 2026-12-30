@@ -1,6 +1,7 @@
 //! The choice at a research topic's Trial (plan 24/12/2026, H3; V2 L1725-1735): open to all, or
 //! closed. The question's Trial has none, it draws leads (V3 L161). The choice is made once. A
-//! Trial still unanswered at the next dawn, or at the proof if that comes first, stays closed.
+//! Trial still unanswered at the next dawn stays closed, or sooner: when the player goes to the
+//! Weighing, or at the proof.
 
 use crate::{
     command::{HomeEvent, HomeRefusal, Prompt},
@@ -66,8 +67,8 @@ pub(crate) fn choose(
     Ok(())
 }
 
-/// The dawn after a Trial: one that nobody answered stays closed.
-pub(crate) fn default_at_dawn(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
+/// The time to answer is over: a Trial that nobody answered stays closed.
+pub(crate) fn close_all_unanswered(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
     let unanswered: Vec<String> = state
         .ledger
         .prompts
