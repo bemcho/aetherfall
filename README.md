@@ -30,7 +30,7 @@ On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
 The script says what is missing and asks before it installs any tool. R22 is a
-5.6 GB download and 8.4 GB unpacked. Keep about 21 GB free for the city while
+5.53 GB download and 8.41 GB unpacked. Keep about 21 GB free for the city while
 its pieces are joined and unpacked. Allow several GB more for the first build,
 which can take a while. At the end the script
 asks, one by one, whether to delete downloaded city archives, other city versions
