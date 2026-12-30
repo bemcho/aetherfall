@@ -382,7 +382,7 @@ class StoneWalk(unittest.TestCase):
                 "marked-warning": "unexpected City border: the city lists no bank-rock-colour map",
                 "seams": None,
                 # Only the four marks from before the seams part are drawn.
-                "seams-hard": "expected 'meshes with the border material=15', one for each marked "
+                "seams-hard": "expected 'meshes with the border material=16', one for each marked "
                               "primitive, saw 'meshes with the border material=5'",
                 "unmarked-blend": "unexpected City border: meshes with the border material=3",
                 "no-models": "Cannot read the city's models",
