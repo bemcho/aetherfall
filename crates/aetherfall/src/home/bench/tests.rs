@@ -2,15 +2,15 @@ use std::time::Duration;
 
 use af_cards::testkit::test_pack;
 use af_home::{
-    testkit::{act_accepted, dismiss_start_card, from_state, home, state_of},
-    time::dawn_of,
+    testkit::{act_accepted, dismiss_start_card, from_state, home, run_quietly_to_tick, state_of},
+    time::{dawn_of, dusk_of},
 };
 use bevy::{time::TimeUpdateStrategy, ui::UiGlobalTransform, window::PrimaryWindow};
 
 use super::*;
 use crate::{
     home::{
-        cards::{BenchPanelCard, TenderCard, card_homes::staged_at},
+        cards::{AssignButton, BenchPanelCard, TenderCard, card_homes::staged_at},
         covenant_scene::say_homes::staged_save,
         library::{
             LeadsCard, LibraryPanel,
@@ -256,6 +256,82 @@ fn stop_is_sent_once() {
 
     let outbox = &app.world().resource::<HomeGame>().outbox;
     assert_eq!(*outbox, [HomeAction::Stop { bench: BenchId(0) }]);
+}
+
+/// Day 16 past its dusk, with Fallow Trim on Bench 1 and nets, no longer fixed, on Bench 2.
+fn both_benches_busy() -> HomeSim {
+    let mut sim = day16(None);
+    run_quietly_to_tick(&mut sim, dusk_of(16) + 1);
+    let use_id = "PLA-2c.Planet".to_owned();
+    for (bench, job) in [
+        (BenchId(0), JobChoice::ReadyUse { use_id }),
+        (BenchId(1), JobChoice::MendingNets),
+    ] {
+        if sim.ledger().benches[usize::from(bench.0)].project.is_none() {
+            act_accepted(&mut sim, HomeAction::Assign { bench, job });
+        }
+    }
+    sim
+}
+
+fn bench_2_free() -> HomeSim {
+    let mut sim = both_benches_busy();
+    act_accepted(&mut sim, HomeAction::Stop { bench: BenchId(1) });
+    sim
+}
+
+#[test]
+fn stop_on_bench_2_leaves_bench_1_at_its_job() {
+    let scratch = Scratch::new("science-bench-stop-2");
+    let mut sim = both_benches_busy();
+    let first_job = sim.ledger().benches[0].project;
+    assert!(first_job.is_some());
+    let mut app = open_at(&scratch, both_benches_busy());
+
+    press(&mut app, &BenchButton::Stop(BenchId(1)));
+
+    let sent = app.world().resource::<HomeGame>().outbox.clone();
+    assert_eq!(sent, [HomeAction::Stop { bench: BenchId(1) }]);
+    for action in sent {
+        act_accepted(&mut sim, action);
+    }
+    assert_eq!(sim.ledger().benches[0].project, first_job);
+    assert_eq!(sim.ledger().benches[1].project, None);
+}
+
+/// The whole way: F8, the Bench panel's own default for the free Bench, Assign.
+#[test]
+fn a_job_for_bench_2_leaves_bench_1_at_its_job() {
+    let scratch = Scratch::new("science-bench-assign-2");
+    let mut sim = bench_2_free();
+    let first_job = sim.ledger().benches[0].project;
+    let mut app = open_at(&scratch, bench_2_free());
+
+    press(&mut app, &BenchButton::OpenBenchPanel);
+    let world = app.world_mut();
+    let assign = world
+        .query_filtered::<Entity, With<AssignButton>>()
+        .single(world)
+        .unwrap();
+    world.trigger(Activate { entity: assign });
+    app.update();
+
+    let sent = app.world().resource::<HomeGame>().outbox.clone();
+    assert!(
+        matches!(
+            &sent[..],
+            [HomeAction::Assign {
+                bench: BenchId(1),
+                ..
+            }]
+        ),
+        "{sent:?}"
+    );
+    for action in sent {
+        act_accepted(&mut sim, action);
+    }
+    assert_eq!(sim.ledger().benches[0].project, first_job);
+    assert!(sim.ledger().benches[1].project.is_some());
 }
 
 #[test]

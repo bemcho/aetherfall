@@ -13,7 +13,7 @@ use af_home::{
     ledger::{Bench, HomeState, Ledger, Project},
     sim::HomeSim,
 };
-use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
+use bevy::{ecs::system::SystemParam, prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
 use gt_settings::Tooltip;
 
 use super::{
@@ -32,7 +32,7 @@ use super::{
     scene::proved_findings,
     text::{HomeText, away_line, board_proved_line, date_line, discovery_name, due_line},
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
-    ui_toggle::OpenInFull,
+    ui_toggle::{HomeWindows, OpenInFull, WindowsInFull},
     views::{HallLine, hall_lines},
 };
 use crate::{
@@ -97,6 +97,29 @@ enum BenchButton {
     OpenTender,
     ReadFinding(String),
     Close,
+}
+
+/// Asks whether the player sees the window whole. While they do, the pointer is for its buttons,
+/// also on foot. F1 and the window's own Minimize and Hide put it out of view.
+#[derive(SystemParam)]
+pub(super) struct BenchInView<'w, 's> {
+    session: Option<Res<'w, Session>>,
+    mode: Res<'w, HomeMode>,
+    all: Option<Res<'w, HomeWindows>>,
+    each: WindowsInFull<'w, 's>,
+}
+
+impl BenchInView<'_, '_> {
+    pub(super) fn is_in_view(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.shows_the_live_bench(*self.mode))
+            && self
+                .all
+                .as_ref()
+                .is_none_or(|all| **all == HomeWindows::Shown)
+            && self.each.shows(SCIENCE_BENCH_WINDOW)
+    }
 }
 
 pub(super) fn add_science_bench(app: &mut App) {
