@@ -764,7 +764,11 @@ fn outer_corner(opening_deg: f32, unit: f32) -> Stone {
     for p in faces.iter_mut().flatten() {
         *p *= unit;
     }
-    stone(&faces)
+    let mut on = stone(&faces);
+    if let Stone::Square(square) = &mut on {
+        square.bounds = Rect::from_center_size(Vec2::ZERO, Vec2::splat(12. * unit));
+    }
+    on
 }
 
 #[test]
