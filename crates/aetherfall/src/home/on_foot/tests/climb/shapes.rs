@@ -27,6 +27,25 @@ fn extruded(profile: &[(f32, f32)], x0: f32, x1: f32) -> Vec<Face> {
         .collect()
 }
 
+// A narrow cap just in front of a wall. Both palms can shift sideways to
+// stay on the caps, even if the wall behind them would foul the forearms.
+#[test]
+fn grip_fit_keeps_a_narrow_strip_in_front_of_a_level_wall() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(
+        &[(0., 0.), (0., 1.6), (0.10, 1.6), (0.10, 2.3), (BACK, 2.3)],
+        -4.,
+        4.,
+    ));
+    for (left, right) in [(-0.25, -0.17), (0.17, 0.25)] {
+        faces.extend(extruded(&[(0., 1.6), (0., 2.3), (0.10, 2.3)], left, right));
+        for x in [left, right] {
+            faces.extend(upright((x, -FRONT), (x, -FRONT - 0.10), 1.6, 2.3));
+        }
+    }
+    climbs_from_the_front(&stone(&faces), 2.3);
+}
+
 fn block(profile: &[(f32, f32)]) -> Stone {
     let mut faces = floor(0., -5., FRONT).to_vec();
     faces.extend(extruded(profile, -4., 4.));
@@ -111,6 +130,140 @@ fn climbs_from_the_front(on: &Stone, top: f32) {
         (w.feet.y - top).abs() < 0.03 && w.feet.z < -1.4,
         "expected to stand {top} up: {w:?}"
     );
+}
+
+fn isolated_holds(strips: &[(f32, f32, f32, f32)]) -> Vec<Face> {
+    let mut faces = floor(0., -5., BACK).to_vec();
+    for &(left, right, recess, height) in strips {
+        faces.extend(extruded(
+            &[(recess, 0.), (recess, height), (0.42, height)],
+            left,
+            right,
+        ));
+    }
+    faces
+}
+
+fn grip_stones(strips: &[(f32, f32, f32, f32)]) -> Vec<Face> {
+    let mut faces = isolated_holds(strips);
+    faces.extend(extruded(&[(0.42, 0.), (0.42, 2.2), (BACK, 2.2)], -4., 4.));
+    faces
+}
+
+#[test]
+fn grip_fit_an_aimed_jump_can_take_the_next_wall_through_an_open_gap() {
+    let on = stone(&grip_stones(&[
+        (-0.96, -0.79, 0., 2.2),
+        (0.79, 0.96, 0., 2.2),
+    ]));
+    let w = climbs(&on, SHORT_OF_THE_FACE, 0.);
+    assert!(-w.feet.z > FRONT + 0.42 && (w.feet.y - 2.2).abs() < 0.01);
+}
+
+#[test]
+fn grip_fit_takes_two_narrow_posts_between_probe_steps() {
+    for shift in [0., -0.005, 0.005, -0.010, 0.010] {
+        let inner = 0.17 + shift;
+        let outer = inner + 0.08;
+        let on = stone(&isolated_holds(&[
+            (-outer, -inner, 0., 2.2),
+            (-0.135, 0.135, 0., 1.5),
+            (inner, outer, 0., 2.2),
+        ]));
+        goes_over(&on, 0.42);
+    }
+}
+
+#[test]
+fn grip_fit_passes_over_a_low_hold_for_a_reachable_pair() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(&[(0., 0.), (0., 2.2), (BACK, 2.2)], -0.16, 4.));
+    faces.extend(extruded(
+        &[(0., 0.), (0., 1.2), (0.32, 1.2), (0.32, 2.2), (BACK, 2.2)],
+        -4.,
+        -0.16,
+    ));
+    faces.extend(upright((-0.16, -FRONT), (-0.16, -FRONT - 0.32), 1.2, 2.2));
+    climbs_from_the_front(&stone(&faces), 2.2);
+}
+
+#[test]
+fn grip_fit_one_glove_cannot_carry_two_hands() {
+    // The ground behind is open. The only possible catch is a single
+    // 10 cm post, too narrow to seat two 7 cm palms side by side.
+    let on = stone(&isolated_holds(&[(-0.05, 0.05, 0., 2.2)]));
+    let w = jump_from(&on, SHORT_OF_THE_FACE, 0.);
+    assert_eq!(w.posture, Posture::Standing);
+    assert!(w.feet.y.abs() < 0.01 && -w.feet.z < FRONT);
+}
+
+#[test]
+fn grip_fit_brings_both_hands_inside_the_shoulders() {
+    let faces = grip_stones(&[(-0.13, 0.13, 0., 2.2)]);
+    climbs_from_the_front(&stone(&faces), 2.2);
+}
+
+#[test]
+fn grip_fit_spreads_the_hands_across_a_gap() {
+    let faces = grip_stones(&[(-0.46, -0.28, 0., 2.2), (0.29, 0.47, 0., 2.2)]);
+    climbs_from_the_front(&stone(&faces), 2.2);
+}
+
+#[test]
+fn grip_fit_each_arm_has_its_own_width_depth_and_height() {
+    let faces = grip_stones(&[(-0.14, 0., 0., 2.2), (0.28, 0.46, 0.055, 2.13)]);
+    climbs_from_the_front(&stone(&faces), 2.2);
+}
+
+#[test]
+fn grip_fit_refuses_one_hand_unreachable_pairs_and_a_blocked_pull() {
+    let mut roof = grip_stones(&[(-0.13, 0.13, 0., 2.2)]);
+    roof.extend(floor(3.55, -0.5, BACK));
+    for faces in [
+        isolated_holds(&[(-0.45, -0.29, 0., 2.2)]),
+        isolated_holds(&[(-0.96, -0.79, 0., 2.2), (0.79, 0.96, 0., 2.2)]),
+        isolated_holds(&[(-0.13, 0.13, 0., 2.95)]),
+        roof,
+    ] {
+        let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+        assert_eq!(w.posture, Posture::Standing, "{w:?}");
+        assert!(w.feet.y.abs() < 0.01 && -w.feet.z < FRONT);
+    }
+}
+
+#[test]
+fn grip_fit_hooks_a_steep_back_bevel_with_a_level_landing() {
+    let on = block(&[(0., 0.), (0., 2.34), (0.24, 2.04), (BACK, 2.04)]);
+    climbs_from_the_front(&on, 2.04);
+}
+
+#[test]
+fn grip_fit_clears_a_reachable_crest_above_the_hands() {
+    let on = block(&[
+        (0., 0.),
+        (0., 2.10),
+        (0.22, 2.10),
+        (0.82, 2.56),
+        (BACK, 2.56),
+    ]);
+    let w = climbs(&on, SHORT_OF_THE_FACE, 0.);
+    assert!(
+        (w.feet.y - 2.56).abs() < 0.01 && -w.feet.z >= FRONT + 0.82,
+        "{w:?}"
+    );
+    for side in [-0.14, 0.14] {
+        let sole = w.feet + Vec3::X * side;
+        let (height, normal) = on.floor(sole, 0.01, 0.01).unwrap();
+        assert!((height - 2.56).abs() < 0.01 && normal.y > 0.99);
+    }
+}
+
+#[test]
+fn grip_fit_refuses_a_second_wall_with_no_room_for_the_feet() {
+    let on = block(&[(0., 0.), (0., 2.10), (0.23, 2.10), (0.23, 4.1), (BACK, 4.1)]);
+    let w = jump_from(&on, SHORT_OF_THE_FACE, 0.);
+    assert_eq!(w.posture, Posture::Standing);
+    assert!(w.feet.y.abs() < 0.01);
 }
 
 #[test]
@@ -612,4 +765,71 @@ fn a_stair_rail_steeper_than_a_rock_lip_is_caught() {
     faces.extend(climbing_bar((1.52, 1.55), 0.50));
     let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
     assert!(held(&w), "{w:?}: {:?}", take_refusals());
+}
+
+/// Two receding walls sharing a tip straight ahead. Scale the geometry
+/// and the walker together so the mesh's world-unit tolerances stay real.
+fn outer_corner(opening_deg: f32, unit: f32) -> Stone {
+    let (top, tip) = (2.1, -FRONT);
+    let back = tip - 2. * (90. - opening_deg * 0.5).to_radians().tan();
+    let mut faces = floor(0., -5., 5.).to_vec();
+    faces.extend(upright((-2., back), (0., tip), 0., top));
+    faces.extend(upright((0., tip), (2., back), 0., top));
+    faces.push([
+        Vec3::new(0., top, tip),
+        Vec3::new(2., top, back),
+        Vec3::new(-2., top, back),
+    ]);
+    for p in faces.iter_mut().flatten() {
+        *p *= unit;
+    }
+    let mut on = stone(&faces);
+    if let Stone::Square(square) = &mut on {
+        square.bounds = Rect::from_center_size(Vec2::ZERO, Vec2::splat(12. * unit));
+    }
+    on
+}
+
+#[test]
+fn grip_fit_takes_an_acute_outer_corner() {
+    let on = outer_corner(75., 1.);
+    let w = climbs(&on, Vec3::new(0., 0., -FRONT + 0.32), 0.);
+    assert!((w.feet.y - 2.1).abs() < 0.03 && w.feet.z < -FRONT, "{w:?}");
+}
+
+#[test]
+fn grip_fit_takes_a_square_outer_corner_off_centre_at_city_scale() {
+    let rules = WalkRules::trial();
+    let unit = rules.scale.metres(1.);
+    assert!((unit - 3.).abs() < 0.001);
+    let on = outer_corner(90., unit);
+    let mut w = ready();
+    w.balance.ready = true;
+    w.facing = 4_f32.to_radians();
+    w.feet = Vec3::new(0.32 * w.facing.sin(), 0., -FRONT + 0.32 * w.facing.cos()) * unit;
+    take_refusals();
+    for tick in 0..302 {
+        let keys = Steering {
+            jumps: tick == 0,
+            forward: f32::from(tick == 61),
+            ..default()
+        };
+        w.follow_keys(keys, 0., &on, &rules);
+        let delta = w.pace(keys, 0., ANY_VELOCITY, &rules, 1. / 60.);
+        w.step(&on, delta, &rules, 1. / 60.);
+        if tick == 59 {
+            assert!(held(&w), "no city grip: {w:?} {:?}", take_refusals());
+        }
+        if tick >= 61 {
+            assert!(!held(&w) && on.is_clear(w.feet, rules.body()), "{w:?}");
+            if w.posture == Posture::Standing {
+                break;
+            }
+        }
+    }
+    assert_eq!(w.posture, Posture::Standing);
+    assert!(
+        (w.feet.y / unit - 2.1).abs() < 0.03 && w.feet.z < -FRONT * unit,
+        "{w:?}"
+    );
 }
