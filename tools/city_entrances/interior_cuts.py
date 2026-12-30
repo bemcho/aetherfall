@@ -70,6 +70,19 @@ def serialize(cuts):
     }
 
 
+def load_recipe(path):
+    data = json.loads(path.read_text())
+    if data["version"] != 1 or data.get("tier") not in (*TIERS, None):
+        raise ValueError(f"{path}: unsupported interior cut recipe")
+    cuts = {
+        part: [Volume(row["door"], np.array(row["world"]), tuple(row["low"]), tuple(row["high"]))
+               for row in rows] for part, rows in data["volumes"].items()
+    }
+    if any(volume.high[2] > -0.025 for rows in cuts.values() for volume in rows):
+        raise ValueError(f"{path}: a cut extends past the inward boundary")
+    return cuts, data.get("tier")
+
+
 def compose_layout(path, layers):
     base = json.loads(path.read_text())
     keyed = {key: {row["id"]: row for row in base[key]} for key in ("doors", "rooms")}
@@ -83,15 +96,16 @@ def compose_layout(path, layers):
     return {key: list(rows.values()) for key, rows in keyed.items()}
 
 
-def apply(city, other_overlays, output, cuts, only):
+def apply(city, other_overlays, output, cuts, only, selected_tier=None):
     parts = register(city)
     active = only or set(cuts)
     if not active <= cuts.keys():
         raise ValueError(f"unknown interior-cut parts {sorted(active - cuts.keys())}")
     output.mkdir()
     overlay = Overlay(city, output)
-    changes = {tier: {} for tier in TIERS}
-    for tier in TIERS:
+    tiers = (selected_tier,) if selected_tier else TIERS
+    changes = {tier: {} for tier in tiers}
+    for tier in tiers:
         for id in sorted(active):
             part = parts[id]
             source = model_path(city, part, tier).resolve()
@@ -104,7 +118,10 @@ def apply(city, other_overlays, output, cuts, only):
                 overlay.write(source, model.bytes(), fitted_source=actual)
                 changes[tier][id] = cut
             print(f"{tier} {id}: {sum(cut.values())} interior fragments cut", flush=True)
-    overlay.put("interior_cuts.json", dict(version=1, volumes=serialize(cuts)))
+    recipe = dict(version=1, volumes=serialize({part: cuts[part] for part in active}))
+    if selected_tier:
+        recipe["tier"] = selected_tier
+    overlay.put("interior_cuts.json", recipe)
     overlay.put("changed_models.json", dict(files=overlay.models, cut_fragments=changes))
 
 
@@ -115,15 +132,19 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--layer", action="append", type=Path, default=[])
     parser.add_argument("--part", action="append", default=[])
+    parser.add_argument("--recipe", type=Path, help="replay an exact inward-only recipe")
     parser.add_argument("--recipe-only", action="store_true")
     args = parser.parse_args()
     if args.output.exists() or args.city.resolve() in args.output.resolve().parents:
         parser.error("output must be new and outside the source city")
-    cuts = cuts_from(compose_layout(args.entries, args.layer))
+    if args.recipe and args.recipe_only:
+        parser.error("--recipe and --recipe-only cannot be combined")
+    cuts, tier = (load_recipe(args.recipe) if args.recipe else
+                  (cuts_from(compose_layout(args.entries, args.layer)), None))
     if args.recipe_only:
         args.output.write_text(json.dumps(dict(version=1, volumes=serialize(cuts)), indent=2) + "\n")
     else:
-        apply(args.city, args.layer, args.output, cuts, set(args.part))
+        apply(args.city, args.layer, args.output, cuts, set(args.part), tier)
 
 
 if __name__ == "__main__":

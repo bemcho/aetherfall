@@ -16,6 +16,8 @@ For a pilot, pass `--door NNN` to the build. When a house has several doors, the
 
 To replace a few existing rooms, pass `--shell-basis` with the previous overlay and explicitly select the doors. To carve measured foreign geometry strictly inside fitted rooms, run `python3 -B -m city_entrances.interior_cuts "$city" "$private/entrance-overlay/entrances.json" "$private/inset-overlay"`. Pass repeated `--layer` arguments in application order when using the interior cutter or verifier. The last layer supplies each changed model. The verifier checks the digest link at each layer and measures every connection between doors of the same room. Use `--require-clear` when the selected passages are expected to pass.
 
+Use the cutter's `--recipe FILE` to reapply an exact cut after another layer changes the same model. A recipe can specify just one city tier. The output contains only parts where the cut intersects geometry. Use the verifier's `--crouch HEIGHT` to check a second envelope at the same radius and to measure paths from the sill and from inside. Its inward-geometry results check collisions against triangles clipped to the inward side of the door. Floor support in those results still comes from the full model.
+
 The output contains changed models under `city/modules`, a model digest and cut log in `changed_models.json`, and the geometry interface in `entrances.json`. These files form a private overlay for the release integrator. Each base digest must match the model under the corresponding relative path before application. Texture URIs continue to reference the city maps. The builder retains the city's catalogue and heights as read-only inputs.
 
 ## Geometry interface

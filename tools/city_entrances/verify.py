@@ -12,6 +12,7 @@ import numpy as np
 
 from .build import digest
 from .fit import hall_centres
+from .geometry import Primitive
 from .leaves import HINGES, OPEN_DEGREES, neutral_area
 from .survey import (DOOR_MODULE, DOOR_NAME, LEVELS, TIERS, Door, Model, material_faces,
                      model_path, near_bounds, points_in, ray_values, register, solid_material)
@@ -20,6 +21,7 @@ OPEN_LEAF = re.compile(r"door-(left|right)-(near|middle|far)-(\d{3})")
 FLOOR_TOLERANCE = 0.19
 CONTACT_GAP = 0.12
 WALK_SAMPLE_UNITS = 0.22
+GLB_DEPTH_TOLERANCE = 0.0001
 
 
 def rotated(degrees):
@@ -183,17 +185,21 @@ def capsule_touches(triangles, feet, radius, height, contact, bounds=None):
                for u, v in ((a, b), (b, c), (c, a)))
 
 
-def probe_path(nearby, path, scale, radius, height):
+def probe_path(nearby, path, scale, radius, height, *, support_geometry=None):
     """Check a standing capsule against real surfaces along the centered floor route."""
     failures = defaultdict(list)
     floor_delta = 0.0
     radius, height = radius / scale, height / scale
     limit = FLOOR_TOLERANCE / scale
-    bounded = [(label, faces, (faces.min(1), faces.max(1))) for label, faces in nearby]
+    def bounded(groups):
+        return [(label, faces, (faces.min(1), faces.max(1))) for label, faces in groups if len(faces)]
+
+    obstacles = bounded(nearby)
+    floors = obstacles if support_geometry is None else bounded(support_geometry)
 
     def support(xz, y):
         hits = []
-        for _, triangles, (low, high) in bounded:
+        for _, triangles, (low, high) in floors:
             column = ((low[:, (0, 2)] <= xz) & (high[:, (0, 2)] >= xz)).all(1)
             hits.extend(ray_values(triangles[column], 1, xz))
         return min((abs(y - v) for v in hits), default=math.inf)
@@ -201,7 +207,7 @@ def probe_path(nearby, path, scale, radius, height):
     for sample in samples(path, scale):
         x, y, z = (float(v) for v in sample)
         xz = np.array((x, z))
-        for label, triangles, bounds in bounded:
+        for label, triangles, bounds in obstacles:
             if capsule_touches(triangles, sample, radius, height, CONTACT_GAP / scale, bounds):
                 failures[f"obstruction:{label}"].append(z)
         closest = support(xz, y)
@@ -217,6 +223,39 @@ def probe_path(nearby, path, scale, radius, height):
     return dict(failures={reason: [round(min(depths), 4), round(max(depths), 4)]
                           for reason, depths in sorted(failures.items())},
                 floor_delta_city_units=round(floor_delta, 5))
+
+
+def inward_faces(faces, depth):
+    before = faces[:, :, 2] <= depth
+    entirely = before.all(1)
+    crossing = faces[before.any(1) & ~entirely].reshape(-1, 3)
+    if not len(crossing):
+        return faces[entirely]
+    order = np.arange(len(crossing)).reshape(-1, 3)
+    primitive = Primitive({}, order, {"POSITION": crossing})
+    sides, points = primitive.split(order, crossing[:, 2] - depth, crossing)
+    return np.concatenate((faces[entirely], points[sides.inside]))
+
+
+def section_readback(nearby, path, scale, radius, height, crouch):
+    """Distinguish geometry behind the door plane from the visible forecourt."""
+    split = -0.025
+    i = next(i for i, point in enumerate(path) if point[2] <= split)
+    start, end = path[i - 1:i + 1]
+    start = start + (end - start) * ((split - start[2]) / (end[2] - start[2]))
+    sill_route = np.vstack((start, path[i:]))
+    # Float32 GLB positions can straddle the cut plane by a few hundredths of a millimetre.
+    inward = [(label, inward_faces(faces, split - GLB_DEPTH_TOLERANCE)) for label, faces in nearby]
+    return {
+        "crouch": probe_path(nearby, path, scale, radius, crouch),
+        "standing_from_sill": probe_path(nearby, sill_route, scale, radius, height),
+        "standing_inward_geometry": probe_path(inward, sill_route, scale, radius, height,
+                                               support_geometry=nearby),
+        "crouch_inward_geometry": probe_path(inward, sill_route, scale, radius, crouch,
+                                             support_geometry=nearby),
+        "standing_from_inside": probe_path(nearby, path[-2:], scale, radius, height),
+        "crouch_from_inside": probe_path(nearby, path[-2:], scale, radius, crouch),
+    }
 
 
 def fitted_path(city, overlays, path):
@@ -326,19 +365,23 @@ def read_overlays(city, overlays):
     return {key: list(rows.values()) for key, rows in manifest.items()}
 
 
-def inspect(city, overlays, only, radius, height):
+def inspect(city, overlays, only, radius, height, crouch=None):
     manifest = read_overlays(city, overlays)
     result = {}
     for tier in TIERS:
         doors, rows, where, moved = fit_on_disk(city, overlays, manifest, tier, only)
-        report = {}
+        report, sections = {}, {}
         for number, door in doors.items():
             row = rows[number]
-            path = np.array([*row["floor_path"], row["inside"], row["rest"]])
-            report[number] = probe_path(where[number], points_in(path, door.local), door.scale, radius, height)
+            path = points_in(np.array([*row["floor_path"], row["inside"], row["rest"]]), door.local)
+            report[number] = probe_path(where[number], path, door.scale, radius, height)
+            if crouch is not None:
+                sections[number] = section_readback(where[number], path, door.scale, radius, height, crouch)
         halls = {} if only else shared_rooms(city, overlays, manifest, tier, radius, height)
         result[tier] = dict(radius_city_units=radius, height_city_units=height, leaves=moved,
                             walks=report, shared_rooms=halls)
+        if crouch is not None:
+            result[tier].update(crouch_height_city_units=crouch, sections=sections)
         failures = [number for number, data in report.items() if data["failures"]]
         print(f"{tier}: {len(report) - len(failures)}/{len(report)} clear; "
               f"obstructed or missing support {failures}", flush=True)
@@ -354,11 +397,15 @@ def main():
     parser.add_argument("--door", action="append", default=[])
     parser.add_argument("--radius", type=float, default=0.90, help="standing envelope radius in city units")
     parser.add_argument("--height", type=float, default=5.22, help="standing envelope height in city units")
+    parser.add_argument("--crouch", type=float, metavar="HEIGHT",
+                        help="also read back the crouched and inward-only path sections")
     parser.add_argument("--require-clear", action="store_true", help="fail if any requested passage is obstructed")
     args = parser.parse_args()
     if args.report.exists() or args.city.resolve() in args.report.resolve().parents:
         parser.error("report must be a new file outside the source city")
-    report = inspect(args.city, [args.overlay, *args.layer], set(args.door), args.radius, args.height)
+    if args.crouch is not None and not 2 * args.radius < args.crouch <= args.height:
+        parser.error("crouch height must exceed the diameter and fit below standing height")
+    report = inspect(args.city, [args.overlay, *args.layer], set(args.door), args.radius, args.height, args.crouch)
     args.report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     routes = (row for tier in report.values() for group in (tier["walks"], *tier["shared_rooms"].values())
               for row in group.values())
