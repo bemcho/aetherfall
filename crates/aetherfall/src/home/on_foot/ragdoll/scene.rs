@@ -147,6 +147,7 @@ pub(super) fn pose(
         };
     }
     let Ok((skin, motion)) = skins.get(walk.figure) else {
+        stage.previous = None;
         return;
     };
     let sample = match motion {
@@ -154,6 +155,7 @@ pub(super) fn pose(
         None => skin.read(&entities.p0()),
     };
     let Some(mut clip) = sample else {
+        stage.previous = None;
         walk.walker.balance.ready = false;
         if stage.fall.is_some() {
             walk.leave = true;
@@ -400,7 +402,7 @@ impl Fall {
         body.set(world, &local);
         body.rig
             .activate(world, launch.velocity, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
-        let drive = Drive::start(world, &body, skin, launch, previous, dt);
+        let drive = Drive::start(world, &mut body, skin, launch, previous, dt);
         info!(
             "Walk fall: {} active parts, {:.2} m/s",
             body.bodies().count(),
@@ -480,7 +482,7 @@ impl Fall {
                             shove: Vec3::ZERO,
                             safe: self.safe,
                         };
-                        self.drive = Drive::start(world, &self.body, skin, still, None, 0.);
+                        self.drive = Drive::start(world, &mut self.body, skin, still, None, 0.);
                         self.recovery = default();
                     }
                 }
