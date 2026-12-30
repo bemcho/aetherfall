@@ -707,6 +707,11 @@ pub(crate) mod fixtures {
         press(app, name, WindowAction::Minimize);
     }
 
+    /// The button that a minimized window has in its header. A hidden one has a chip in the tray.
+    pub(crate) fn restore(app: &mut App, name: &str) {
+        press(app, name, WindowAction::Restore);
+    }
+
     pub(crate) fn hide(app: &mut App, name: &str) {
         press(app, name, WindowAction::Hide);
     }

@@ -5,7 +5,9 @@ use af_home::{
     testkit::{act_accepted, dismiss_start_card, from_state, home, run_quietly_to_tick, state_of},
     time::{dawn_of, dusk_of},
 };
-use bevy::{time::TimeUpdateStrategy, ui::UiGlobalTransform, window::PrimaryWindow};
+use bevy::{
+    input::ButtonState, time::TimeUpdateStrategy, ui::UiGlobalTransform, window::PrimaryWindow,
+};
 
 use super::*;
 use crate::{
@@ -18,7 +20,7 @@ use crate::{
         },
         live_home_app, live_home_playtest_app,
     },
-    tests::{Scratch, tap},
+    tests::{Scratch, key, tap},
     widgets::ui_fixtures::{
         WINDOW_VIEWS, add_ui_layout, load_theme_fonts, open_the_screen, resize_view,
     },
@@ -348,6 +350,33 @@ fn the_ways_to_a_job_open_the_tree_wall_and_the_bench_panel_and_order_nothing() 
 
     assert_eq!(count::<BenchPanelCard>(&mut app), 1);
     assert!(app.world().resource::<HomeGame>().outbox.is_empty());
+}
+
+/// `0` starts the clock in the very frame in which F5 asks for a day.
+#[test]
+fn normal_speed_and_f5_together_advance_nothing_under_the_bench_panel() {
+    let scratch = Scratch::new("science-bench-held-day");
+    let mut app = open_at(&scratch, day16(None));
+    press(&mut app, &BenchButton::OpenBenchPanel);
+    assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+    let tick = |app: &App| app.world().resource::<HomeGame>().sim.tick();
+    let before = tick(&app);
+    let normal_speed_and_f5 = |app: &mut App| {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            key(app, KeyCode::Digit0, state);
+            key(app, KeyCode::F5, state);
+            app.update();
+        }
+    };
+
+    normal_speed_and_f5(&mut app);
+    assert_eq!(tick(&app), before);
+
+    tap(&mut app, KeyCode::Escape);
+    app.update();
+    assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+    normal_speed_and_f5(&mut app);
+    assert!(tick(&app) > before, "with the panel closed F5 advances");
 }
 
 #[test]

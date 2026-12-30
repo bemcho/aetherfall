@@ -2,7 +2,9 @@
 //! when they do not.
 
 use super::*;
-use crate::home::ui_toggle::fixtures::{Showing, minimize, press_the_chip_of, showing};
+use crate::home::ui_toggle::fixtures::{
+    Showing, hide, minimize, press_the_chip_of, restore, showing,
+};
 
 const BENCH: &str = "science_bench";
 
@@ -46,7 +48,7 @@ fn a_window_out_of_view_leaves_the_pointer_to_the_walk() {
     let (mut app, window) = walker_in_the_square(&scratch);
     tap(&mut app, KeyCode::F8);
     app.update();
-    let out_and_back: [(&str, PlayerAct, PlayerAct); 2] = [
+    let out_and_back: [(&str, PlayerAct, PlayerAct); 3] = [
         (
             "F1",
             |app| tap(app, KeyCode::F1),
@@ -55,6 +57,11 @@ fn a_window_out_of_view_leaves_the_pointer_to_the_walk() {
         (
             "Minimize",
             |app| minimize(app, BENCH),
+            |app| restore(app, BENCH),
+        ),
+        (
+            "Hide",
+            |app| hide(app, BENCH),
             |app| press_the_chip_of(app, BENCH),
         ),
     ];

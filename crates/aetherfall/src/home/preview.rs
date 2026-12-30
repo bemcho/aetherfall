@@ -23,6 +23,7 @@ use crate::{
 
 use super::{
     HomeMode, HomeScene, HomeSystems, bench,
+    cards::BenchPanelCard,
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
     layout::Place,
     scene::proved_findings,
@@ -150,6 +151,7 @@ fn handle_keys(
     keys: Res<ButtonInput<KeyCode>>,
     actions: Res<Actions<Action>>,
     mode: Res<HomeMode>,
+    bench_panels: Query<(), With<BenchPanelCard>>,
     mut session: ResMut<Session>,
     mut game: ResMut<HomeGame>,
     mut events: MessageWriter<HomeEventMsg>,
@@ -168,7 +170,9 @@ fn handle_keys(
         (true, false, false) => Panel::Home,
         (false, true, false) => Panel::Science,
         (false, false, true) => {
-            if session.selected.is_some() && !clock_stands(*mode, &game) {
+            // A speed key of this frame has already started the clock that the Bench panel holds.
+            let held = !bench_panels.is_empty() || clock_stands(*mode, &game);
+            if session.selected.is_some() && !held {
                 let before = game.sim.tick();
                 step_until(&mut game, &mut events, before.saturating_add(TICKS_PER_DAY));
                 if game.sim.tick() > before {
