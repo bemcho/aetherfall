@@ -5,7 +5,7 @@
 --version 2c4e6706-r13-ktx2, --version 2c4e6706-r14-ktx2, --version 2c4e6706-r15-ktx2,
 --version 2c4e6706-r16-ktx2 (R17's city too), --version 2c4e6706-r18-ktx2,
 --version 2c4e6706-r19-ktx2, --version 2c4e6706-r20-ktx2, --version 2c4e6706-r21-ktx2,
---version 2c4e6706-r22-ktx2 --version 2c4e6706-r23-ktx2 or --version 2c4e6706-r24-ktx2.
+--version 2c4e6706-r22-ktx2 --version 2c4e6706-r23-ktx2 --version 2c4e6706-r24-ktx2 or --version 2c4e6706-r25-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -83,7 +83,7 @@ RC09 = {
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8,
-# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23 and the installed R24. R7 differs from R6 in its placement, maps, register,
+# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23, R24 and the installed R25. R7 differs from R6 in its placement, maps, register,
 # island, street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
 # maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
@@ -3158,13 +3158,29 @@ R24_KTX2 = R23_KTX2._replace(
         "island": "b4bf906a793dee4a61a65e981f11ba9b4fa4d88ee867a9bc831f6f272174ce4a",
     }),
     sums="1accc526ca3790a558d49a34856873588a07e1c35c3bcadbf1ce591661df53c4")
+# R25 pairs 75 sets of leaves with their rooms, walking ground and working lift.
+R25_KTX2 = R24_KTX2._replace(
+    name="2c4e6706-r25-ktx2",
+    pins=MappingProxyType({
+        **R24_KTX2.pins,
+        PLACEMENT: "6152b61b00a57e7af7f823e51e4e11aa29904c74db206ffe4ce7a02b417686f7",
+    }),
+    register="5f1b531d8df7de0205a5aefc4e4b438c089a35bddd0f5ebbe9251fa1e758104b",
+    register_size=170819,
+    table="370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
+    distance_bounds="bd20d9ed54b26a374e3e5429734a70f1e040197e3903f9c656bcd60bfa381098",
+    canal=MappingProxyType({
+        **R24_KTX2.canal,
+        "island": "a12ee5a70fcd122d18aa8415b71347b2a3411144295ef533133bfe497ff35b78",
+    }),
+    sums="7b5016764cbb014159c508765eadc940de01aa4ff287b778f31b30d56a8d0e6c")
 # The release the game reads, for the tools that look at the installed city alone.
-INSTALLED = R24_KTX2
+INSTALLED = R25_KTX2
 COMPRESSED = MappingProxyType(
     {version.name: version
      for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2,
                      R12_KTX2, R13_KTX2, R14_KTX2, R15_KTX2, R16_KTX2,
-                     R18_KTX2, R19_KTX2, R20_KTX2, R21_KTX2, R22_KTX2, R23_KTX2, R24_KTX2)})
+                     R18_KTX2, R19_KTX2, R20_KTX2, R21_KTX2, R22_KTX2, R23_KTX2, R24_KTX2, R25_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

@@ -144,18 +144,21 @@ struct FilePin<'a> {
 /// Only RC69's north picking bound moves. Water, heights, plants and the surveyor stay the same.
 /// R24 backs the flowers by door 021 and seals the pond joint and the return at the lodge.
 /// The layout, water, heights, plants and surveyor are unchanged from the lodge build.
+/// R25 pairs the opening house doors with the new rooms, restores the arcade paths and
+/// widens the two sides of the central stair. New walking cells enable the moving lift.
+/// Playground hinges, garden placements and the picking table follow the new geometry.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r24/city",
+    folder_in_data: "release-2c4e6706-r25/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "3cd2a73670d721d4d12231923270c370d296cf4d727c42db685d9c4432ca5b30",
-        register_pin: "1bcf7b9d3f3f05c160990f17606d44a28b660323e8daa5d5dfaff08b560dd5fc",
+        placement_pin: "6152b61b00a57e7af7f823e51e4e11aa29904c74db206ffe4ce7a02b417686f7",
+        register_pin: "5f1b531d8df7de0205a5aefc4e4b438c089a35bddd0f5ebbe9251fa1e758104b",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "b17fd01695219f5f2a306d5052dfd7d2e43697237f00d4fedf395853e7aa91ee",
+    table_pin: "370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
     heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 
