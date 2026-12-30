@@ -113,11 +113,8 @@ fn climbs_from_the_front(on: &Stone, top: f32) {
     );
 }
 
-/// Only the two projecting stones can be caught. The platform behind
-/// them is far enough back that neither hand can reach its front face.
-fn grip_stones(strips: &[(f32, f32, f32, f32)]) -> Vec<Face> {
+fn isolated_holds(strips: &[(f32, f32, f32, f32)]) -> Vec<Face> {
     let mut faces = floor(0., -5., BACK).to_vec();
-    faces.extend(extruded(&[(0.42, 0.), (0.42, 2.2), (BACK, 2.2)], -4., 4.));
     for &(left, right, recess, height) in strips {
         faces.extend(extruded(
             &[(recess, 0.), (recess, height), (0.42, height)],
@@ -126,6 +123,22 @@ fn grip_stones(strips: &[(f32, f32, f32, f32)]) -> Vec<Face> {
         ));
     }
     faces
+}
+
+fn grip_stones(strips: &[(f32, f32, f32, f32)]) -> Vec<Face> {
+    let mut faces = isolated_holds(strips);
+    faces.extend(extruded(&[(0.42, 0.), (0.42, 2.2), (BACK, 2.2)], -4., 4.));
+    faces
+}
+
+#[test]
+fn grip_fit_an_aimed_jump_can_take_the_next_wall_through_an_open_gap() {
+    let on = stone(&grip_stones(&[
+        (-0.96, -0.79, 0., 2.2),
+        (0.79, 0.96, 0., 2.2),
+    ]));
+    let w = climbs(&on, SHORT_OF_THE_FACE, 0.);
+    assert!(-w.feet.z > FRONT + 0.42 && (w.feet.y - 2.2).abs() < 0.01);
 }
 
 #[test]
@@ -151,9 +164,9 @@ fn grip_fit_refuses_one_hand_unreachable_pairs_and_a_blocked_pull() {
     let mut roof = grip_stones(&[(-0.13, 0.13, 0., 2.2)]);
     roof.extend(floor(3.55, -0.5, BACK));
     for faces in [
-        grip_stones(&[(-0.45, -0.29, 0., 2.2)]),
-        grip_stones(&[(-0.96, -0.79, 0., 2.2), (0.79, 0.96, 0., 2.2)]),
-        grip_stones(&[(-0.13, 0.13, 0., 2.95)]),
+        isolated_holds(&[(-0.45, -0.29, 0., 2.2)]),
+        isolated_holds(&[(-0.96, -0.79, 0., 2.2), (0.79, 0.96, 0., 2.2)]),
+        isolated_holds(&[(-0.13, 0.13, 0., 2.95)]),
         roof,
     ] {
         let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
