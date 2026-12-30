@@ -6,6 +6,9 @@ use crate::home::ui_toggle::fixtures::{Showing, minimize, press_the_chip_of, sho
 
 const BENCH: &str = "science_bench";
 
+/// Something the player does to the window.
+type PlayerAct = fn(&mut App);
+
 fn walker_in_the_square(scratch: &Scratch) -> (App, Entity) {
     let (mut app, window) = trial(scratch);
     begin(&mut app);
@@ -43,7 +46,7 @@ fn a_window_out_of_view_leaves_the_pointer_to_the_walk() {
     let (mut app, window) = walker_in_the_square(&scratch);
     tap(&mut app, KeyCode::F8);
     app.update();
-    let out_and_back: [(&str, fn(&mut App), fn(&mut App)); 2] = [
+    let out_and_back: [(&str, PlayerAct, PlayerAct); 2] = [
         (
             "F1",
             |app| tap(app, KeyCode::F1),
