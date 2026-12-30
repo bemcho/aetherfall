@@ -917,12 +917,14 @@ AUTO_GARDENS = {
 
 
 # R15 added 85 outdoor plants. R16 through R20 reuse those placements.
+# R21 lowers one elder with its ledge and keeps the same groups and counts.
 R15_GARDEN_LAYOUTS = {
     "4905c8be5530409e043596b87a72f5d5baba9fa524f8e49cf806243eb659cae6",
     "2aa7275c4a42534f4c9af100326d34baaeaf0b6912fbe20c4a6ded42327cd721",
     "1fc6508b9635ad9baeb0f1aaf4380bb42bf2823191c05f7091b3d0d87d79d6e7",
     "b2fceeb8f851ba97a3e8d1b28797a585a8d7067480c98c53f803430442a6dc5b",
     "6fa77a5e8cddd5596a9b460ddb26a372c9e0c330df61f590d00c7ff6c2c6ab2c",
+    "7af7b39e2fef25573cf508e36500a077d5b63527f01508a7c6cfd0e116460a94",
 }
 R15_SELECTIONS = {
     "Minimum": (19556, 101, 0, 0),
