@@ -813,7 +813,7 @@ fn step(
     }
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     ragdoll::react(walk, before_step, &among_people, seconds);
-    walk.walker.settle(&walk.rules, seconds);
+    walk.walker.settle(seconds);
     walk.moving = walk.walker.walked_m > before;
     // Asked a body's width ahead: right at the stop the feet still creep now and then.
     let is_lost_ahead = stone.is_lost_ahead(walk.walker.feet, way, walk.walker.reach(&walk.rules));
