@@ -2542,9 +2542,12 @@ mod tests {
     fn the_arrows_leave_the_view_only_while_a_trial_is_on_screen() {
         let scratch = Scratch::new("camera-trial");
         let mut app = home_app(&scratch);
+        let day_15 = trial_and_call_sim();
+        // Long Count has already closed. Arrow keys must leave that history intact.
+        let before = day_15.ledger().trial_manners.clone();
         {
             let mut game = app.world_mut().resource_mut::<HomeGame>();
-            game.sim = trial_and_call_sim();
+            game.sim = day_15;
             game.speed = HomeSpeed::Paused;
         }
         app.update();
@@ -2560,7 +2563,7 @@ mod tests {
         app.update();
         assert_the_arrows_pan(&mut app);
         let ledger = app.world().resource::<HomeGame>().sim.ledger();
-        assert!(ledger.trial_manners.is_empty(), "the arrows sent nothing");
+        assert_eq!(ledger.trial_manners, before, "the arrows sent nothing");
     }
 
     #[test]
