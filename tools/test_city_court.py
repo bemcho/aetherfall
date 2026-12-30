@@ -1,4 +1,4 @@
-"""Walking and planting at the R22 courtyard. Set AETHERFALL_CITY_DIR for an offline candidate."""
+"""Walking and planting at the R24 courtyard. Set AETHERFALL_CITY_DIR for an offline candidate."""
 import json
 import os
 from pathlib import Path
@@ -51,9 +51,9 @@ class InstalledCourt(unittest.TestCase):
     def setUpClass(cls):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         cls.city = Path(os.environ.get("AETHERFALL_CITY_DIR") or
-                        data / "aetherfall/release-2c4e6706-r22/city")
+                        data / "aetherfall/release-2c4e6706-r24/city")
         if not cls.city.exists() and not os.environ.get("AETHERFALL_CITY_DIR"):
-            raise unittest.SkipTest("R22 is not installed")
+            raise unittest.SkipTest("R24 is not installed")
         digest, parts = registered_parts(cls.city)
         cls.register = digest.hex()
         cls.parts = {part["id"]: part for part in parts}

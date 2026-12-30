@@ -24,8 +24,9 @@ is absent from the new lists is copied forward.
 
 ## Verify and publish
 
-1. Add the row to a test checkout. Keep `tools/city_archive.txt` as the
-   independent full download for first installs and recovery.
+1. Add the row to a test checkout. For a release that has its own full ZIP,
+   keep `tools/city_archive.txt` as the independent download for first installs
+   and recovery. To publish only an update, use the base archive below.
 2. With the previous release installed in a private data directory, run
    `sh tools/install_city.sh "$UPDATE_ZIP"`. For Windows, run
    `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1 "$UPDATE_ZIP"`.
@@ -43,3 +44,26 @@ For R21 to R22, 714 files travel and 1,811 come from the old installation.
 The update is 265,399,109 bytes. Both paths produce the same 8,411,567,991
 bytes. This saves transfer time. The old and new cities still use separate
 storage so either can be removed independently.
+
+## Publishing only the changes
+
+Keep the earlier full ZIP and all its pieces online. Retain their original
+names, sizes and checksums in `tools/city_archive.txt`. Add two lines
+identifying that full release, for example
+
+```text
+base-release release-2c4e6706-r22
+base-unpacked-bytes 8411567991
+```
+
+Set `unpacked-bytes` to the new city's exact size. Add the matching
+base-to-target row to `tools/city_updates.txt` and publish its ZIP and
+checksum on the new city's release. A new player needs the update and the
+earlier full archive. The installer uses a private copy of that archive
+to supply the unchanged files. The only city it installs is the target.
+
+Test a fresh install and one that already has the base. For a manual test
+with two local ZIPs, use `sh tools/install_city.sh UPDATE.zip --base-archive BASE.zip`
+or `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1 -Archive UPDATE.zip -BaseArchive BASE.zip`.
+Use the original download filenames. Confirm that damage to an installed base
+can be recovered from the archive without touching the old installation.

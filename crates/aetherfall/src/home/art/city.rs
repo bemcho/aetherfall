@@ -140,18 +140,22 @@ struct FilePin<'a> {
 /// R22 adds the stair to door 021 and repairs the Orchard Court planter and rock strips.
 /// RC31's lower edge now meets the stair. Its picking bounds follow the new stone.
 /// Street heights, water, maps and quays still match R21.
+/// R23 fits the west lodge bank to the paving and closes the opening beyond door 021.
+/// Only RC69's north picking bound moves. Water, heights, plants and the surveyor stay the same.
+/// R24 backs the flowers by door 021 and seals the pond joint and the return at the lodge.
+/// The layout, water, heights, plants and surveyor are unchanged from the lodge build.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r22/city",
+    folder_in_data: "release-2c4e6706-r24/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "5bd49d16bbe8a54a0f3c3c89bfc736a5cf819949065c11908dafa84c9edb7256",
-        register_pin: "2cb0d013003c26a3116dee3942c12c01c61bb5b6e401553dec6db9fa08e5d1c4",
+        placement_pin: "3cd2a73670d721d4d12231923270c370d296cf4d727c42db685d9c4432ca5b30",
+        register_pin: "1bcf7b9d3f3f05c160990f17606d44a28b660323e8daa5d5dfaff08b560dd5fc",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "486995b8a0c71f65a785959658bb5c1cc6db53bd6f027c18b7819c79d1a3d21b",
+    table_pin: "b17fd01695219f5f2a306d5052dfd7d2e43697237f00d4fedf395853e7aa91ee",
     heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 
