@@ -230,6 +230,43 @@ fn one_motion_set_fits_the_citys_adult_walkers_and_the_surveyor() {
 
 #[test]
 #[ignore = "reads the installed Tidewarden surveyor"]
+fn the_surveyors_run_carries_limb_motion_without_a_second_push() {
+    let mut model = Model::open(surveyor());
+    let (skin, indices) = model.rig(true);
+    let previous = model.sample("Run", 0.40, &skin.bind, &indices);
+    let now = model.sample("Run", 0.48, &skin.bind, &indices);
+    let stone = square();
+    let launch = Launch {
+        velocity: Vec3::Z * 4.5,
+        shove: Vec3::X * RULES.shove_ns,
+        safe: Vec3::ZERO,
+    };
+    let moving = Fall::new(
+        &skin,
+        &street(&stone),
+        launch,
+        Transform::IDENTITY,
+        &now,
+        Some(&previous),
+        0.05,
+    )
+    .unwrap();
+    let world = moving.app.world();
+    assert_eq!(moving.body.bodies().count(), 19);
+    let motion = moving.body.rig.rest_diagnostics(world);
+    // Only the chest receives the shove. A turning thigh must come from the run.
+    assert!(
+        motion.iter().any(|(name, _, spin)| {
+            name.starts_with("thigh.") && *spin > 0.1 && *spin <= 12.001
+        }),
+        "{motion:?}"
+    );
+    let expected = launch.velocity * RULES.mass_kg + launch.shove;
+    assert!(moving.drive.momentum(world).distance(expected) < 0.001);
+}
+
+#[test]
+#[ignore = "reads the installed Tidewarden surveyor"]
 fn installed_tidewarden_braces_and_gets_back_up() {
     let mut model = Model::open(surveyor());
     let (skin, indices) = model.rig(true);

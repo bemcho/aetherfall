@@ -2,7 +2,7 @@
 //! leg or offer a palm in flight. Only an external impact can kick the whole player.
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use gt_ragdoll::{JointLimit, PartKind};
+use gt_ragdoll::{JointLimit, MotionRules, PartKind};
 
 use super::{
     Launch, RULES,
@@ -32,7 +32,7 @@ pub(super) struct Drive {
 impl Drive {
     pub fn start(
         world: &mut World,
-        body: &Body,
+        body: &mut Body,
         skin: &Skin,
         launch: Launch,
         previous: Option<&[Transform]>,
@@ -98,31 +98,15 @@ impl Drive {
             .collect();
 
         let root = world.get::<Transform>(body.root).unwrap().rotation;
-        if let Some(previous) = previous.filter(|_| (0.001..=0.10).contains(&dt)) {
+        if let Some(previous) = previous.filter(|pose| pose.len() == skin.bind.len()) {
             let mut last = previous.to_vec();
             skin.fit_hinges(&mut last);
-            let now = body.pose(world);
-            let old = skin.centres(model, &last);
-            let new = skin.centres(model, &now);
-            let swing: Vec<_> = old
-                .iter()
-                .zip(new)
-                .map(|(a, b)| (root * ((b - *a) / dt)).clamp_length_max(5.5))
-                .collect();
-            let drift = links
-                .iter()
-                .zip(&swing)
-                .map(|(link, u)| *u * link.mass)
-                .sum::<Vec3>()
-                / weight;
-            for ((link, part), u) in links.iter().zip(&model.parts).zip(swing) {
-                world.get_mut::<LinearVelocity>(link.entity).unwrap().0 += u - drift;
-                let delta = skin.orientation(&now, part.bone)
-                    * skin.orientation(&last, part.bone).inverse();
-                let spin = delta.normalize().to_scaled_axis() / dt;
-                world.get_mut::<AngularVelocity>(link.entity).unwrap().0 =
-                    root * spin.clamp_length_max(12.);
-            }
+            // The previous clip belongs to the displayed skin. Pair its fitted
+            // transforms with the private skeleton, and weight the physical parts.
+            let masses: Vec<_> = links.iter().map(|link| link.mass).collect();
+            let previous = body.take_pose(&last);
+            body.rig
+                .inherit_motion(world, &previous, dt, MotionRules::default(), Some(&masses));
         }
         let incoming = root.inverse() * (launch.velocity + launch.shove / weight);
         let mut drive = Self {
