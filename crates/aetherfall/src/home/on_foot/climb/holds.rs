@@ -184,6 +184,23 @@ fn supports_boots(stone: &Stone, at: Vec3, forward: Vec3, heel: f32, rules: &Wal
     })
 }
 
+/// Highest stone across the width of the transfer, up to `past` metres
+/// beyond the lip. The palms can be lower than the far end of a pitched top.
+fn crest_height(stone: &Stone, edge: Vec3, forward: Vec3, past: f32, rules: &WalkRules) -> f32 {
+    let m = |v| rules.scale.metres(v);
+    let high = edge + Vec3::Y * m(LOOK_OVER_M);
+    let side = Vec3::Y.cross(forward);
+    let looks = (past / PROBE_M).ceil() as u16;
+    (0..=looks)
+        .flat_map(|n| [-0.2, 0., 0.2].map(|aside| (n, aside)))
+        .filter_map(|(n, aside)| {
+            let along = m(past * f32::from(n) / f32::from(looks));
+            let at = high + forward * along + side * m(aside);
+            stone.floor(at, 0., m(LOOK_OVER_M)).map(|(y, _)| y)
+        })
+        .fold(edge.y, f32::max)
+}
+
 /// The standing place `past` real metres beyond the lip, on a floor at most
 /// `down` under it.
 fn standing_place(
@@ -194,33 +211,19 @@ fn standing_place(
     rules: &WalkRules,
 ) -> Option<Finish> {
     let m = |v| rules.scale.metres(v);
-    let real = |v| rules.scale.real(v);
     let steepest = rules.limits().steepest_rad.cos();
-    let top = |at: Vec3, down: f32| {
-        stone.floor(
-            at.with_y(edge.y + m(LOOK_OVER_M)),
-            0.,
-            m(LOOK_OVER_M) + down,
-        )
-    };
     let far = edge + forward * m(past);
-    let (floor, normal) = top(far, m(down)).or_else(|| refuse(|| Refusal::NoFloorPastTheLip))?;
+    let (floor, normal) = stone
+        .floor(far + Vec3::Y * m(LOOK_OVER_M), 0., m(LOOK_OVER_M) + m(down))
+        .or_else(|| refuse(|| Refusal::NoFloorPastTheLip))?;
     if normal.y < steepest {
         return refuse(|| Refusal::SteepExit { normal_y: normal.y });
     }
-    // The body crosses over the highest stone between the lip and there.
     let side = Vec3::Y.cross(forward);
-    let looks = (past / PROBE_M).ceil() as u16;
-    let crest = (0..=looks)
-        .flat_map(|n| [-0.2, 0., 0.2].map(|aside| (n, aside)))
-        .filter_map(|(n, aside)| {
-            let along = m(past * f32::from(n) / f32::from(looks));
-            top(edge + forward * along + side * m(aside), 0.).map(|(y, _)| y)
-        })
-        .fold(edge.y, f32::max);
+    let crest = crest_height(stone, edge, forward, past, rules);
     if crest - edge.y > m(BEHIND_RISE_M) {
         return refuse(|| Refusal::TallerPastTheLip {
-            by_m: real(crest - edge.y),
+            by_m: rules.scale.real(crest - edge.y),
         });
     }
     let exit = far.with_y(crest);
@@ -277,7 +280,10 @@ fn room_on_top(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> O
                     && supports_boots(stone, edge + forward * m(past), forward, -HEEL_M, rules)
             })
     })?;
-    let over = |past: f32| edge + forward * m(past) + Vec3::Y * m(CLEAR_M);
+    // Swing clearance extends beyond the ankles, all the way to the end
+    // of the stride. Sweep above that crest, even when the boots stop early.
+    let crest = crest_height(stone, edge, forward, TRAVEL_M - FRONT_M, rules);
+    let over = |past: f32| edge.with_y(crest + m(CLEAR_M)) + forward * m(past);
     let air = unobstructed(
         stone,
         over(past),

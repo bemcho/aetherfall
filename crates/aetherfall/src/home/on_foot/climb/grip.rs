@@ -22,6 +22,8 @@ const RAISE_SHOULDERS_M: f32 = 0.075;
 const CATCH_S: f32 = 0.22;
 const REACH_S: f32 = 0.18;
 const JOIN: f32 = 0.54;
+/// The sill targets take over from the moving feet over this part of the pull.
+const SILL_BLEND: f32 = 0.12;
 const HAND_PHASE: f32 = 0.28;
 
 #[derive(Clone, Copy, Debug)]
@@ -560,7 +562,16 @@ impl Climb {
     }
 
     pub(in super::super) fn bracing_feet(&self) -> bool {
-        self.grip.is_some() && self.phase() < 0.52
+        // While blending into the sill stance the trailing toe can still
+        // swing forward with the clip. Probe it until the targets own both feet.
+        self.grip.is_some_and(|grip| {
+            let until = if grip.compact {
+                JOIN + SILL_BLEND
+            } else {
+                0.52
+            };
+            self.phase() < until
+        })
     }
 
     pub(in super::super) fn against_panel(&self) -> bool {
@@ -624,7 +635,7 @@ impl Climb {
             self.exit
         };
         let at = self.lip_from(floor, shown, rules);
-        let weight = smooth((phase - JOIN) / 0.12)
+        let weight = smooth((phase - JOIN) / SILL_BLEND)
             * (1. - smooth(self.landed_s.unwrap_or_default() / LAND_S));
         let lip = self.lip_from(edge, shown, rules);
         let steps = [(0., 0.10), (0.09, -0.10)].map(|(delay, side)| {
