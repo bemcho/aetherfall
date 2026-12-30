@@ -244,6 +244,8 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("heading_terms", &[]),
     ("show_original_abstract", &[]),
     ("hide_original_abstract", &[]),
+    ("abstract_legible_symbols", &[]),
+    ("abstract_exact_text", &[]),
     ("heading_arxiv_id", &[]),
     ("heading_paper_licence", &[]),
     ("unknown_licence", &[]),

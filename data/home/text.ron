@@ -267,6 +267,8 @@
     "heading_terms": (text: "Terms", draft: true, source: "MOCK Library"),
     "show_original_abstract": (text: "Show the original abstract", draft: true, source: "MOCK Library"),
     "hide_original_abstract": (text: "Hide the original abstract", draft: true, source: "MOCK Library"),
+    "abstract_legible_symbols": (text: "Read with legible symbols", draft: true, source: "H6 plan"),
+    "abstract_exact_text": (text: "Read the exact text", draft: true, source: "H6 plan"),
     "heading_arxiv_id": (text: "arXiv ID", draft: true, source: "MOCK Library"),
     "heading_paper_licence": (text: "Paper licence", draft: true, source: "MOCK Library"),
     "unknown_licence": (text: "unknown", draft: true, source: "MOCK Library"),
