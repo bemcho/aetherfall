@@ -186,23 +186,6 @@ impl Skin {
         }
     }
 
-    /// Centre positions in actor space, excluding the actor's own translation and turn.
-    pub(super) fn centres(&self, model: &RagdollBody, pose: &[Transform]) -> Vec<Vec3> {
-        model
-            .parts
-            .iter()
-            .map(|part| {
-                let mut p = Vec3::from_array(part.center);
-                let mut next = Some(part.bone);
-                while let Some(i) = next {
-                    p = pose[i].transform_point(p);
-                    next = self.parents[i];
-                }
-                p * self.scale
-            })
-            .collect()
-    }
-
     pub(super) fn orientation(&self, pose: &[Transform], mut index: usize) -> Quat {
         let mut orientation = pose[index].rotation;
         while let Some(parent) = self.parents[index] {

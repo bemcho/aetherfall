@@ -407,6 +407,84 @@ fn wrists_and_ankles_carry_real_mass_and_one_shove_has_one_impulse() {
 }
 
 #[test]
+fn the_swinging_arm_keeps_turning_without_accelerating_the_walker() {
+    use avian3d::prelude::{AngularVelocity, LinearVelocity};
+    let skin = m04();
+    let stone = square();
+    let street = street(&stone);
+    let launch = Launch {
+        velocity: Vec3::new(1.5, -2., 4.),
+        shove: Vec3::ZERO,
+        safe: Vec3::ZERO,
+    };
+    let yaw = Quat::from_rotation_y(1.2);
+    let mut previous = skin.bind.clone();
+    // The animation can supply either sign of the same rotation.
+    previous[3].rotation = -Quat::from_rotation_x(-0.1);
+    let fall = Fall::new(
+        &skin,
+        &street,
+        launch,
+        Transform::from_rotation(yaw),
+        &skin.bind,
+        Some(&previous),
+        0.025,
+    )
+    .unwrap();
+    let world = fall.app.world();
+    let mut parts = fall.body.bodies().zip(&fall.body.rig.body().parts);
+    let pelvis = parts.next().unwrap().0;
+    let wrist = parts.find(|(_, part)| part.bone == 5).unwrap().0;
+    let speed = |e| world.get::<LinearVelocity>(e).unwrap().0;
+    let spin = world.get::<AngularVelocity>(wrist).unwrap().0;
+    assert!(spin.distance(yaw * Vec3::X * 4.) < 0.001, "{spin:?}");
+    assert!(speed(wrist).distance(speed(pelvis)) > 1.);
+    let momentum = fall.drive.momentum(world);
+    assert!(momentum.distance(launch.velocity * RULES.mass_kg) < 0.001);
+}
+
+#[test]
+fn unusable_pose_history_leaves_the_original_fall_and_shove_intact() {
+    use avian3d::prelude::{AngularVelocity, LinearVelocity};
+    let skin = m04();
+    let stone = square();
+    let street = street(&stone);
+    let launch = Launch {
+        velocity: Vec3::NEG_Y * 5.,
+        shove: Vec3::X * RULES.shove_ns,
+        safe: Vec3::ZERO,
+    };
+    let velocities = |previous: Option<&[Transform]>, dt| {
+        let fall = Fall::new(
+            &skin,
+            &street,
+            launch,
+            Transform::IDENTITY,
+            &skin.bind,
+            previous,
+            dt,
+        )
+        .unwrap();
+        let world = fall.app.world();
+        fall.body
+            .bodies()
+            .map(|e| {
+                (
+                    world.get::<LinearVelocity>(e).unwrap().0,
+                    world.get::<AngularVelocity>(e).unwrap().0,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut previous = skin.bind.clone();
+    previous[3].rotation = Quat::from_rotation_x(0.5);
+    let rigid = velocities(None, 0.);
+    assert_eq!(velocities(Some(&previous), 0.), rigid);
+    assert_eq!(velocities(Some(&previous), 0.101), rigid);
+    assert_eq!(velocities(Some(&previous[..5]), 0.025), rigid);
+}
+
+#[test]
 fn the_solver_clock_stops_and_protective_input_cannot_kick_the_body_in_air() {
     let skin = m04();
     let stone = square();
