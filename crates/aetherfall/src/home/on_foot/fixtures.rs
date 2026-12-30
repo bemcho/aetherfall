@@ -204,6 +204,11 @@ impl Moved {
         self.as_it_was().top_at(at)
     }
 
+    /// Also where it was: after a stall the floor under a body may be far away already.
+    fn is_or_was_near(&self, feet: Vec3) -> bool {
+        self.now.is_near(feet) || self.as_it_was().is_near(feet)
+    }
+
     /// How far it has gone. None if it has turned as well.
     fn gone(&self) -> Option<Vec3> {
         (self.before.rotation == self.now.placed.rotation)
@@ -277,7 +282,7 @@ impl MovingSolids {
             .0
             .values()
             .flatten()
-            .filter(|one| one.now.is_near(feet));
+            .filter(|one| one.is_or_was_near(feet));
         AmongMoving {
             solid,
             boxes: near.copied().collect(),

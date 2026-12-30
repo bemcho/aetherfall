@@ -8,6 +8,7 @@ use super::{MovingBox, MovingSolids};
 use crate::home::on_foot::{
     OnFoot,
     crawl::room_to_lie,
+    jump::Jump,
     walker::{Posture, WalkRules},
 };
 
@@ -144,6 +145,24 @@ fn a_stall_in_the_fastest_part_leaves_nobody_behind() {
             ride.picture(TOP - depth(clock_s));
             ride.assert_on(TOP - depth(clock_s), "after a stall");
         }
+    }
+}
+
+#[test]
+fn a_stall_in_the_fastest_part_takes_a_jump_along() {
+    let mut ride = passenger(|_, _, rules| {
+        Posture::InTheAir(Jump::new(Vec3::Y * TOP, Vec2::ZERO, Vec2::ZERO, rules))
+    });
+    ride.walk.walker.feet.y += 0.8;
+    for clock_s in [1.5, 4.5, 8.] {
+        ride.picture(TOP - depth(clock_s));
+        let over = ride.walk.feet().y - (TOP - depth(clock_s));
+        assert!((over - 0.8).abs() < 0.01, "{over} at {clock_s}");
+        let Posture::InTheAir(jump) = ride.walk.walker.posture else {
+            panic!("only the ride goes on here");
+        };
+        let from = jump.from.y - (TOP - depth(clock_s));
+        assert!(from.abs() < 0.01, "{from} at {clock_s}");
     }
 }
 
