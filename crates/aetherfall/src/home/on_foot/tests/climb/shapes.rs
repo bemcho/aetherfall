@@ -747,3 +747,66 @@ fn a_stair_rail_steeper_than_a_rock_lip_is_caught() {
     let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
     assert!(held(&w), "{w:?}: {:?}", take_refusals());
 }
+
+/// Two receding walls sharing a tip straight ahead. Scale the geometry
+/// and the walker together so the mesh's world-unit tolerances stay real.
+fn outer_corner(opening_deg: f32, unit: f32) -> Stone {
+    let (top, tip) = (2.1, -FRONT);
+    let back = tip - 2. * (90. - opening_deg * 0.5).to_radians().tan();
+    let mut faces = floor(0., -5., 5.).to_vec();
+    faces.extend(upright((-2., back), (0., tip), 0., top));
+    faces.extend(upright((0., tip), (2., back), 0., top));
+    faces.push([
+        Vec3::new(0., top, tip),
+        Vec3::new(2., top, back),
+        Vec3::new(-2., top, back),
+    ]);
+    for p in faces.iter_mut().flatten() {
+        *p *= unit;
+    }
+    stone(&faces)
+}
+
+#[test]
+fn grip_fit_takes_an_acute_outer_corner() {
+    let on = outer_corner(75., 1.);
+    let w = climbs(&on, Vec3::new(0., 0., -FRONT + 0.32), 0.);
+    assert!((w.feet.y - 2.1).abs() < 0.03 && w.feet.z < -FRONT, "{w:?}");
+}
+
+#[test]
+fn grip_fit_takes_a_square_outer_corner_off_centre_at_city_scale() {
+    let rules = WalkRules::trial();
+    let unit = rules.scale.metres(1.);
+    assert!((unit - 3.).abs() < 0.001);
+    let on = outer_corner(90., unit);
+    let mut w = ready();
+    w.balance.ready = true;
+    w.facing = 4_f32.to_radians();
+    w.feet = Vec3::new(0.32 * w.facing.sin(), 0., -FRONT + 0.32 * w.facing.cos()) * unit;
+    take_refusals();
+    for tick in 0..302 {
+        let keys = Steering {
+            jumps: tick == 0,
+            forward: f32::from(tick == 61),
+            ..default()
+        };
+        w.follow_keys(keys, 0., &on, &rules);
+        let delta = w.pace(keys, 0., ANY_VELOCITY, &rules, 1. / 60.);
+        w.step(&on, delta, &rules, 1. / 60.);
+        if tick == 59 {
+            assert!(held(&w), "no city grip: {w:?} {:?}", take_refusals());
+        }
+        if tick >= 61 {
+            assert!(!held(&w) && on.is_clear(w.feet, rules.body()), "{w:?}");
+            if w.posture == Posture::Standing {
+                break;
+            }
+        }
+    }
+    assert_eq!(w.posture, Posture::Standing);
+    assert!(
+        (w.feet.y / unit - 2.1).abs() < 0.03 && w.feet.z < -FRONT * unit,
+        "{w:?}"
+    );
+}
