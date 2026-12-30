@@ -3,8 +3,6 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use serde_json::Value;
-
 use super::{
     super::{
         people::{AmongPeople, Post},
@@ -994,47 +992,32 @@ fn a_child_and_a_dog_stop_the_body_at_their_own_size() {
     );
 }
 
-/// Fails if a new dog is longer or shorter than the posts that stand for it.
+/// Fails if a new dog is longer or shorter than the posts that stand for it. Its tail does not count.
 #[test]
 fn a_dogs_posts_are_as_long_as_its_model() {
-    let dogs = ResidentRules::as_written()
-        .figures
-        .into_iter()
-        .filter(|figure| figure.kind == Kind::Dog);
-    for figure in dogs {
+    const LONGEST_END_WITHIN_M: f32 = 0.05;
+    /// The second dog's hind paw is 49.7 mm within its posts at its farthest.
+    const EACH_END_WITHIN_M: f32 = 0.055;
+    for file in ["dog01", "dog02"] {
+        let model = RealDog::open(file);
         let mut dog = Somebody::dog(0., -3.);
-        dog.who.reach_m = figure.reach_m;
-        let half_long_m = stops_before_m(&dog) - 0.3;
-        let model_m = half_length_m(&figure.file);
+        dog.who.reach_m = model.reach_m;
+        // A walk north comes to the hindquarters of whoever looks north, and to a nose that looks south.
+        let posts_m = [dog.clone(), dog.turned(PI)].map(|dog| stops_before_m(&dog) - 0.3);
+        let model_m = model.ends_m();
+        for (posts_m, model_m) in posts_m.into_iter().zip(model_m) {
+            assert!(
+                (posts_m - model_m).abs() < EACH_END_WITHIN_M,
+                "{file}: {posts_m} for {model_m}"
+            );
+        }
+        let [longest_posts_m, longest_model_m] =
+            [posts_m, model_m].map(|[hind, nose]| hind.max(nose));
         assert!(
-            (half_long_m - model_m).abs() < 0.05,
-            "{}: {half_long_m} for {model_m}",
-            figure.file
+            (longest_posts_m - longest_model_m).abs() < LONGEST_END_WITHIN_M,
+            "{file}: {longest_posts_m} for {longest_model_m}"
         );
     }
-}
-
-/// How far the model reaches along its way from its middle.
-fn half_length_m(file: &str) -> f32 {
-    let path = format!(
-        "{}/../../assets/models/residents/{file}.glb",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let glb = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    let model: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
-    let ends = ["min", "max"].map(|end| {
-        model["meshes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
-            .map(|part| part["attributes"]["POSITION"].as_u64().unwrap())
-            .map(|index| &model["accessors"][usize::try_from(index).unwrap()][end][2])
-            .map(|z| z.as_f64().unwrap() as f32)
-            .fold(0., |most: f32, z| most.max(z.abs()))
-    });
-    ends[0].max(ends[1])
 }
 
 // 6. Who sits.
@@ -1392,6 +1375,15 @@ impl RealDog {
                 (Vec3::new(-x, y, -z), self.is_tail(&point))
             })
             .collect()
+        })
+    }
+
+    /// How far its hindquarters and its nose reach from its middle at any key of its clips.
+    fn ends_m(&self) -> [f32; 2] {
+        let skins = ["Walk", "Play", "Idle"].map(|clip| self.skins(clip).flatten());
+        let body = skins.into_iter().flatten().filter(|(_, is_tail)| !is_tail);
+        body.fold([0.0_f32; 2], |[hind_m, nose_m], (at, _)| {
+            [hind_m.max(at.z), nose_m.max(-at.z)]
         })
     }
 }

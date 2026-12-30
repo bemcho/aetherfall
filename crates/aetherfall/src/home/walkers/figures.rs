@@ -497,6 +497,7 @@ pub(in crate::home) mod walk_reach;
 
 #[cfg(test)]
 mod tests {
+    use bevy::prelude::Vec3;
     use serde_json::Value;
 
     use super::{
@@ -686,6 +687,47 @@ mod tests {
                 "{file}: the model reaches {width_m} m, past the listed {} m",
                 figure.reach_m
             );
+        }
+    }
+
+    /// Fails if a dog's paws slide: while one is down, the body goes on over it by as much as the walk
+    /// is told to carry the dog.
+    #[test]
+    fn a_dogs_planted_paws_go_back_as_fast_as_its_walk_carries_it() {
+        const DOWN_WITHIN_M: f32 = 0.0001;
+        const SLIDES_M_A_CYCLE: f32 = 0.005;
+        const FEWEST_STEPS_DOWN: usize = 4;
+        let figures = ResidentRules::as_written().figures;
+        for figure in figures.iter().filter(|figure| figure.kind == Kind::Dog) {
+            let model = Skeleton::open(&figure.file);
+            let keys_s = model.key_times_s("Walk");
+            let lasts_s = keys_s[keys_s.len() - 1];
+            let joints_m: Vec<Vec<Vec3>> = keys_s
+                .iter()
+                .map(|&at_s| model.joints_m(&model.locals("Walk", at_s)))
+                .collect();
+            for paw in ["Hind.LPaw", "Hind.RPaw", "Fore.LPaw", "Fore.RPaw"] {
+                let joint = model.joint(paw);
+                let way_m: Vec<Vec3> = joints_m.iter().map(|joints| joints[joint]).collect();
+                let lowest_m = way_m.iter().map(|at| at.y).fold(f32::INFINITY, f32::min);
+                let is_down = |at: Vec3| at.y - lowest_m < DOWN_WITHIN_M;
+                let mut steps_down = 0;
+                for (at, during_s) in way_m.windows(2).zip(keys_s.windows(2)) {
+                    if !at.iter().copied().all(is_down) {
+                        continue;
+                    }
+                    steps_down += 1;
+                    let a_cycle_m = (at[0].z - at[1].z) / (during_s[1] - during_s[0]) * lasts_s;
+                    assert!(
+                        (a_cycle_m - figure.cycle_m).abs() < SLIDES_M_A_CYCLE,
+                        "{} {paw} at {} s: {a_cycle_m} m a cycle, not {}",
+                        figure.file,
+                        during_s[0],
+                        figure.cycle_m
+                    );
+                }
+                assert!(steps_down >= FEWEST_STEPS_DOWN, "{} {paw}", figure.file);
+            }
         }
     }
 

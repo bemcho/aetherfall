@@ -1587,46 +1587,109 @@ mod tests {
         assert_eq!(between_cells([3.9, 6.0], ends), Some(2.5));
     }
 
-    /// On a city that rises to the south every dog lies along its own way, also when it walks across
-    /// or stands turned, with the ground at its middle. People stay upright on their cells.
+    /// On a hill every dog lies along its own way, also when it walks across or stands turned, with the
+    /// ground at its middle. People stay upright on their cells. The hill falls the other way after,
+    /// so that whoever went up it goes down it.
     #[test]
     fn on_a_hill_dogs_lie_along_their_way_and_people_stay_upright() {
         const SIDE: usize = 1200;
-        const RISES: f32 = 0.2;
         let mut app = day_one_app();
         app.update();
         let level = street_transforms(&mut app);
-        let cells: Vec<Option<f32>> = (0..SIDE * SIDE)
-            .map(|cell| Some((cell / SIDE) as f32 * RISES))
-            .collect();
-        let half = SIDE as i32 / 2;
-        let mut look = app.world_mut().resource_mut::<HomeLook>();
-        look.table.street_grid = Some(StreetGrid::new([-half; 2], SIDE, &cells).unwrap());
-        let root_m = look.table.root_height_m();
         app.insert_resource(SettingsOpen);
-        app.update();
+        let half = SIDE as i32 / 2;
+        let (mut up, mut down) = (0, 0);
+        for rises in [Vec2::new(0.1, 0.2), Vec2::new(-0.1, -0.2)] {
+            let cells: Vec<Option<f32>> = (0..SIDE * SIDE)
+                .map(|cell| Some(rises.dot(Vec2::new((cell % SIDE) as f32, (cell / SIDE) as f32))))
+                .collect();
+            let mut look = app.world_mut().resource_mut::<HomeLook>();
+            look.table.street_grid = Some(StreetGrid::new([-half; 2], SIDE, &cells).unwrap());
+            let root_m = look.table.root_height_m();
+            app.update();
 
-        let mut uphill_and_down = [0; 2];
-        for ((walker, was), (_, is)) in level.iter().zip(street_transforms(&mut app)) {
-            let context = format!("{:?} {is:?}", walker.id);
-            assert_eq!(was.translation.xz(), is.translation.xz(), "{context}");
-            if is_person(walker) {
-                assert_eq!(was.rotation, is.rotation, "{context}");
-                continue;
+            for ((walker, was), (_, is)) in level.iter().zip(street_transforms(&mut app)) {
+                let context = format!("{:?} {is:?}", walker.id);
+                assert_eq!(was.translation.xz(), is.translation.xz(), "{context}");
+                if is_person(walker) {
+                    assert_eq!(was.rotation, is.rotation, "{context}");
+                    continue;
+                }
+                let way = was.forward().xz();
+                let grade = way.dot(rises);
+                let ahead = is.forward();
+                assert!((ahead.y - grade.atan().sin()).abs() < 1e-3, "{context}");
+                assert!(ahead.xz().perp_dot(way).abs() < 1e-3, "{context}");
+                assert!(is.right().y.abs() < 1e-3, "it leans over: {context}");
+                let from_corner = is.translation.xz() + Vec2::splat(half as f32 - 0.5);
+                let ground_m = root_m + rises.dot(from_corner);
+                assert!((is.translation.y - ground_m).abs() < 1e-2, "{context}");
+                up += usize::from(ahead.y > 0.02);
+                down += usize::from(ahead.y < -0.02);
             }
-            let south = was.forward().z;
-            let ahead = is.forward();
-            assert!(
-                (ahead.y - (south * RISES).atan().sin()).abs() < 1e-3,
-                "{context}"
-            );
-            assert!(ahead.xz().perp_dot(was.forward().xz()).abs() < 1e-3);
-            assert!(is.right().y.abs() < 1e-3, "it leans over: {context}");
-            let ground_m = root_m + (is.translation.z + half as f32 - 0.5) * RISES;
-            assert!((is.translation.y - ground_m).abs() < 1e-2, "{context}");
-            uphill_and_down[usize::from(south > 0.0)] += 1;
         }
-        assert!(uphill_and_down.iter().sum::<i32>() > 0);
+        assert!(up > 0 && down > 0, "{up} up, {down} down");
+    }
+
+    /// Every dog of the installed city through ten minutes, twice a second.
+    #[test]
+    fn on_the_citys_great_stair_dogs_lie_along_the_steps_both_ways() {
+        const HALF_SECONDS: u16 = 10 * 60 * 2;
+        /// The stair's rise over its run.
+        const STAIR: f32 = 0.3;
+        // Where the paws stand along the way, and how far each may be from its step. In city units.
+        const PAWS_M: [f32; 3] = [-1.05, -0.57, 0.69];
+        const MOST_OFF_M: f32 = 0.2;
+        // At its sides the walk map joins the drawn steps, and rounds them off.
+        const WELL_ON_IT_M: std::ops::RangeInclusive<f32> = -10.0..=15.0;
+        let Some(table) = life::city_table() else {
+            return;
+        };
+        let residents = ResidentRules::shipped();
+        let ways = walking_ways(&table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
+        let mut streets =
+            StreetLife::on(&table, ways, &residents).unwrap_or_else(|error| panic!("{error}"));
+        let dogs: Vec<(WalkerId, f32)> = streets
+            .walkers()
+            .filter(|walker| walker.role == Role::Dog)
+            .map(|walker| (walker.id, walker.reach_m))
+            .collect();
+        let (mut up, mut down) = (0, 0);
+        for step in 0..HALF_SECONDS {
+            let clock_s = f32::from(step) * 0.5;
+            streets.advance(clock_s);
+            for &(id, reach_m) in &dogs {
+                let moment = streets.moment(id, clock_s);
+                if !WELL_ON_IT_M.contains(&moment.at[0]) {
+                    continue;
+                }
+                let Some(step_m) = streets.step_height_m(moment.at) else {
+                    continue;
+                };
+                let altitude = table.root_height_m() + step_m;
+                let lies = Lies::in_street(
+                    &table,
+                    &streets,
+                    &moment,
+                    altitude,
+                    reach_m * LIES_OVER,
+                    residents.metres(TALLEST_STEP_M),
+                );
+                let context = format!("{id:?} at {clock_s} s, {:?}: {lies:?}", moment.at);
+                assert!(lies.grade.abs() < STAIR + 0.03, "{context}");
+                for paw_m in PAWS_M {
+                    let at = [0, 1].map(|axis| moment.at[axis] + moment.facing[axis] * paw_m);
+                    let Some(under_m) = streets.step_height_m(at) else {
+                        continue;
+                    };
+                    let off_m = step_m + lies.rise_m + lies.grade * paw_m - under_m;
+                    assert!(off_m.abs() < MOST_OFF_M, "a paw {off_m} off, {context}");
+                }
+                up += usize::from(lies.grade > STAIR * 0.8);
+                down += usize::from(lies.grade < -STAIR * 0.8);
+            }
+        }
+        assert!(up > 0 && down > 0, "{up} up, {down} down");
     }
 
     /// Each dog on one low cell, with walls six units high all round it.
