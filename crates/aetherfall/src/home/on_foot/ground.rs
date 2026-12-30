@@ -16,7 +16,9 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use gt_collision::{BodySize, Flown, SolidMesh, SolidMeshError, StepLimits, Stepped, Support};
+use gt_collision::{
+    BodySize, Flown, SolidMesh, SolidMeshError, StepLimits, Stepped, TileStatus, TiledMesh,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -58,11 +60,6 @@ const KEPT_RINGS: u32 = 2;
 const TILES_IN_SIGHT: usize = 25;
 /// A neighbour is ahead if it lies within 60 degrees of the heading.
 const AHEAD_COS: f32 = 0.5;
-/// `SolidMesh::step` looks a little past the capsule: its slide's cast and its tread probes. A step
-/// down beside a leaning wall may push the body aside by more, up to what it comes down.
-const BEYOND_THE_BODY: f32 = 0.1;
-/// Shorter pieces would make one picture's way endless work.
-const SHORTEST_PIECE: f32 = 0.1;
 /// Feet may press this far into the floor that they stand on, in city units.
 const PRESSED_IN: f32 = 0.05;
 /// Up to here a corner on the common grid is exact in 32 bits.
@@ -446,8 +443,13 @@ impl Ground {
             .filter(move |&tile| last.replace(tile) != Some(tile))
     }
 
-    /// As `SolidMesh::step`, over the ground: each piece of the way is asked of what answers at
-    /// the feet, and is taken only if it ends on held ground, so that the feet never leave it.
+    /// Room selection and the lifetime of the meshes stay with the city.
+    fn tiles<'a>(&'a self) -> TiledMesh<impl Fn(Vec3) -> TileStatus<'a>> {
+        TiledMesh::new(self.cell_units, self.border_units, |at| {
+            self.tile_status(at)
+        })
+    }
+
     pub(super) fn step(
         &self,
         feet: Vec3,
@@ -455,46 +457,9 @@ impl Ground {
         body: BodySize,
         limits: StepLimits,
     ) -> Stepped {
-        let mut result = Stepped {
-            feet,
-            ground_normal: self
-                .floor(feet, limits.up_m, limits.down_m)
-                .map_or(Vec3::Y, |(_, normal)| normal),
-            blocked: false,
-        };
-        let longest = self.longest_piece(body);
-        let pieces = (along.length() / longest).ceil();
-        // Also false where the number of pieces is not finite or a `u32` cannot count it.
-        if !(longest >= SHORTEST_PIECE && pieces < u32::MAX as f32) {
-            result.blocked = true;
-            return result;
-        }
-        let pieces = (pieces as u32).max(1);
-        let motion = along / pieces as f32;
-        for _ in 0..pieces {
-            let Some(piece) = self.piece(result.feet, motion, body, limits) else {
-                result.blocked = true;
-                break;
-            };
-            result.blocked |= piece.blocked;
-            result.ground_normal = piece.ground_normal;
-            if piece.blocked && piece.feet == result.feet {
-                break;
-            }
-            result.feet = piece.feet;
-        }
-        result
+        self.tiles().step(feet, along, body, limits)
     }
 
-    /// A file knows what stands within the border of where it is asked: a longer piece of a way
-    /// could pass a wall.
-    fn longest_piece(&self, body: BodySize) -> f32 {
-        self.border_units - body.radius_m - BEYOND_THE_BODY
-    }
-
-    /// As `SolidMesh::step_in_air`, over the ground: each piece of the flight is asked of what
-    /// answers at the feet. An unindexed cell is empty air. A cell that is
-    /// still loading has geometry we cannot safely cross yet.
     pub(super) fn step_in_air(
         &self,
         feet: Vec3,
@@ -504,104 +469,16 @@ impl Ground {
         body: BodySize,
         limits: StepLimits,
     ) -> Option<Flown> {
-        let longest = self.longest_piece(body);
-        if longest < SHORTEST_PIECE {
-            return None;
-        }
-        let mut left_s = seconds;
-        let (mut met_wall, mut met_roof) = (false, false);
-        let mut from = (feet, velocity);
-        loop {
-            let (feet, velocity) = from;
-            // A slope turns up to the whole speed of the fall into level speed.
-            let fastest = velocity.xz().length() + velocity.y.abs() + gravity.abs() * left_s;
-            let pieces = (fastest * left_s / longest).ceil().max(1.);
-            let piece_s = left_s / pieces;
-            let fly = |velocity| self.air_piece(feet, velocity, gravity, piece_s, body, limits);
-            let flown = fly(velocity).or_else(|| {
-                met_wall = true;
-                fly(Vec3::Y * velocity.y)
-            })?;
-            met_wall |= flown.met_wall;
-            met_roof |= flown.met_roof;
-            left_s = if pieces > 1. { left_s - piece_s } else { 0. };
-            if left_s <= 0. || matches!(flown.support, Support::Floor { .. }) {
-                return Some(Flown {
-                    met_wall,
-                    met_roof,
-                    seconds_left: flown.seconds_left + left_s,
-                    ..flown
-                });
-            }
-            from = (flown.feet, flown.velocity);
-        }
+        self.tiles()
+            .step_in_air(feet, velocity, gravity, seconds, body, limits)
     }
 
-    /// Each piece is shorter than the tile overlap. When re-entering the
-    /// city from a void the destination mesh covers the whole sweep.
-    fn air_piece(
-        &self,
-        feet: Vec3,
-        velocity: Vec3,
-        gravity: f32,
-        seconds: f32,
-        body: BodySize,
-        limits: StepLimits,
-    ) -> Option<Flown> {
-        let mesh = match self.state_at(feet) {
-            GroundState::Held => self.mesh_under(feet)?,
-            GroundState::Coming | GroundState::Failed => return None,
-            GroundState::NotInCity => {
-                let change = Vec3::NEG_Y * gravity * seconds;
-                let end = feet + (velocity + 0.5 * change) * seconds;
-                if !end.is_finite() {
-                    return None;
-                }
-                if self.state_at(end) == GroundState::NotInCity {
-                    return Some(Flown {
-                        feet: end,
-                        velocity: velocity + change,
-                        support: Support::Air,
-                        met_wall: false,
-                        met_roof: false,
-                        seconds_left: 0.,
-                    });
-                }
-                self.mesh_under(end)?
-            }
-        };
-        mesh.step_in_air(feet, velocity, gravity, seconds, body, limits)
-            .filter(|flown| {
-                matches!(
-                    self.state_at(flown.feet),
-                    GroundState::Held | GroundState::NotInCity
-                )
-            })
-    }
-
-    fn piece(
-        &self,
-        feet: Vec3,
-        motion: Vec2,
-        body: BodySize,
-        limits: StepLimits,
-    ) -> Option<Stepped> {
-        let stepped = self.mesh_under(feet)?.step(feet, motion, body, limits);
-        self.mesh_under(stepped.feet).map(|_| stepped)
-    }
-
-    /// Whether the body fits here. Nobody fits where the ground is not held, nor a body that
-    /// reaches past what the cell knows.
     pub(super) fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
-        body.radius_m <= self.border_units
-            && self
-                .mesh_under(feet)
-                .is_some_and(|mesh| mesh.is_clear(feet, body))
+        self.tiles().is_clear(feet, body)
     }
 
-    /// As `SolidMesh::floor`, in what answers at `at`.
     pub(super) fn floor(&self, at: Vec3, up: f32, down: f32) -> Option<(f32, Vec3)> {
-        self.mesh_under(at)?.floor(at, up, down)
+        self.tiles().floor(at, up, down)
     }
 
     /// As `SolidMesh::ball_way`: the part of the way in the rooms' box is asked of the rooms, the
@@ -641,19 +518,35 @@ impl Ground {
     }
 
     fn way_among_cells(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
-        self.held
+        let meshes = self
+            .held
             .iter()
-            .filter(|&(&tile, _)| tile != Tile::Rooms)
-            .map(|(_, held)| held.mesh.ball_way(from, to, radius))
-            .fold(1.0, f32::min)
+            .filter_map(|(&tile, held)| (tile != Tile::Rooms).then_some(&held.mesh));
+        SolidMesh::ball_way_among(meshes, from, to, radius)
+    }
+
+    fn tile_status(&self, at: Vec3) -> TileStatus<'_> {
+        let Some(tile) = self.tile_of(at) else {
+            return TileStatus::Outside;
+        };
+        // A failed refresh leaves the previous mesh in service.
+        if let Some(held) = self.held.get(&tile) {
+            TileStatus::Ready(&held.mesh)
+        } else if self.failed.contains(&tile) {
+            TileStatus::Failed
+        } else if self.sources.contains_key(&tile) {
+            TileStatus::Loading
+        } else {
+            TileStatus::Outside
+        }
     }
 
     pub(super) fn state_at(&self, at: Vec3) -> GroundState {
-        match self.tile_of(at) {
-            Some(tile) if self.held.contains_key(&tile) => GroundState::Held,
-            Some(tile) if self.failed.contains(&tile) => GroundState::Failed,
-            Some(tile) if self.sources.contains_key(&tile) => GroundState::Coming,
-            _ => GroundState::NotInCity,
+        match self.tile_status(at) {
+            TileStatus::Ready(_) => GroundState::Held,
+            TileStatus::Loading => GroundState::Coming,
+            TileStatus::Failed => GroundState::Failed,
+            TileStatus::Outside => GroundState::NotInCity,
         }
     }
 
@@ -685,10 +578,6 @@ impl Ground {
         } else {
             Tile::Cell(cell)
         })
-    }
-
-    fn mesh_under(&self, at: Vec3) -> Option<&SolidMesh> {
-        Some(&self.held.get(&self.tile_of(at)?)?.mesh)
     }
 
     /// The replacement tile begins in front of the glass, where the two
