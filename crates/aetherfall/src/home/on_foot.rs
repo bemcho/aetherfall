@@ -1,5 +1,6 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
 mod climb;
+pub(super) mod compass_doors;
 mod crawl;
 mod edge;
 mod eye;
@@ -233,6 +234,7 @@ pub(super) fn add(app: &mut App) {
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     ragdoll::add(app);
     rooms::add(app);
+    compass_doors::add(app);
     great_hall::add(app);
 }
 
