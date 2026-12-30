@@ -190,7 +190,16 @@ fn grip_fit_clears_a_reachable_crest_above_the_hands() {
         (0.82, 2.56),
         (BACK, 2.56),
     ]);
-    climbs_from_the_front(&on, 2.56);
+    let w = climbs(&on, SHORT_OF_THE_FACE, 0.);
+    assert!(
+        (w.feet.y - 2.56).abs() < 0.01 && -w.feet.z >= FRONT + 0.82,
+        "{w:?}"
+    );
+    for side in [-0.14, 0.14] {
+        let sole = w.feet + Vec3::X * side;
+        let (height, normal) = on.floor(sole, 0.01, 0.01).unwrap();
+        assert!((height - 2.56).abs() < 0.01 && normal.y > 0.99);
+    }
 }
 
 #[test]

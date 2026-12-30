@@ -57,13 +57,13 @@ fn follow_elbow(
     pose[hand].rotation = (forearm_roll.inverse() * pose[hand].rotation).normalize();
 }
 
-/// The lip as the pose sees it, each point forward and up from the feet in
-/// real metres: the face plane for the body, and each palm's own, +x first.
+/// The lip in actor metres. The face is forward and up from the feet.
+/// Each hand has its own lateral, vertical and forward target, +x first.
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct Lips {
     pub edge: Vec2,
     pub crouch_m: f32,
-    pub hands: [Vec2; 2],
+    pub hands: [Vec3; 2],
 }
 
 impl Skin {
@@ -101,7 +101,7 @@ impl Skin {
         for (i, (arm, leg)) in rig.arms.into_iter().zip(rig.legs).enumerate() {
             let sign = if i == 0 { 1. } else { -1. };
             let lip = lips.hands[i];
-            let wrist = Vec3::new(sign * reach.half_m, lip.y + reach.glove_m, lip.x - 0.045);
+            let wrist = Vec3::new(lip.x, lip.y + reach.glove_m, lip.z - 0.045);
             self.grip_hand(local, arm, wrist, sign, weight, phase);
             let boot = self.joint(&self.bind, leg[2]);
             let stride = if i == 0 {
