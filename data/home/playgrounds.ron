@@ -1,0 +1,127 @@
+// Where the city's children play, and how each gets to the swings, seesaws and roundabouts beside
+// them. Each group is one grown person who watches and some children. They stay here: nobody else
+// comes within 15 city units of the place where they stand, so they meet no one on the ways of
+// `streets.ron`. Places are east and south in city units, 3 of which are one real metre; times are
+// seconds of the walk clock.
+//
+// A child goes from the group along `way` to its gate, which is outside all that the piece sweeps.
+// It waits there until the piece is calm, goes on along `lane` and from its end straight to where
+// one gets on. The children of a play go together, each on its own seat, one shortly after the other
+// in the order written: whoever has the farther seat goes first, so nobody passes one who waits.
+// They come back in the opposite order. A `side: Opposite` gets on from the other side of a seesaw
+// than the piece itself names, because the ways lie there.
+//
+// A roundabout may stop at any angle. Round it the children go on a circle `walk` from its middle,
+// inside `open`: from one angle to the other, in degrees from east towards south. Outside it there
+// is no room to stand, and nobody gets on or off there.
+//
+// Places and gates measured on city r22 by reports/playground-visits/ways.py, every way
+// checked by plan_check.py there. The roundabout 05-P2-1 has no group:
+// the walk map has no ground within 18 units of it.
+(
+    // How long a group stays together between two visits to a piece.
+    rests_s: (12, 40),
+    rides_s: (20, 60),
+    // Whoever waits longer than this for a piece to be calm goes back.
+    patience_s: 25,
+    groups: [
+        (
+            name: "seesaw on the square",
+            at: (43.5, 133.5),
+            children: 2,
+            plays: [
+                Seesaw([
+                    (piece: "02-P4-1", seat: 1, way: [(53.5, 132.5)]),
+                    (
+                        piece: "02-P4-1",
+                        seat: 0,
+                        side: Opposite,
+                        way: [(43.5, 129.5), (44.5, 127.5), (47.5, 126.5)],
+                    ),
+                ]),
+            ],
+        ),
+        (
+            name: "swings in the west garden",
+            at: (-110.5, 138.5),
+            children: 3,
+            plays: [
+                Swings([
+                    (piece: "04-P1-1 east", seat: 0, way: [(-113.5, 135.5)], lane: [(-113.5, 129.1)]),
+                    (piece: "04-P1-1 west", seat: 0, way: [(-113.5, 137.5)], lane: [(-113.5, 132.0)]),
+                ]),
+            ],
+        ),
+        (
+            name: "roundabout in the west garden",
+            at: (-85.5, 110.5),
+            children: 3,
+            plays: [
+                Roundabout((
+                    piece: "04-P2-1",
+                    middle: (-93.5, 110.5),
+                    walk: 5.4,
+                    open: (-45, 200),
+                    ways: [[(-88.3, 109.1)], [(-88.3, 111.9)]],
+                )),
+            ],
+        ),
+        (
+            name: "roundabout in the east",
+            at: (223.5, -87.5),
+            children: 2,
+            plays: [
+                Roundabout((
+                    piece: "10-P2-1",
+                    middle: (215.5, -87.5),
+                    walk: 5.4,
+                    open: (-45, 165),
+                    ways: [[(220.7, -88.9)], [(220.7, -86.1)]],
+                )),
+            ],
+        ),
+        (
+            name: "swings and seesaw in the east",
+            at: (302.5, 19.5),
+            children: 3,
+            plays: [
+                Swings([
+                    (piece: "11-P1-1 west", seat: 0, way: [(301.5, 15.5), (300.5, 7.5), (299.5, 6.5), (294.06, 5.5)]),
+                    (piece: "11-P1-1 east", seat: 0, way: [(301.5, 15.5), (300.5, 7.5), (299.5, 6.5), (296.94, 5.5)]),
+                ]),
+                Seesaw([
+                    (piece: "11-P4-1", seat: 0, side: Opposite, way: [(293.5, 22.5)]),
+                    (piece: "11-P4-1", seat: 1, side: Opposite, way: [(299.5, 22.5)]),
+                ]),
+            ],
+        ),
+        (
+            name: "swings in the north-west field",
+            at: (-324.5, -272.5),
+            children: 2,
+            plays: [
+                Swings([
+                    (piece: "13-P1-1 west", seat: 0, way: [(-322.5, -268.5)]),
+                    (piece: "13-P1-1 east", seat: 0, way: [(-322.5, -270.5)]),
+                ]),
+            ],
+        ),
+        (
+            name: "seesaw in the yard",
+            at: (-314.5, -89.5),
+            children: 2,
+            plays: [
+                Seesaw([
+                    (
+                        piece: "yard-court-P4",
+                        seat: 1,
+                        side: Opposite,
+                        way: [(-314.5, -92.5), (-311.5, -97.5)],
+                        lane: [(-310.6, -98.5), (-310.6, -104.0)],
+                    ),
+                    (piece: "yard-court-P4", seat: 0, side: Opposite, way: [(-312.8, -94.0)]),
+                ]),
+            ],
+        ),
+    ],
+)
