@@ -125,8 +125,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Startup diagnostics
 
-- [ ] **[DF-orc-1] Identify the installed game in the startup log.** S. Owner, 30 December. As soon as logging starts, print the game version, full Git commit used to build the executable, build profile, OS, CPU architecture and whether `walk-ragdoll` is enabled. For a build from main this is the exact main commit. Include the city release that actually loads, or say when it is unavailable. Reuse Bevy's GPU and graphics backend log. Keep the new lines free of usernames, local paths and machine IDs.
-  Use the same build revision for startup and captures (`AETHERFALL_REVISION` in `crates/aetherfall/src/capture.rs`). Cover both installers, local builds and the build queue. Mark local edits as dirty and use `unknown` when the revision cannot be determined. Check that rebuilding after a commit updates the hash and that moving the old executable outside the checkout still reports its original hash without Git installed.
+- [ ] **[DF-orc-1] Identify the installed game in the startup log.** S. Owner, 30 December. As soon as logging starts, print the game version, full Git commit used to build the executable, build profile, OS, CPU architecture and whether `walk-ragdoll` is enabled. For a build from main this is the exact main commit. Reuse Bevy's GPU and graphics backend log. Keep new lines free of usernames, local paths and machine IDs.
+  Once the city is checked in Home or the preview, log its release name and whether it loaded. Preserve the existing readiness lines used by the walks. Set `AETHERFALL_REVISION` at build time for startup, captures and slow-spot reports. Both installers, local builds and the build queue need the same result.
+  Test a linked worktree, detached queue snapshot, local edits marked dirty, and a source copy without Git metadata even inside another repository. Use `unknown` when the revision cannot be determined. Rebuilding after a commit should update the hash. Moving an older executable outside the checkout should preserve its original hash without Git installed.
 
 ### The second topic's screens, what stays open (agent4, 24/12/2026)
 
