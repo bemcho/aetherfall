@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use serde::Deserialize;
 
-use super::{Activity, AreaLife, Gait, LifeState, Moment, Role, Side, StreetLife, Talk, WalkerId};
+use super::{
+    Activity, AreaLife, Gait, LifeState, Moment, Party, Planner, Role, Side, Stood, StreetLife,
+    TRIPS_LOOKED_AT, Talk, Walker, WalkerId,
+};
 use crate::home::{
     crowd::{StopKind, walker_altitude_m},
     layout::TableLayout,
@@ -64,7 +67,69 @@ struct HouseRoute {
     inside_wait: usize,
     body: [f32; 2],
     last_visit: Option<(WalkerId, u64)>,
+    completed: bool,
     visitor: Option<Visitor>,
+}
+
+impl HouseRoute {
+    fn admits(&self, party: &Party, walker: &Walker, shown: &[bool], index: usize) -> bool {
+        shown
+            .get(self.first_party + index)
+            .copied()
+            .unwrap_or(false)
+            && party.band.companions.len() == 1
+            && walker.role == Role::Adult
+            && walker.reach_m <= self.body[0]
+            && walker.height_m <= self.body[1]
+    }
+
+    /// Use the ordinary street planner for a first visit. Only the destination is chosen here.
+    fn plan_first_visit(&self, area: &mut AreaLife, index: usize, shown: &[bool]) -> bool {
+        let party = &area.parties[index];
+        let walker = &area.residents[party.first_person];
+        if !self.admits(party, walker, shown, index) {
+            return false;
+        }
+        let departs_s = party.trip.over_s();
+        let origin = party.trip.destination;
+        if origin == self.stop || area.taken_stops(index, departs_s).contains(&self.stop) {
+            return false;
+        }
+        let taken = (0..area.town.streets.stops.len())
+            .filter(|&stop| stop != self.stop)
+            .collect();
+        let stood = Stood {
+            facings: vec![party.trip.standing_facing(0)],
+            on_the_bench: party.trip.bench_place(0).copied().map(|place| vec![place]),
+            sits: party.trip.activity == Activity::Sit,
+        };
+        let planner = Planner {
+            town: &area.town,
+            band: &party.band,
+        };
+        let first = party.waited * TRIPS_LOOKED_AT;
+        let trip = (first..first + TRIPS_LOOKED_AT)
+            .map_while(|look| {
+                planner.plan(
+                    party.trip.number + 1,
+                    look,
+                    origin,
+                    departs_s,
+                    &taken,
+                    Some(&stood),
+                )
+            })
+            .find(|trip| area.route_is_free(index, trip, departs_s));
+        let Some(mut trip) = trip else {
+            return false;
+        };
+        // Someone who comes here to visit stops at the berth before walking to the house.
+        trip.activity = Activity::Stand;
+        let party = &mut area.parties[index];
+        party.trip = trip;
+        party.waited = 0;
+        true
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +168,7 @@ pub(super) struct HouseVisits {
     routes: Vec<HouseRoute>,
     clock_s: f32,
     occupied: Vec<bool>,
+    first_visits: Vec<Option<usize>>,
 }
 
 impl HouseVisits {
@@ -150,6 +216,7 @@ impl HouseVisits {
                     inside_wait: route.inside_wait,
                     body: route.body,
                     last_visit: None,
+                    completed: false,
                     visitor: None,
                 })
             })
@@ -158,6 +225,7 @@ impl HouseVisits {
             routes,
             clock_s: 0.0,
             occupied: vec![false; areas.len()],
+            first_visits: vec![None; areas.len()],
         }
     }
 
@@ -180,13 +248,36 @@ impl HouseVisits {
         can_leave: impl Fn(WalkerId, Moment) -> bool,
         mut door: impl FnMut(u16, bool) -> DoorPassage,
     ) {
+        if self.routes.is_empty() {
+            return;
+        }
         let elapsed_s = (clock_s - self.clock_s).max(0.0);
         self.clock_s = clock_s;
         self.occupied.fill(false);
         for route in self.routes.iter().filter(|route| route.visitor.is_some()) {
             self.occupied[route.area] = true;
         }
-        for route in &mut self.routes {
+        self.first_visits.fill(None);
+        for (index, route) in self.routes.iter().enumerate() {
+            let first = &mut self.first_visits[route.area];
+            if first.is_some()
+                || route.completed
+                || !self
+                    .routes
+                    .iter()
+                    .any(|other| other.area == route.area && other.completed)
+                || door(route.door, false) == DoorPassage::Missing
+            {
+                continue;
+            }
+            let area = &areas[route.area];
+            if area.parties.iter().enumerate().any(|(index, party)| {
+                route.admits(party, &area.residents[party.first_person], shown, index)
+            }) {
+                *first = Some(index);
+            }
+        }
+        for (route_index, route) in self.routes.iter_mut().enumerate() {
             let area = &mut areas[route.area];
             if let Some(mut visit) = route.visitor.take() {
                 let was_held = visit.holds_door(route);
@@ -199,13 +290,16 @@ impl HouseVisits {
                 // closed or temporarily unavailable door can never make the walker skip home.
                 let trip = &mut area.parties[visit.party].trip;
                 trip.ends_s = trip.ends_s.max(clock_s - trip.departs_s + RETURN_STAY_S);
-                if !finished {
+                if finished {
+                    route.completed |= visit.room_left_s == 0.0;
+                } else {
                     route.visitor = Some(visit);
                 }
                 continue;
             }
             if elapsed_s == 0.0
                 || self.occupied[route.area]
+                || self.first_visits[route.area].is_some_and(|first| first != route_index)
                 || door(route.door, false) == DoorPassage::Missing
             {
                 continue;
@@ -219,14 +313,7 @@ impl HouseVisits {
                     || trip.number == 0
                     || clock_s < trip.departs_s + trip.closed_s
                     || clock_s >= trip.over_s()
-                    || !shown
-                        .get(route.first_party + index)
-                        .copied()
-                        .unwrap_or(false)
-                    || party.band.companions.len() != 1
-                    || walker.role != Role::Adult
-                    || walker.reach_m > route.body[0]
-                    || walker.height_m > route.body[1]
+                    || !route.admits(party, walker, shown, index)
                     || route.last_visit == Some((walker.id, trip.number))
                 {
                     return None;
@@ -259,6 +346,21 @@ impl HouseVisits {
                     speed: 0.0,
                     started_s: clock_s,
                 });
+            }
+        }
+        // Give each available house its first turn before this area takes repeat visits. Plan
+        // at the usual departure time, in the same order as AreaLife::advance.
+        for (area_index, area) in areas.iter_mut().enumerate() {
+            let Some(first) = self.first_visits[area_index] else {
+                continue;
+            };
+            if self.occupied[area_index] {
+                continue;
+            }
+            while let Some(party) = area.first_to_finish_by(clock_s) {
+                if !self.routes[first].plan_first_visit(area, party, shown) {
+                    area.go_on(party);
+                }
             }
         }
     }
@@ -346,7 +448,7 @@ impl Visitor {
                     && self.feet == route.points[route.outside_wait]))
         {
             self.phase = Phase::Leaving;
-            self.next -= 1;
+            self.next = self.next.min(route.outside_wait) - 1;
         }
         if self.phase == Phase::Inside {
             let staying_s = self.room_left_s.min(elapsed_s);
@@ -468,6 +570,7 @@ mod tests {
             inside_wait: 3,
             body: [0.25, 1.0],
             last_visit: None,
+            completed: false,
             visitor: None,
         }
     }
@@ -527,6 +630,13 @@ mod tests {
         assert!(!visitor.advance(&route, 1.5, DoorPassage::Waiting, None));
         assert!(visitor.advance(&route, 1.5, DoorPassage::Missing, None));
         assert_eq!(visitor.feet, visitor.home);
+
+        let mut visitor = self::visitor();
+        assert!(!visitor.advance(&route, 0.75, DoorPassage::Waiting, None));
+        assert!(!visitor.advance(&route, 0.25, DoorPassage::Missing, None));
+        assert_eq!(visitor.feet, Vec3::new(0.5, 0.0, 0.0));
+        assert!(visitor.advance(&route, 0.5, DoorPassage::Missing, None));
+        assert_eq!(visitor.feet, visitor.home);
     }
 
     #[test]
@@ -559,6 +669,22 @@ mod tests {
             "every route binds a berth"
         );
         let shown: Vec<_> = streets.parties_among(residents.people).collect();
+        for route in &streets.visits.routes {
+            let area = &streets.areas[route.area];
+            assert!(
+                area.parties
+                    .iter()
+                    .enumerate()
+                    .any(|(index, party)| route.admits(
+                        party,
+                        &area.residents[party.first_person],
+                        &shown,
+                        index,
+                    )),
+                "door {} must admit an existing solo resident",
+                route.door,
+            );
+        }
         let mut rooms = BTreeSet::new();
         let mut returned = BTreeSet::new();
         for frame in 1..=6_000 {
