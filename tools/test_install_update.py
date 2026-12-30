@@ -42,6 +42,108 @@ class IncrementalInstall(Installation):
         return subprocess.run(["sh", self.checkout / "tools/install_city.sh", archive],
                               env=self.environment, capture_output=True, text=True, timeout=15)
 
+    def publish_update_only(self):
+        """Only the old release has a full archive on the server."""
+        base = self.scratch / "aetherfall-city-r8.zip"
+        with zipfile.ZipFile(base, "w") as archive:
+            for name, blob in contents(self.old).items():
+                archive.writestr(f"{self.old.name}/{name}", blob)
+        data = base.read_bytes()
+        self.write_list(self.checkout, [(base.name, data)])
+        with (self.checkout / "tools/city_archive.txt").open("a") as out:
+            out.write(f"base-release {self.old.name}\nbase-unpacked-bytes 4500\n")
+        self.server.files = {base.name: data, self.patch.name: self.patch.read_bytes()}
+        return base
+
+    def test_fresh_home_can_use_an_earlier_full_zip_and_one_update(self):
+        base = self.publish_update_only()
+        shutil.rmtree(self.old)
+        self.assert_done(self.install())
+        self.assertCountEqual(self.server.requests, [(self.patch.name, None), (base.name, None)])
+        self.assertEqual(contents(self.city), contents(self.new))
+        self.assertFalse(self.old.exists())
+        self.assertFalse(list(self.data.glob(".install-city.*")))
+        self.assert_done(self.install())
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_an_installed_base_needs_no_full_download(self):
+        self.publish_update_only()
+        before = contents(self.old)
+        self.assert_done(self.install())
+        self.assertEqual(self.server.requests, [(self.patch.name, None)])
+        self.assertEqual(contents(self.city), contents(self.new))
+        self.assertEqual(contents(self.old), before)
+
+    def test_existing_base_zip_pieces_are_joined_without_a_second_full_download(self):
+        base = self.publish_update_only()
+        data = base.read_bytes()
+        shutil.rmtree(self.old)
+        first, second = base.name + ".1", base.name + ".2"
+        half = len(data) // 2
+        self.write_list(self.checkout, [(base.name, data), (first, data[:half]), (second, data[half:])])
+        with (self.checkout / "tools/city_archive.txt").open("a") as out:
+            out.write(f"base-release {self.old.name}\nbase-unpacked-bytes 4500\n")
+        self.download.parent.mkdir()
+        (self.download.parent / first).write_bytes(data[:half])
+        self.server.files[second] = data[half:]
+        del self.server.files[base.name]
+        self.assert_done(self.install())
+        self.assertEqual(self.server.requests, [(self.patch.name, None), (second, None)])
+        self.assertEqual(contents(self.city), contents(self.new))
+        self.assertFalse(self.old.exists())
+
+    def test_bad_base_metadata_never_downloads_or_touches_the_old_city(self):
+        self.publish_update_only()
+        old = contents(self.old)
+        listing = self.checkout / "tools/city_archive.txt"
+        before = listing.read_text()
+        for bad in (before.replace("4500", "0"),
+                    before.replace(self.old.name, RELEASE),
+                    before.replace(self.old.name, "../old"),
+                    before.replace("base-unpacked-bytes 4500\n", ""),
+                    before + f"base-release {self.old.name}\n",
+                    before.replace("aetherfall-city-r8.zip", "aetherfall-city-r7.zip")):
+            with self.subTest(bad=bad):
+                listing.write_text(bad)
+                run = self.install()
+                self.assertNotEqual(run.code, 0)
+                self.assertEqual(self.server.requests, [])
+                self.assertFalse(self.city.exists())
+                self.assertEqual(contents(self.old), old)
+
+    def test_damaged_base_uses_clean_zip_without_repairing_old_files(self):
+        base = self.publish_update_only()
+        (self.old / "city/table city.ron").write_bytes(b"edited")
+        before = contents(self.old)
+        self.assert_done(self.install())
+        self.assertCountEqual(self.server.requests, [(self.patch.name, None), (base.name, None)])
+        self.assertEqual(contents(self.old), before)
+        self.assertEqual(contents(self.city), contents(self.new))
+
+    def test_manual_install_with_a_supplied_base_checks_its_digest(self):
+        base = self.publish_update_only()
+        shutil.rmtree(self.old)
+        command = ["sh", self.checkout / "tools/install_city.sh", self.patch, "--base-archive", base]
+        original = base.read_bytes()
+        base.write_bytes(original + b"bad")
+        run = subprocess.run(command, env=self.environment, text=True, capture_output=True, timeout=15)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("checksum", run.stderr)
+        self.assertFalse(self.city.exists())
+        base.write_bytes(original)
+        run = subprocess.run(command, env=self.environment, text=True, capture_output=True, timeout=15)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(contents(self.city), contents(self.new))
+        self.assertFalse(self.old.exists())
+
+    def test_missing_update_row_stops_before_a_full_download(self):
+        self.publish_update_only()
+        self.listing.unlink()
+        run = self.install()
+        self.assertNotEqual(run.code, 0)
+        self.assertFalse(self.city.exists())
+        self.assertEqual(self.server.requests, [])
+
     def test_only_the_update_is_downloaded_and_the_target_is_exact_and_independent(self):
         (self.old / "extra file").write_bytes(b"keep")
         before = contents(self.old)

@@ -3,7 +3,8 @@
 # Linux. Windows has tools/install_city.ps1.
 #   sh tools/install_city.sh [ARCHIVE]
 # Without ARCHIVE it takes the one that this version of the game needs from ~/Downloads.
-# --target prints the installation folder. --update prints a usable archive row, if any.
+# --target prints the installation folder. --update lists usable updates.
+# --base describes a release made from the previous full archive and one update.
 set -eu
 
 fail() {
@@ -66,7 +67,9 @@ update_for() {
     ' "$root/tools/city_updates.txt") || fail 'invalid city update list'
     while read -r previous file bytes digest; do
         [ -n "$previous" ] || continue
-        if [ -n "$1" ]; then
+        if [ -n "${2:-}" ]; then
+            [ "$previous" = "$2" ] || continue
+        elif [ -n "$1" ]; then
             [ "$file" = "$1" ] || continue
         else
             [ -d "$data/$previous" ] && [ ! -L "$data/$previous" ] || continue
@@ -75,6 +78,37 @@ update_for() {
     done <<EOF
 $updates
 EOF
+}
+
+base_update() {
+    info=$(awk '
+        { sub(/\r$/, "") }
+        $1 == "base-release" { if (NF != 2 || from != "") exit 1; from = $2 }
+        $1 == "base-unpacked-bytes" { if (NF != 2 || bytes != "") exit 1; bytes = $2 }
+        END {
+            if (from != "" || bytes != "") {
+                if (!from || bytes !~ /^[1-9][0-9]*$/) exit 1
+                print from, bytes
+            }
+        }
+    ' "$root/tools/city_archive.txt") || fail 'invalid base release'
+    [ -n "$info" ] || return 0
+    read -r from base_bytes <<EOF
+$info
+EOF
+    row=$(update_for "" "$from") || exit 1
+    [ -n "$row" ] || fail 'no matching update from the base release'
+    printf '%s %s\n' "$row" "$base_bytes"
+}
+
+check_archive() {
+    [ -f "$1" ] && [ "$(wc -c < "$1")" -eq "$2" ] || fail 'archive size or checksum mismatch'
+    if command -v shasum > /dev/null; then
+        actual=$(shasum -a 256 < "$1")
+    else
+        actual=$(sha256sum < "$1")
+    fi
+    [ "${actual%% *}" = "$3" ] || fail 'archive checksum mismatch'
 }
 
 # Exit 3 permits the outer installer to fetch the full pack. A failed
@@ -123,12 +157,22 @@ reuse_files() {
             src=$base/$part/$name
             [ -f "$src" ] || bad_base
             [ -d "${dest%/*}" ] || mkdir -p "${dest%/*}"
-            cp "$src" "$dest" || fail "could not copy $src"
+            if [ -n "$base_zip" ]; then
+                # This base lives only in our staging directory.
+                mv "$src" "$dest" || fail "could not move $src"
+            else
+                cp "$src" "$dest" || fail "could not copy $src"
+            fi
         done < "$list"
     done
 }
 
-[ "$#" -le 1 ] || fail 'usage: sh tools/install_city.sh [ARCHIVE | --target | --update]'
+base_zip=
+if [ "$#" -eq 3 ] && [ "$2" = --base-archive ] && [ -n "$3" ]; then
+    base_zip=$3
+elif [ "$#" -gt 1 ]; then
+    fail 'usage: sh tools/install_city.sh [ARCHIVE [--base-archive ZIP] | --target | --update | --base]'
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 release=$(release_of_the_game)
 [ -n "$release" ] || fail 'cannot read which city this version of the game needs'
@@ -141,6 +185,10 @@ if [ "${1:-}" = --target ]; then
 fi
 if [ "${1:-}" = --update ]; then
     update_for ""
+    exit 0
+fi
+if [ "${1:-}" = --base ]; then
+    base_update
     exit 0
 fi
 archive=${1:-"$HOME/Downloads/aetherfall-city-${release##*-}.zip"}
@@ -162,13 +210,22 @@ if [ -n "$update" ]; then
 $update
 EOF
     base=$data/$previous
-    if command -v shasum > /dev/null; then
-        actual=$(shasum -a 256 < "$archive")
-    else
-        actual=$(sha256sum < "$archive")
-    fi
-    [ "$(wc -c < "$archive")" -eq "$bytes" ] && [ "${actual%% *}" = "$digest" ] ||
-        fail 'city update size or checksum mismatch'
+    check_archive "$archive" "$bytes" "$digest"
+fi
+if [ -n "$base_zip" ]; then
+    info=$(base_update) || exit 1
+    [ -n "$update" ] && [ "${info% *}" = "$update" ] || fail 'wrong update for this base archive'
+    whole=$(awk '!/^#/ && NF == 3 { sub(/\r$/, ""); print; exit }' "$root/tools/city_archive.txt")
+    read -r file bytes digest <<EOF
+$whole
+EOF
+    [ "$file" = "aetherfall-city-${previous##*-}.zip" ] || fail 'wrong full archive for this base'
+    check_archive "$base_zip" "$bytes" "$digest"
+    base_files=$(unzip_file -Z1 "$base_zip") || fail 'cannot list the base archive'
+    printf '%s\n' "$base_files" | awk -v folder="$previous/" '
+        index($0, folder) != 1 || /(^|\/)\.\.?($|\/)|\/\/|\\/ || seen[$0]++ { exit 1 }
+    ' || fail 'unexpected path in base archive'
+    unset base_files
 fi
 listing=$(unzip_file -Z1 "$archive" 2> /dev/null) ||
     fail "cannot list $archive. Check the archive and install unzip with -Z1 support (Info-ZIP). On Debian and Ubuntu: sudo apt install unzip. On Alpine: apk add unzip"
@@ -219,6 +276,11 @@ if [ "${AETHERFALL_LOCK_HELD:-}" != "$lock" ]; then
 fi
 # Unpacked beside its final place, so that the last step is one rename.
 unpacked=$(trap '' HUP INT QUIT TERM; exec mktemp -d "$data/.install-city.XXXXXX")
+if [ -n "$base_zip" ]; then
+    base=$unpacked/$previous
+    printf 'install-city: unpacking base %s\n' "$base_zip"
+    unzip_file -q "$base_zip" -d "$unpacked" || fail 'could not unpack the base city'
+fi
 printf 'install-city: unpacking %s\n' "$archive"
 unzip_file -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
 chmod -R u+rwX "$unpacked"

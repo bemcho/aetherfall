@@ -1407,12 +1407,20 @@ class TheRepositorysList(unittest.TestCase):
     def setUp(self):
         lines = [line.split() for line in ARCHIVE_LIST.read_text().splitlines()
                  if line and not line.startswith("#")]
-        self.values = {line[0]: int(line[1]) for line in lines if len(line) == 2}
+        self.base = next((row[1] for row in lines if row[0] == "base-release"), None)
+        self.values = {row[0]: int(row[1]) for row in lines if len(row) == 2 and row[0] != "base-release"}
         self.files = [(line[0], int(line[1]), line[2]) for line in lines if len(line) == 3]
 
     def test_the_archive_belongs_to_the_release_that_the_game_pins(self):
         release = re.search(r'folder_in_data: "([^"/]+)/city"', CITY_SOURCE.read_text())[1]
-        self.assertEqual(self.files[0][0], f"aetherfall-city-{release.rsplit('-', 1)[1]}.zip")
+        source = self.base or release
+        self.assertEqual(self.files[0][0], f"aetherfall-city-{source.rsplit('-', 1)[1]}.zip")
+        if self.base:
+            self.assertNotEqual(source, release)
+            self.assertGreater(self.values["base-unpacked-bytes"], 0)
+            rows = (ROOT / "tools/city_updates.txt").read_text().splitlines()
+            updates = [row for row in rows if row.split()[:2] == [source, release]]
+            self.assertEqual(len(updates), 1)
 
     def test_native_defaults_include_every_game_feature(self):
         manifest = tomllib.loads((ROOT / "crates/aetherfall/Cargo.toml").read_text())
