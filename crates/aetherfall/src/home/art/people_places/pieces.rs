@@ -589,11 +589,8 @@ impl PlayPieces {
 }
 
 /// For whoever sits on the pieces.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the city's children take it up next")
-)]
 impl PlayPieces {
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests list them"))]
     pub(in crate::home) fn all(&self) -> impl Iterator<Item = (PieceId, PieceKind)> {
         let kinds = self.pieces.iter().map(|piece| piece.site.kind);
         (0..).map(PieceId).zip(kinds)
@@ -607,6 +604,7 @@ impl PlayPieces {
         u8::try_from(index).ok().map(PieceId)
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests list them"))]
     pub(in crate::home) fn seats(&self, piece: PieceId) -> impl Iterator<Item = SeatId> {
         let count = self.piece(piece).site.kind.seats().len();
         (0..count as u8).map(move |seat| SeatId { piece, seat })
