@@ -287,10 +287,15 @@ fn a_running_jump_along_the_wall_keeps_its_sideways_momentum() {
     }
 }
 
-#[test]
-fn focus_and_menu_hold_the_grip_and_resume_needs_a_fresh_jump() {
-    let scratch = Scratch::new("foot-grip-paused");
-    let (mut app, win) = trial(&scratch);
+fn resume_at_grip(scratch: &Scratch, manual: bool) -> (App, (Vec3, Posture)) {
+    let (mut app, win) = trial(scratch);
+    if manual {
+        app.world_mut().write_message(gt_settings::SetGameValue {
+            key: "climbing".into(),
+            value: "manual".into(),
+        });
+        app.update();
+    }
     begin(&mut app);
     let on = stone(&obstacle(2.28, 3., 0.));
     let w = jump_at(&on, 60, true, false);
@@ -318,9 +323,32 @@ fn focus_and_menu_hold_the_grip_and_resume_needs_a_fresh_jump() {
     key(&mut app, KeyCode::Space, Released);
     app.update();
     assert_eq!((feet(&app), posture(&app)), mark);
+    (app, mark)
+}
+
+#[test]
+fn focus_and_menu_hold_the_grip_and_resume_needs_a_fresh_jump() {
+    let scratch = Scratch::new("foot-grip-paused");
+    let (mut app, mark) = resume_at_grip(&scratch, true);
     tap(&mut app, KeyCode::Space);
     assert!(is_in_the_air(&app));
     assert!(feet(&app).z > mark.0.z);
+}
+
+#[test]
+fn automatic_climbing_waits_for_a_fresh_tap_after_focus_and_menu() {
+    let scratch = Scratch::new("foot-automatic-paused");
+    let (mut app, mark) = resume_at_grip(&scratch, false);
+    tap(&mut app, KeyCode::Space);
+    assert!(matches!(posture(&app), Posture::Climbing(c) if !c.hanging()));
+    for _ in 0..180 {
+        if posture(&app) == Posture::Standing {
+            break;
+        }
+        app.update();
+    }
+    assert_eq!(posture(&app), Posture::Standing);
+    assert!(feet(&app).z < mark.0.z && (feet(&app).y - 2.28).abs() < 0.01);
 }
 
 /// Owner, 30/12/2026: a thin wall is no place to stand, but a body can go over
