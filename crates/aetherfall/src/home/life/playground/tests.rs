@@ -5,10 +5,12 @@ use std::{
     f32::consts::{FRAC_PI_2, FRAC_PI_4},
 };
 
+use af_home::time::DayPhase;
+
 use super::{plan::PlayPlanError, shoves::Kind, *};
 use crate::home::{
     art::city::INSTALLED,
-    crowd::distance,
+    crowd::{TICKS_PER_PHASE, distance, visible_walkers},
     layout::builtin_table,
     walkers::{
         clothes::ClothesRules,
@@ -81,6 +83,16 @@ impl Stand {
             self.speed_rad_s *= -0.25;
         }
         self.fastest_seen = self.fastest_seen.max(self.speed_rad_s.abs());
+    }
+
+    /// Somebody keeps a seesaw rocking from end to end. It is slow for a moment at each.
+    fn rock(&mut self, speed_rad_s: f32) {
+        let is_at_an_end = self.angle.abs() > 0.16;
+        self.speed_rad_s = if is_at_an_end {
+            speed_rad_s.copysign(-self.angle)
+        } else {
+            speed_rad_s.copysign(self.speed_rad_s)
+        };
     }
 
     /// `[x, z]` of the piece's own frame over the map.
@@ -377,7 +389,7 @@ fn whoever_waits_too_long_for_a_piece_goes_back_and_leaves_it_free() {
     let seesaw = afternoon.piece_named("02-P4-1");
     let is_held = |afternoon: &Afternoon| afternoon.stands.0[seesaw.0].holders[0].is_some();
     let keep_it_going = |afternoon: &mut Afternoon| {
-        afternoon.stands.0[seesaw.0].speed_rad_s = 0.5;
+        afternoon.stands.0[seesaw.0].rock(0.5);
         afternoon.next_picture();
         let mut walkers = afternoon.playgrounds.walkers();
         let rides = walkers.any(|one| {
@@ -433,6 +445,29 @@ fn the_groups_come_after_everybody_and_move_nobody_of_the_streets() {
     let by_night: Vec<bool> = both.parties_among(residents.people / 5).collect();
     assert_eq!(by_day[parties..], [true; 8]);
     assert_eq!(by_night[parties..], [false; 8]);
+}
+
+/// Of the 60 people that the city counts by default, 54 or 60 are out by day and 12 at night.
+#[test]
+fn with_the_people_there_are_by_default_all_groups_are_out_by_day_and_none_at_night() {
+    let table = builtin_table();
+    let residents = ResidentRules::as_written();
+    let streets =
+        StreetLife::of(&table, &residents).with_playgrounds(PlayPlan::shipped(), &residents);
+    let crowding = residents.crowding(table.walkers.ramp_ticks);
+    for (phase, people, are_out) in [
+        (DayPhase::Dawn, 60, true),
+        (DayPhase::Work, 54, true),
+        (DayPhase::Commons, 60, true),
+        (DayPhase::Night, 12, false),
+    ] {
+        // Its last tick: by then the number has gone over from the phase before.
+        let shown = visible_walkers(&crowding, phase, TICKS_PER_PHASE - 1);
+        assert_eq!(shown, people, "{phase:?}");
+        let parties: Vec<bool> = streets.parties_among(shown).collect();
+        let groups = &parties[parties.len() - 8..];
+        assert_eq!(groups, [are_out; 8], "{phase:?}");
+    }
 }
 
 /// A new city can have another floor there. Measure it again before the name changes.
