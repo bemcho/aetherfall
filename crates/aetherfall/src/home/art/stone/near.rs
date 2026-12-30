@@ -199,15 +199,17 @@ type Restless = (
     )>,
 );
 
+type Wearers<'w, 's> = Query<'w, 's, Wearer, Without<MeshMaterial3d<StandardMaterial>>>;
+
 /// Gives each mesh with a material for each reach the one of its own, and writes only to those that
 /// change. While neither the joints nor the grain are drawn all three show the same, and the meshes
 /// keep what they wear.
 fn wear_by_nearness(
     look: Look,
     known: Res<KnownMeshes>,
-    restless: Query<(), Restless>,
     mut cameras: ActiveEyes,
-    mut wearers: Query<Wearer, Without<MeshMaterial3d<StandardMaterial>>>,
+    // Added reads the material's change tick. Finish that query before writing it.
+    mut pieces: ParamSet<(Query<(), Restless>, Wearers)>,
     mut lost_bounds: RemovedComponents<Aabb>,
     mut nearby: Local<Neighborhood>,
 ) {
@@ -219,10 +221,9 @@ fn wear_by_nearness(
         nearby.pieces.clear();
         return;
     }
-    let changed = look.close_detail_switched()
-        || known.is_changed()
-        || !restless.is_empty()
-        || lost_bounds.read().any(|entity| wearers.contains(entity));
+    let changed = look.close_detail_switched() || known.is_changed() || !pieces.p0().is_empty();
+    let mut wearers = pieces.p1();
+    let changed = changed || lost_bounds.read().any(|entity| wearers.contains(entity));
     if !changed && eyes == previous && !nearby.eyes.is_empty() {
         return;
     }
@@ -446,6 +447,22 @@ pub(super) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn reattaching_a_material_rechecks_the_piece_even_with_a_stationary_camera() {
+        let (mut app, piece, _) = scene(&[ENDING_AT_TEN], before_it(-80.0));
+        let materials = app.world().get::<ReachMaterials>(piece).unwrap().clone();
+        assert_eq!(stone_of(&app, piece), Some(materials.far.id()));
+        app.world_mut()
+            .entity_mut(piece)
+            .remove::<MeshMaterial3d<StoneMaterial>>();
+        app.update();
+        app.world_mut()
+            .entity_mut(piece)
+            .insert(MeshMaterial3d(materials.near));
+        app.update();
+        assert_eq!(stone_of(&app, piece), Some(materials.far.id()));
     }
 
     #[test]
