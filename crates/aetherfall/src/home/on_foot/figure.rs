@@ -20,6 +20,8 @@ use crate::home::people_shadow::ThrowsPeopleShadow;
 
 const MOVES: &str = "figures://m04-moves.glb";
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod surveyor;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 const TIDEWARDEN: &str = "walk-trial://Tidewarden-Bevy.glb";
 const WALK_RUN: &str = "figures://m04-walk-run.glb";
 const NATURAL_WALK: &str = "figures://m04-natural-walk.glb";
@@ -66,6 +68,8 @@ pub(super) fn register_tidewarden(app: &mut App) {
 }
 
 pub(super) fn add(app: &mut App) {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    surveyor::register(app);
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     if let Ok(code) = std::env::var("AETHERFALL_WALKER") {
         app.insert_resource(WalkerSkin(code));
