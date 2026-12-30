@@ -568,6 +568,7 @@ mod tests {
             area: Area::War,
             use_id: "PLA-2d.War".into(),
             day: 21,
+            bid: None,
         }];
         assert_eq!(summary_lines(&s)[2], "quiet say day 21 War PLA-2d.War");
     }

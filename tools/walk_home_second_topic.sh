@@ -12,6 +12,8 @@
 #   4. Season Tables: a new Month, Long Count named for the People and its battle surrendered, so
 #      that Ironcrown's Science use is built. Storm Salt begins on day 16 and is proved at the dusk
 #      of day 23; day 24 asks its event first, then the Quiet Say, and the clock runs on.
+# Each topic's Trial asks whether it is open to all (H3). Runs 1 and 3 open it, runs 2 and 4 keep it
+# closed, so the Quiet Say of run 3 shows Ironcrown's bid and that of run 4 shows none.
 # The click places were worked out from the layout code and seen in the shots they name on 24/12/2026.
 # Each names the picture that settles it, and every click has a log line that fails a miss.
 set -eu
@@ -99,6 +101,19 @@ pick_up() {
         "$1" $((to_x - from_x)) $((to_y - from_y))
 }
 
+# The steps that answer the Trial of discovery $1: arrow $2 picks (Left opens it, Right keeps it
+# closed), Return sends the pick, and key $3 starts the clock that the card had paused.
+answer_trial() {
+    printf 'waitlog:PromptOpened\\(Trial\\s\\{\\sdiscovery:\\s"%s":60 sleep:1 shot:trial-%s' "$1" "$1"
+    printf ' key:%s:0.1 sleep:0.5 shot:trial-%s-picked key:Return:0.1' "$2" "$1"
+    printf ' waitlog:TrialChosen\\s\\{\\sdiscovery:\\s"%s":15 sleep:0.5 key:%s:0.1' "$1" "$3"
+}
+
+# Fails the walk unless game log $1 has the player's own answer $3 for the Trial of $2.
+require_trial_answer() {
+    require_text "$1" "TrialChosen { discovery: \"$2\", manner: $3, by_default: false }"
+}
+
 # A new Month up to the choice: the Start card, Return for Begin, and the open Tree wall.
 choice_steps='waitlog:Home\s0:\sPromptOpened\(StartCard\):30 sleep:1 shot:start-card'
 choice_steps="$choice_steps key:Return:0.1 sleep:1 $(tree_wall_pick_steps) sleep:0.5 shot:choice"
@@ -107,17 +122,21 @@ bench_1_works='BenchDay\s\{\sbench:\sBenchId\(0\)'
 prepare "$long_run"
 long_steps="$choice_steps $(pick_up "$long_count_card")"
 long_steps="$long_steps waitlog:$bench_1_works:20 shot:picked"
+long_steps="$long_steps $(answer_trial PLA-2c Left 0)"
 long_steps="$long_steps waitlog:ProjectDone\s.*PLA-2c:90 sleep:1 shot:tender"
 play "$long_run" "$long_steps" --new
 
 log="$(run_folder "$long_run")/game.log"
 require_text "$log" 'Research { discovery: "PLA-2c" }'
+require_trial_answer "$log" PLA-2c Open
+require_text "$log" 'TrustMoved { faction: Ironcrown, delta: 1 }'
 refuse_panics "$log"
 printf '%s: Long Count taken first, proved and at the Tender card\n' "$long_run"
 
 prepare "$salt_run"
 salt_steps="$choice_steps $(pick_up "$storm_salt_card")"
 salt_steps="$salt_steps waitlog:$bench_1_works:20 shot:picked"
+salt_steps="$salt_steps $(answer_trial PLA-2d Right 0)"
 salt_steps="$salt_steps waitlog:ProjectDone\s.*PLA-2d:90 sleep:1 shot:tender"
 salt_steps="$salt_steps at:$middle_seal drag:1:0:0:0.1 sleep:0.5 shot:sealed"
 salt_steps="$salt_steps at:$tender_confirm drag:1:0:0:0.1"
@@ -131,6 +150,7 @@ play "$salt_run" "$salt_steps" --new
 
 log="$(run_folder "$salt_run")/game.log"
 require_text "$log" 'Research { discovery: "PLA-2d" }'
+require_trial_answer "$log" PLA-2d Closed
 require_text "$log" 'TenderFiled { faction: Tidewardens, area: '
 refuse_panics "$log"
 printf '%s: Storm Salt taken first and filed, Long Count taken second\n' "$salt_run"
@@ -148,6 +168,8 @@ quiet_steps="$quiet_steps at:$bench_1_storm_salt drag:1:0:0:0.1 sleep:0.5 shot:s
 quiet_steps="$quiet_steps key:Return:0.1 sleep:1 key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 quiet_steps="$quiet_steps waitlog:Home\s4320:\sEventOpened\s:60 sleep:1"
 quiet_steps="$quiet_steps at:$pay_for_the_repair drag:1:0:0:0.1 waitlog:Home\s4321:\sEventAnswered\s:15"
+# Storm Salt's Trial is at the dawn of day 20 (tick 4560).
+quiet_steps="$quiet_steps key:equal:0.1 $(answer_trial PLA-2d Left equal)"
 quiet_steps="$quiet_steps waitlog:Home\s4740:\sBench\spanel\sreopened:60 sleep:1"
 quiet_steps="$quiet_steps key:Return:0.1 sleep:1 key:equal:0.1"
 quiet_steps="$quiet_steps waitlog:Home\s5520:\sEventOpened\s:60 sleep:1"
@@ -165,13 +187,15 @@ play "$quiet_run" "$quiet_steps" --continue
 
 log="$(run_folder "$quiet_run")/game.log"
 require_text "$log" 'Home 3601: loaded '
+require_trial_answer "$log" PLA-2d Open
 require_text "$log" 'PromptOpened(QuietSay { discovery: "PLA-2d" })'
 require_text "$log" 'QuietSayNamed { discovery: "PLA-2d", area: War }'
 refuse_panics "$log"
-printf '%s: Storm Salt proved second, the Quiet Say opened and named War\n' "$quiet_run"
+printf '%s: Storm Salt proved second, its open Trial drew a bid and War was named\n' "$quiet_run"
 
 prepare "$tables_run"
 tables_steps="$choice_steps $(pick_up "$long_count_card")"
+tables_steps="$tables_steps $(answer_trial PLA-2c Right 0)"
 tables_steps="$tables_steps waitlog:ProjectDone\s.*PLA-2c:90 sleep:1 shot:tender"
 tables_steps="$tables_steps at:$people_seal drag:1:0:0:0.1 sleep:0.5 at:$tender_confirm drag:1:0:0:0.1"
 tables_steps="$tables_steps waitlog:TenderFiled\s\{\sfaction:\sTidewardens:15 sleep:0.5 key:0:0.1"
@@ -191,7 +215,9 @@ tables_steps="$tables_steps shot:storm-salt-picked key:Return:0.1 sleep:1"
 tables_steps="$tables_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 tables_steps="$tables_steps waitlog:Home\s4320:\sEventOpened\s:60 sleep:1"
 tables_steps="$tables_steps at:$pay_for_the_repair drag:1:0:0:0.1 waitlog:Home\s4321:\sEventAnswered\s:15"
-# Bench 2's nets end on day 20 and Return starts them again; Storm Salt ends on day 23.
+# Storm Salt's Trial is at the dawn of day 20. Bench 2's nets end that dusk and Return starts them
+# again; Storm Salt ends on day 23.
+tables_steps="$tables_steps key:equal:0.1 $(answer_trial PLA-2d Right equal)"
 tables_steps="$tables_steps waitlog:Home\s4740:\sBench\spanel\sreopened:60 sleep:1"
 tables_steps="$tables_steps key:Return:0.1 sleep:1 key:equal:0.1"
 tables_steps="$tables_steps waitlog:Home\s5460:\sBench\spanel\sreopened:60 sleep:1"
@@ -203,6 +229,8 @@ tables_steps="$tables_steps waitlog:QuietSayNamed:15 waitlog:Home\s5580\shash\s:
 play "$tables_run" "$tables_steps" --new
 
 log="$(run_folder "$tables_run")/game.log"
+require_trial_answer "$log" PLA-2c Closed
+require_trial_answer "$log" PLA-2d Closed
 require_text "$log" 'UseBuilt { use_id: "PLA-2c.Science"'
 require_text "$log" 'Home 5520: PromptOpened(QuietSay { discovery: "PLA-2d" })'
 require_text "$log" 'QuietSayNamed { discovery: "PLA-2d", area: War }'

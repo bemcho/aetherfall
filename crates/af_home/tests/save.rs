@@ -578,6 +578,33 @@ fn a_save_is_refused_when_the_month_no_longer_researches_its_discovery() {
     );
 }
 
+/// The real two-topic Month before layout 10 had neither Trial choices nor a bid on its second use.
+#[test]
+fn a_layout_9_save_keeps_the_second_use_and_does_not_invent_a_bid() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saves_layout9/two_topics_test_pack.ron");
+    let builtin = HomeData::builtin().unwrap();
+    let save = read_save(&path).unwrap();
+    assert!(save.made_with_other_rules(&builtin));
+    let sim = HomeSim::from_save(builtin, save, Some(pack_of(&path)))
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let ledger = sim.ledger();
+    for topic in ["PLA-2c", "PLA-2d"] {
+        assert_eq!(
+            af_home::trial::manner_of(ledger, topic),
+            af_home::ledger::TrialManner::Closed
+        );
+    }
+    let [say] = ledger.quiet_says.as_slice() else {
+        panic!("layout 9 recorded one quiet use")
+    };
+    assert_eq!(say.discovery, "PLA-2d");
+    assert_eq!((say.area, say.day), (Area::War, 21));
+    assert_eq!(say.use_id, "PLA-2d.War");
+    assert_eq!(say.bid, None);
+    assert!(!say.refuses_the_bid());
+}
+
 /// The staged saves as layout 8 wrote them, copied before the rules of the second topic.
 #[test]
 fn a_layout_8_save_opens() {

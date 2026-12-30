@@ -30,8 +30,8 @@ umask 077
 fixture="$tree/data/home/saves/board_day8.ron"
 # From `af-headless home-rerecord --all` at home layout 9, whose Months were compared with the old
 # rules' day by day. Neither value comes from the game under test.
-fixture_sha=46eb34aa4328e60f5627aa066a3c52bc740d3ed51cc9f80c2b618bb7c96540c6
-digest=ff1ac78a6bc92b18
+fixture_sha=7417d753713bad9c0adbaf2d5b387002ed2f573dd52c47d111a82c426fd56a73
+digest=fc46364c22de369c
 # waitlog advances through the log. Also compare the entire event sequence below
 # so a skipped, repeated or incorrect stop cannot be hidden by a later match.
 steps=''

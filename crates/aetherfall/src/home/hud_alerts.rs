@@ -178,7 +178,7 @@ pub(crate) fn add(app: &mut App) {
 }
 
 /// Fill the alert list from the frame's events, one home step at a time: a step's events decide
-/// where its alerts stand. A named use answers the alert that asked for it.
+/// where its alerts stand. An answered card takes the alert that asked for it.
 fn collect_alerts(
     mut events: MessageReader<HomeEventMsg>,
     game: Res<HomeGame>,
@@ -194,8 +194,8 @@ fn collect_alerts(
             step.push(next.event.clone());
         }
         for event in step.iter() {
-            if let HomeEvent::QuietSayNamed { discovery, .. } = event {
-                take_the_answered_quiet_say(&mut alerts.0, discovery, &game.sim, &look);
+            if let Some(prompt) = prompt_answered_by(event) {
+                take_the_answered(&mut alerts.0, prompt, &game.sim, &look);
             }
             if let Some(alert) = alert_for(
                 event,
@@ -214,17 +214,24 @@ fn collect_alerts(
     }
 }
 
-/// Takes the alert that asked for `discovery`'s use off the list: the oldest one equal to what its
-/// prompt raises, as findings are named in the order they asked.
-fn take_the_answered_quiet_say(
-    alerts: &mut Alerts,
-    discovery: &str,
-    sim: &HomeSim,
-    look: &HomeLook,
-) {
-    let asked = HomeEvent::PromptOpened(Prompt::QuietSay {
-        discovery: discovery.to_owned(),
-    });
+/// The prompt that `event` answers, where the answer ends its alert.
+fn prompt_answered_by(event: &HomeEvent) -> Option<Prompt> {
+    match event {
+        HomeEvent::QuietSayNamed { discovery, .. } => Some(Prompt::QuietSay {
+            discovery: discovery.clone(),
+        }),
+        HomeEvent::TrialChosen { discovery, .. } => Some(Prompt::Trial {
+            discovery: discovery.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// Takes the alert that asked for `prompt`'s answer off the list: the oldest one that says what the
+/// prompt raises, as cards are answered in the order they asked. Its place may have moved since,
+/// with the Bench of a stopped topic.
+fn take_the_answered(alerts: &mut Alerts, prompt: Prompt, sim: &HomeSim, look: &HomeLook) {
+    let asked = HomeEvent::PromptOpened(prompt);
     let raised_on = |day| {
         alert_for(
             &asked,
@@ -239,7 +246,7 @@ fn take_the_answered_quiet_say(
     let answered = alerts
         .list()
         .iter()
-        .rposition(|alert| raised_on(alert.day).as_ref() == Some(alert));
+        .rposition(|alert| raised_on(alert.day).is_some_and(|raised| raised.text == alert.text));
     if let Some(index) = answered {
         alerts.take(index);
     }
@@ -859,7 +866,9 @@ mod tests {
     use af_home::{
         command::HomeEvent,
         ids::{BenchId, PlotId},
-        testkit::{Staged, staged},
+        ledger::TrialManner,
+        testkit::{Staged, act_accepted, run_to_tick, staged},
+        time::dusk_of,
     };
     use bevy::{ecs::message::MessageCursor, input::ButtonState};
 
@@ -874,6 +883,7 @@ mod tests {
             layout::builtin_table,
             pick::HomeSelection,
             texts,
+            trial_card::trial_homes::{LONG_COUNT, bid_sim, trial_sim},
         },
         tests::key,
         widgets::ui_fixtures::{header_of, window_named},
@@ -1161,6 +1171,75 @@ mod tests {
         assert_eq!(alert_words(&app), before[1..]);
         assert_eq!(count::<AlertButton>(&mut app), 1);
         assert_eq!(texts::<NotificationText>(&mut app), before[1..]);
+    }
+
+    fn raise(app: &mut App, events: Vec<HomeEvent>) {
+        let tick = app.world().resource::<HomeGame>().sim.tick();
+        for event in events {
+            app.world_mut().write_message(HomeEventMsg { tick, event });
+        }
+        app.update();
+        app.update();
+    }
+
+    #[test]
+    fn answering_the_trial_takes_its_alert_off_the_bar() {
+        let mut app = alert_app_on(trial_sim());
+        app.update();
+        let discovery = LONG_COUNT.to_owned();
+        let asked = Prompt::Trial {
+            discovery: discovery.clone(),
+        };
+        raise(&mut app, vec![HomeEvent::PromptOpened(asked)]);
+        assert_eq!(alert_words(&app), ["A Trial asks: open or closed, day 5"]);
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        assert_eq!(alerts[0].place, Some(Place::BenchHall(BenchId(0))));
+
+        let chosen = HomeEvent::TrialChosen {
+            discovery,
+            manner: TrialManner::Closed,
+            by_default: true,
+        };
+        raise(&mut app, vec![chosen]);
+        assert_eq!(alert_words(&app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_bid_has_words_of_its_own_and_goes_with_its_answer() {
+        let mut app = alert_app_on(bid_sim());
+        app.update();
+        let asked = app.world().resource::<HomeGame>().sim.ledger().prompts[0].clone();
+        raise(&mut app, vec![HomeEvent::PromptOpened(asked)]);
+        assert_eq!(alert_words(&app), ["A rival bids for your finding, day 26"]);
+
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::NameQuietArea { area: Area::Planet });
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(alert_words(&app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_proof_after_an_open_trial_tells_of_the_trust_and_after_a_closed_one_does_not() {
+        for (manner, told) in [(TrialManner::Open, 1), (TrialManner::Closed, 0)] {
+            let mut sim = trial_sim();
+            let discovery = LONG_COUNT.to_owned();
+            act_accepted(&mut sim, HomeAction::ChooseTrial { discovery, manner });
+            run_to_tick(&mut sim, dusk_of(10));
+            sim.step(&[]);
+            let proof = sim.events().to_vec();
+            let mut app = alert_app_on(sim);
+            app.update();
+            raise(&mut app, proof);
+
+            let line = "Ironcrown Trust +1 for the open Trial, day 10";
+            let lines = alert_words(&app);
+            let said = lines.iter().filter(|words| *words == line).count();
+            assert_eq!(said, told, "{manner:?}: {lines:?}");
+        }
     }
 
     #[test]

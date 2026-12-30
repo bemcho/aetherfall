@@ -191,6 +191,9 @@ tips! {
     LeadsWindow = "leads.window" [],
     LeadsPick = "leads.pick" [],
     LeadsClose = "leads.close" [],
+    TrialWindow = "trial.window" [],
+    TrialChoice = "trial.choice" [],
+    TrialConfirm = "trial.confirm" [],
 
     TreeWindow = "tree.window" [],
     TreeCard = "tree.card" [],

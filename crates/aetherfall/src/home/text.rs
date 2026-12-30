@@ -7,7 +7,7 @@ use af_cards::{
 };
 use af_home::{
     command::{HomeAction, HomeCommand, HomeRefusal, Prompt},
-    covenant::{SliceEffect, UseButton, slice_effect, tables_in_effect},
+    covenant::{QuietBid, SliceEffect, UseButton, quiet_bid, slice_effect, tables_in_effect},
     data::{CalendarRules, HomeData, TopicRules, WeighRules},
     docket::PegMark,
     events::{
@@ -16,8 +16,8 @@ use af_home::{
     ids::{BenchId, PerFaction, ProjectId},
     jobs::{self, JobChoice},
     ledger::{
-        Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Project, Rider, TallyLine,
-        Tender, Weighing,
+        Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Project, QuietSay, Rider,
+        TallyLine, Tender, Weighing,
     },
     measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
     rate::HomeSpeed,
@@ -68,6 +68,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("cause.trust.result_loss", &["faction"]),
     ("cause.trust.set_down", &["faction"]),
     ("cause.trust.kept_covenant", &["faction"]),
+    ("cause.trust.open_trial", &["faction"]),
     ("no_change", &[]),
     ("purse.aether", &[]),
     ("purse.benches", &[]),
@@ -128,6 +129,9 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("alerts.prompt.free_use", &["d"]),
     ("alerts.prompt.close", &["d"]),
     ("alerts.prompt.quiet_say", &["d"]),
+    ("alerts.prompt.quiet_say_bid", &["d"]),
+    ("alerts.prompt.trial", &["d"]),
+    ("alerts.open_trial", &["faction", "delta", "d"]),
     ("faction_cards.tidewardens.name", &[]),
     ("faction_cards.tidewardens.field", &[]),
     ("faction_cards.tidewardens.method", &[]),
@@ -207,6 +211,10 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("science_bench.findings", &[]),
     ("science_bench.no_finding", &[]),
     ("science_bench.proved", &["names"]),
+    ("science_bench.answer_the_trial", &[]),
+    ("science_bench.trial_waits", &["topic"]),
+    ("science_bench.trial", &[]),
+    ("science_bench.trial_help", &[]),
     ("science_bench.leads_wait", &[]),
     ("science_bench.leads", &[]),
     ("science_bench.leads_help", &[]),
@@ -298,6 +306,27 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("quiet_say.title", &[]),
     ("quiet_say.prompt", &["topic"]),
     ("quiet_say.gain", &["aether"]),
+    ("quiet_say.bid_title", &["faction"]),
+    (
+        "quiet_say.bid_prompt",
+        &["topic", "faction", "aether", "area"],
+    ),
+    ("quiet_say.bid_gain", &[]),
+    ("quiet_say.payment_label", &[]),
+    ("quiet_say.payment", &["aether"]),
+    ("trial_card.title", &[]),
+    ("trial_card.question", &["topic"]),
+    ("trial_card.open", &[]),
+    ("trial_card.open_trust", &["faction", "trust", "topic"]),
+    ("trial_card.open_bid", &["faction", "area", "aether"]),
+    ("trial_card.closed", &[]),
+    ("trial_card.closed_trust", &[]),
+    ("trial_card.closed_gain", &["aether"]),
+    ("trial_card.once", &[]),
+    ("trial_card.default", &[]),
+    ("trial_card.confirm_unpicked", &[]),
+    ("trial_card.confirm_open", &[]),
+    ("trial_card.confirm_closed", &[]),
     ("card_lines.PLA-2d.War", &[]),
     ("card_lines.PLA-2d.Science", &["discounted", "full"]),
     ("card_lines.PLA-2d.Planet", &[]),
@@ -409,6 +438,11 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("aim_missed", &[]),
     ("summary_say", &["discovery", "area", "holder"]),
     ("summary_quiet_say", &["topic", "area"]),
+    ("summary_bid_taken", &["topic", "area", "faction"]),
+    (
+        "summary_bid_refused",
+        &["topic", "area", "faction", "wanted"],
+    ),
     ("summary_measures_head", &[]),
     ("summary_aims_head", &[]),
     ("start_a_new_month", &[]),
@@ -1185,6 +1219,7 @@ fn trust_words(faction: Faction, reason: TrustReason, t: &HomeText) -> String {
         TrustReason::ResultLoss => "cause.trust.result_loss",
         TrustReason::SetDown => "cause.trust.set_down",
         TrustReason::KeptCovenant => "cause.trust.kept_covenant",
+        TrustReason::OpenTrial => "cause.trust.open_trial",
     });
     words.replace("{faction}", faction_name(faction, t))
 }
@@ -1342,6 +1377,8 @@ pub struct TenderColumn {
     pub aether: String,
     pub mark: String,
     pub at_home: String,
+    /// What a rival's bid pays for this use; none where nobody bids.
+    pub payment: Option<String>,
 }
 
 /// The Tender card's words (MOCK TenderCard): its title, the three header lines, the prompt, one
@@ -1387,7 +1424,57 @@ pub struct QuietSayCardText {
     pub gain: String,
 }
 
-/// The quiet Say card for `options`, `income` coming in a day before the use.
+/// The quiet Say card for `options`, `income` coming in a day before the use. After an open Trial
+/// it names the rival's bid and what each use would be paid.
+pub fn quiet_say_card_after_the_trial(
+    options: &[TenderOption],
+    income: Aether60,
+    ledger: &Ledger,
+    data: &HomeData,
+    t: &HomeText,
+) -> QuietSayCardText {
+    let discovery = &topic_of(options, data).discovery;
+    let unopposed = quiet_say_card_text(options, income, data, t);
+    match quiet_bid(ledger, data, discovery) {
+        Some(bid) => with_the_bid(unopposed, bid, options, discovery_name(discovery, data), t),
+        None => unopposed,
+    }
+}
+
+fn with_the_bid(
+    card: QuietSayCardText,
+    bid: QuietBid,
+    options: &[TenderOption],
+    topic: &str,
+    t: &HomeText,
+) -> QuietSayCardText {
+    let rival = faction_name(bid.faction, t);
+    let paid_for = |area: Area| if area == bid.area { bid.aether } else { 0 };
+    let payment = |area: Area| {
+        t.line("quiet_say.payment")
+            .replace("{aether}", &paid_for(area).to_string())
+    };
+    let columns = card.columns.into_iter().zip(options);
+    QuietSayCardText {
+        title: t.line("quiet_say.bid_title").replace("{faction}", rival),
+        prompt: t
+            .line("quiet_say.bid_prompt")
+            .replace("{topic}", topic)
+            .replace("{faction}", rival)
+            .replace("{aether}", &bid.aether.to_string())
+            .replace("{area}", area_name(bid.area, t)),
+        columns: columns
+            .map(|(column, option)| TenderColumn {
+                payment: Some(payment(option.area)),
+                ..column
+            })
+            .collect(),
+        gain: t.line("quiet_say.bid_gain").to_owned(),
+        name: card.name,
+    }
+}
+
+/// The card of a finding that nobody bids for.
 pub fn quiet_say_card_text(
     options: &[TenderOption],
     income: Aether60,
@@ -1526,6 +1613,7 @@ fn tender_column(
         at_home: t
             .line(&format!("use_home_lines.{}", option.use_id))
             .to_owned(),
+        payment: None,
     }
 }
 
@@ -2274,11 +2362,11 @@ pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Ve
             .replace("{holder}", faction_name(*holder, text))
     });
     let mut lines: Vec<String> = say.into_iter().collect();
-    lines.extend(s.quiet_says.iter().map(|quiet| {
-        text.line("summary_quiet_say")
-            .replace("{topic}", discovery_name(&quiet.discovery, data))
-            .replace("{area}", area_name(quiet.area, text))
-    }));
+    lines.extend(
+        s.quiet_says
+            .iter()
+            .map(|quiet| quiet_say_summary(quiet, data, text)),
+    );
     lines.push(text.line("summary_measures_head").to_owned());
     lines.extend(measure_rows(&s.start, &s.end, text));
     lines.push(text.line("summary_aims_head").to_owned());
@@ -2290,6 +2378,21 @@ pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Ve
         whole_aether(s.aether)
     ));
     lines
+}
+
+/// What a finding settled quietly was first used for, and what became of a rival's bid.
+fn quiet_say_summary(quiet: &QuietSay, data: &HomeData, text: &HomeText) -> String {
+    let key = match quiet.bid {
+        None => "summary_quiet_say",
+        Some(_) if quiet.refuses_the_bid() => "summary_bid_refused",
+        Some(_) => "summary_bid_taken",
+    };
+    let wanted = quiet.bid.unwrap_or(quiet.area);
+    text.line(key)
+        .replace("{topic}", discovery_name(&quiet.discovery, data))
+        .replace("{area}", area_name(quiet.area, text))
+        .replace("{faction}", faction_name(data.tender.rival, text))
+        .replace("{wanted}", area_name(wanted, text))
 }
 
 /// What V3 adds to the summary (V3 L6060, L6061): the fourth Aim met or missed, the card sealed
@@ -2750,6 +2853,7 @@ mod tests {
             TrustReason::ResultLoss,
             TrustReason::SetDown,
             TrustReason::KeptCovenant,
+            TrustReason::OpenTrial,
         ];
         let mut causes = vec![
             Cause::Shelf { plot: PlotId(0) },
@@ -4637,6 +4741,7 @@ mod tests {
             area: Area::War,
             use_id: "PLA-2d.War".into(),
             day: 26,
+            bid: None,
         }];
         let lines = summary_dialog_lines(
             &s,
@@ -4650,6 +4755,32 @@ mod tests {
                 "Storm Salt: first used for War. Nobody objected.",
             ]
         );
+    }
+
+    #[test]
+    fn the_summary_tells_what_became_of_a_bid() {
+        for (area, line) in [
+            (
+                Area::War,
+                "Storm Salt: first used for War, Ironcrown's bid.",
+            ),
+            (
+                Area::Planet,
+                "Storm Salt: first used for Planet. Ironcrown's bid for War was refused.",
+            ),
+        ] {
+            let mut s = free_use_close_summary();
+            s.quiet_says = vec![QuietSay {
+                discovery: "PLA-2d".into(),
+                area,
+                use_id: format!("PLA-2d.{area:?}"),
+                day: 26,
+                bid: Some(Area::War),
+            }];
+            let data = HomeData::builtin().unwrap();
+            let lines = summary_dialog_lines(&s, &data, &HomeText::builtin().unwrap());
+            assert_eq!(lines[1], line);
+        }
     }
 
     /// `free_use_close`'s summary as if its Month had proved `test:w1`.

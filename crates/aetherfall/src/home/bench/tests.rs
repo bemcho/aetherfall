@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use af_cards::testkit::test_pack;
 use af_home::{
+    ledger::TrialManner,
     testkit::{act_accepted, dismiss_start_card, from_state, home, run_quietly_to_tick, state_of},
     time::{dawn_of, dusk_of},
 };
@@ -19,6 +20,7 @@ use crate::{
             question_homes::{after_the_proof, at_the_trial, day16},
         },
         live_home_app, live_home_playtest_app,
+        trial_card::{TrialCard, trial_homes::trial_sim},
     },
     tests::{Scratch, key, tap},
     widgets::ui_fixtures::{
@@ -135,6 +137,45 @@ fn the_trial_leads_to_its_leads_until_one_is_picked() {
     let bench = shown_for(&sim);
     assert!(!finding_buttons(&bench).contains(&&BenchButton::SeeLeads(BenchId(0))));
     assert!(bench.halls[0].next.starts_with("Done at dusk, day "));
+}
+
+#[test]
+fn the_choice_at_a_trial_is_named_until_it_is_made() {
+    let mut sim = trial_sim();
+    let bench = shown_for(&sim);
+    assert_eq!(bench.halls[0].next, "Next: open or closed Trial.");
+    assert_eq!(finding_buttons(&bench), [&BenchButton::SeeTrial]);
+    assert_eq!(
+        bench.findings[0].words,
+        "Long Count's Trial waits for your choice."
+    );
+
+    let choice = HomeAction::ChooseTrial {
+        discovery: "PLA-2c".to_owned(),
+        manner: TrialManner::Open,
+    };
+    act_accepted(&mut sim, choice);
+
+    let bench = shown_for(&sim);
+    assert_eq!(finding_buttons(&bench), Vec::<&BenchButton>::new());
+    assert!(bench.halls[0].next.starts_with("Proved at dusk, day "));
+}
+
+#[test]
+fn the_window_brings_a_trial_back_that_was_put_aside() {
+    let scratch = Scratch::new("science-bench-trial");
+    let mut app = open_at(&scratch, trial_sim());
+    tap(&mut app, KeyCode::F8);
+    app.update();
+    tap(&mut app, KeyCode::Escape);
+    app.update();
+    assert_eq!(count::<TrialCard>(&mut app), 0, "Escape put it aside");
+    tap(&mut app, KeyCode::F8);
+    app.update();
+
+    press(&mut app, &BenchButton::SeeTrial);
+
+    assert_eq!(count::<TrialCard>(&mut app), 1);
 }
 
 #[test]

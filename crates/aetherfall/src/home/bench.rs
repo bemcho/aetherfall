@@ -10,7 +10,7 @@ use af_home::{
     docket::projected_end,
     ids::BenchId,
     jobs::JobChoice,
-    ledger::{Bench, HomeState, Ledger, Project},
+    ledger::{Bench, HomeState, Job, Ledger, Project},
     sim::HomeSim,
 };
 use bevy::{ecs::system::SystemParam, prelude::*, ui::InteractionDisabled, ui_widgets::Activate};
@@ -32,6 +32,7 @@ use super::{
     scene::proved_findings,
     text::{HomeText, away_line, board_proved_line, date_line, discovery_name, due_line},
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
+    trial_card::{ShowTheTrial, waiting_trial},
     ui_toggle::{HomeWindows, OpenInFull, WindowsInFull},
     views::{HallLine, hall_lines},
 };
@@ -94,6 +95,7 @@ enum BenchButton {
     OpenBenchPanel,
     /// The hall of the question's Bench, which brings the leads back.
     SeeLeads(BenchId),
+    SeeTrial,
     OpenTender,
     ReadFinding(String),
     Close,
@@ -264,6 +266,9 @@ fn next_words(sim: &HomeSim, bench: &Bench, text: &HomeText) -> String {
         if waits_for_a_pick(ledger, project) {
             return text.line("science_bench.pick_a_lead").to_owned();
         }
+        if waits_for_its_choice(ledger, project) {
+            return text.line("science_bench.answer_the_trial").to_owned();
+        }
         return due_words(sim, project, text);
     }
     let key = if sim.offers(bench.id).is_empty() {
@@ -298,9 +303,16 @@ fn waits_for_a_pick(ledger: &Ledger, project: &Project) -> bool {
             .is_some_and(|question| question.pick.is_none())
 }
 
+/// The topic's Trial asks whether it is open to all.
+fn waits_for_its_choice(ledger: &Ledger, project: &Project) -> bool {
+    let asking = waiting_trial(ledger);
+    matches!(&project.job, Job::Research { discovery } if asking == Some(discovery.as_str()))
+}
+
 /// What waits for the player first, then what the Benches have proved.
 fn findings(sim: &HomeSim, text: &HomeText) -> Vec<Finding> {
     let mut findings: Vec<Finding> = [
+        waiting_choice(sim, text),
         waiting_leads(sim, text),
         waiting_tender(sim, text),
         proved_topics(sim, text),
@@ -316,6 +328,16 @@ fn findings(sim: &HomeSim, text: &HomeText) -> Vec<Finding> {
         });
     }
     findings
+}
+
+fn waiting_choice(sim: &HomeSim, text: &HomeText) -> Option<Finding> {
+    let topic = discovery_name(waiting_trial(sim.ledger())?, sim.data());
+    Some(Finding {
+        words: text
+            .line("science_bench.trial_waits")
+            .replace("{topic}", topic),
+        step: Some(Step::of(BenchButton::SeeTrial, None, text)),
+    })
 }
 
 fn waiting_leads(sim: &HomeSim, text: &HomeText) -> Option<Finding> {
@@ -367,6 +389,7 @@ impl BenchButton {
     fn keys(&self) -> [&'static str; 2] {
         match self {
             Self::Stop(_) => ["science_bench.stop", "science_bench.stop_help"],
+            Self::SeeTrial => ["science_bench.trial", "science_bench.trial_help"],
             Self::OpenTreeWall => ["science_bench.tree_wall", "science_bench.tree_wall_help"],
             Self::OpenBenchPanel => ["science_bench.assign", "science_bench.assign_help"],
             Self::SeeLeads(_) => ["science_bench.leads", "science_bench.leads_help"],
@@ -543,6 +566,7 @@ fn follow_the_button(
         }
         BenchButton::OpenBenchPanel => commands.trigger(OpenBenchPanel),
         BenchButton::SeeLeads(hall) => selection.select(Some(Place::BenchHall(*hall))),
+        BenchButton::SeeTrial => commands.trigger(ShowTheTrial),
         BenchButton::OpenTender => {
             tenders.write(OpenTenderCard);
         }

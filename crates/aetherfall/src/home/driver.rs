@@ -735,19 +735,19 @@ fn suppress_replay_preview_shortcuts(mut keys: ResMut<ButtonInput<KeyCode>>) {
     keys.clear_just_pressed(KeyCode::F9);
 }
 
-/// Home entered with the leads card open, after a load or back from the menu, waits for the player
-/// as it did when the card opened (H23).
+/// Home entered with the card of a Trial open, its leads or its choice, after a load or back from the
+/// menu, waits for the player as it did when the card opened (H23).
 pub(super) fn pause_on_open_leads(mut game: ResMut<HomeGame>) {
-    if game.speed != HomeSpeed::Paused && leads_open(&game.sim) {
+    if game.speed != HomeSpeed::Paused && trial_card_open(&game.sim) {
         game.pause_for_the_player();
     }
 }
 
-fn leads_open(sim: &HomeSim) -> bool {
+fn trial_card_open(sim: &HomeSim) -> bool {
     let prompts = &sim.ledger().prompts;
     prompts
         .iter()
-        .any(|prompt| matches!(prompt, Prompt::Leads { .. }))
+        .any(|prompt| matches!(prompt, Prompt::Leads { .. } | Prompt::Trial { .. }))
 }
 
 /// Steps Home and hands each due save to the writer. The Rock City preview and a replay have no
@@ -1013,13 +1013,15 @@ impl HomeGame {
     }
 
     /// Whether the last step opened a prompt that does not hold the clock but waits for the
-    /// player: the Tender card, the leads at a question's Trial (M16), or the free-use buttons once
-    /// the lamp is out (M14).
+    /// player: the Tender card, the leads at a question's Trial (M16), the choice at a topic's Trial
+    /// (H3), or the free-use buttons once the lamp is out (M14).
     fn opened_a_pausing_prompt(&self) -> bool {
         self.sim.events().iter().any(|event| {
             matches!(
                 event,
-                HomeEvent::PromptOpened(Prompt::Tender | Prompt::FreeUse | Prompt::Leads { .. })
+                HomeEvent::PromptOpened(
+                    Prompt::Tender | Prompt::FreeUse | Prompt::Leads { .. } | Prompt::Trial { .. }
+                )
             )
         })
     }
@@ -1029,7 +1031,7 @@ impl HomeGame {
         finishes_research(self.sim.events())
     }
 
-    /// Live Home pauses itself on the Tender, leads and free-use prompts and on a Research proof, so
+    /// Live Home pauses itself on the Tender, Trial and free-use prompts and on a Research proof, so
     /// the player can read the card and see the proof (HA H23). A replay never pauses itself.
     fn pause_for_the_player(&mut self) {
         self.speed = HomeSpeed::Paused;
@@ -1443,6 +1445,7 @@ mod tests {
         driver::{self as battle, build_match},
         home::{
             add_home,
+            cards::card_homes::staged_at,
             cards::{CallBanner, StoryBox, WeighingNotFinishedCard},
             home_app_with,
             input::fast_speed_lock_line,
@@ -1558,6 +1561,13 @@ mod tests {
         app.world_mut().resource_mut::<HomeGame>().speed = speed;
     }
 
+    /// Long Count's Trial asks its choice at the dawn of day 5, and home pauses for the player.
+    fn resume_after_the_trial_pause(app: &mut App) {
+        reach_tick(app, dawn_of(5) + 1);
+        assert_eq!(game(app).speed, HomeSpeed::Paused);
+        set_speed(app, HomeSpeed::One);
+    }
+
     /// Long Count's proof opens the Tender prompt and home pauses itself until the player resumes.
     fn resume_after_the_tender_pause(app: &mut App) {
         reach_tick(app, TENDER_OPEN);
@@ -1646,6 +1656,24 @@ mod tests {
     #[test]
     fn entering_home_with_the_leads_open_pauses_the_clock() {
         let mut app = home_app_with(at_the_trial(test_pack()));
+        set_speed(&mut app, HomeSpeed::One);
+        for state in [AppState::Match, AppState::Home] {
+            app.world_mut()
+                .resource_mut::<NextState<AppState>>()
+                .set(state);
+            app.update();
+        }
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+    }
+
+    #[test]
+    fn a_topics_trial_pauses_the_clock_when_it_opens_and_when_home_is_entered() {
+        let mut app = home_app_with(staged_at(dawn_of(5) - 1));
+        set_speed(&mut app, HomeSpeed::One);
+        reach_tick(&mut app, dawn_of(5) + 1);
+        assert!(trial_card_open(&game(&app).sim));
+        assert_eq!(game(&app).speed, HomeSpeed::Paused);
+
         set_speed(&mut app, HomeSpeed::One);
         for state in [AppState::Match, AppState::Home] {
             app.world_mut()
@@ -1980,6 +2008,7 @@ mod tests {
             ]
         );
 
+        resume_after_the_trial_pause(&mut app);
         resume_after_the_tender_pause(&mut app);
         reach_tick(&mut app, LONG_COUNT_END);
         let (log, hashes) = log_and_hashes(&path);

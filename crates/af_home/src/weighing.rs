@@ -6,6 +6,7 @@ use crate::{
     ids::PerFaction,
     ledger::{DiscoveryState, HomeState},
     time::dawn_of,
+    trial,
 };
 use af_sim::{
     fixed::{Tick, seconds},
@@ -130,8 +131,10 @@ pub(crate) fn call_at_dawn(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
     }
 }
 
-/// The player answers the Call: the Weighing starts and the rest of the day runs (R66).
+/// The player answers the Call: the Weighing starts and the rest of the day runs (R66). The gate
+/// holds the next dawn until the battle is over, so a Trial put aside is settled here.
 pub(crate) fn go_to(state: &mut HomeState, events: &mut Vec<HomeEvent>) {
+    trial::close_all_unanswered(state, events);
     close(state, &Prompt::Call);
     count_start(state);
     events.push(HomeEvent::Called);

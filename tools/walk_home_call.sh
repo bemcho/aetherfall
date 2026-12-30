@@ -2,8 +2,9 @@
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
 # M12 Call walk, the Home part (R066, M12 Task 15). pwq verify supplies the playtest binaries.
-# A new Month from day 1 to the Weighing gate: the script assigns Long Count, the walker files
-# Planet on the Tender card, passes Nadia's box and the Sealing banner, and Home runs to the gate.
+# A new Month from day 1 to the Weighing gate: the script assigns Long Count, the walker keeps its
+# Trial closed, files Planet on the Tender card, passes Nadia's box and the Sealing banner, and Home
+# runs to the gate.
 # Then af-headless applies an explicit Home report to a committed fixture. That part is
 # deterministic fixture evidence, not a live round trip.
 #
@@ -30,17 +31,22 @@ fi
 
 # The walker gives the game a private XDG_DATA_HOME at $out/data.
 rm -f -- "$out/data/aetherfall/settings.txt" "$log" "$out/frames.csv" \
-    "$out/home-call-proved.png" "$out/home-call-nadia.png" "$out/home-call-banner.png" \
-    "$out/home-call-gate.png" "$save" "$fixture_report" "$fixture_run"
+    "$out/home-call-trial.png" "$out/home-call-proved.png" "$out/home-call-nadia.png" \
+    "$out/home-call-banner.png" "$out/home-call-gate.png" "$save" "$fixture_report" "$fixture_run"
 mkdir -p -- "$out/data/aetherfall"
 walk_settings >"$out/data/aetherfall/settings.txt"
 
+# Long Count's Trial asks at the dawn of day 5 (tick 960) and pauses Home at tick 961. Right picks
+# the closed Trial and Return sends it.
 # Long Count proves at the dusk of day 10 (tick 2340). Home pauses itself at tick 2341 with the
 # Tender card open. A scripted filing at 2341 would close the card within a frame or two, so the
 # walker files: at 1280x720 the Planet seal is centred at (640, 412), and (1100, 616) is on
 # Confirm. The Call opens at the dawn of day 15 (3360). Return passes Nadia's box, and Return on
 # the banner runs Home to the gate (3600) in one frame, whose event lines follow its save line.
 steps='sleep:1 key:equal:0.1 waitlog:Home\sspeed:\s3x$:15'
+steps="$steps waitlog:Home\s960:\sPromptOpened\(Trial\s:60 sleep:1 key:Right:0.1 sleep:0.5 shot:trial"
+steps="$steps key:Return:0.1 waitlog:Home\s961:\sTrialChosen\s:15 sleep:0.5"
+steps="$steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 steps="$steps waitlog:Home\s2340:\sProjectDone\s.*PLA-2c:90 sleep:1 shot:proved"
 steps="$steps at:640:412 drag:1:0:0:0.1 sleep:0.5 at:1100:616 drag:1:0:0:0.1"
 steps="$steps waitlog:Home\s2341:\sTenderFiled\s:15"
@@ -81,10 +87,15 @@ refuse_text() {
 }
 
 require_once 'Home ready'
+require_once 'PromptOpened\(Trial '
+require_text "$log" 'Home 960: PromptOpened(Trial { discovery: "PLA-2c" })'
+require_once 'TrialChosen '
+require_text "$log" 'Home 961: TrialChosen { discovery: "PLA-2c", manner: Closed, by_default: false }'
 require_text "$log" 'Home 2340: PromptOpened(Tender)'
 require_text "$log" 'Home 2341: TenderFiled { faction: Tidewardens, area: Planet, by_keepers: false }'
 require_text "$log" 'Home 2400: TenderFiled { faction: Ironcrown, area: People, by_keepers: false }'
 require_once 'Home [0-9]+: Called'
+require_text "$log" 'Home 3360: PromptOpened(Call)'
 # The run to the gate stepped through the dusk of day 15.
 require_text "$log" 'Home 3540: Dusk'
 # Held steps at the gate add no hash line.
