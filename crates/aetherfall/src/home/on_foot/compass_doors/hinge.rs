@@ -67,6 +67,20 @@ pub(in crate::home) struct HingedDoor {
 }
 
 impl HingedDoor {
+    /// A resident can call from a waiting place beyond the sweep of the leaves.
+    pub fn request_open(&mut self) {
+        self.opening = true;
+        self.away_s = 0.;
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.progress >= 1.
+    }
+
+    pub fn angular_speed(&self) -> f32 {
+        self.spin
+    }
+
     pub fn angle_rad(&self) -> f32 {
         let t = self.progress;
         OPEN * t * t * (3. - 2. * t)
@@ -87,7 +101,7 @@ impl HingedDoor {
         // Long leaves need room for their tips as well as the approach.
         let reach = door.width * 0.5;
         if distance <= APPROACH + reach {
-            self.opening = true;
+            self.request_open();
         }
         if distance > LEAVE + reach {
             self.away_s += dt;
