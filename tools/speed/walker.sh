@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# pwq speed -- walker_m04 walker
+# pwq speed -- walker_m04 walker   (fixed crowd for mesh comparisons)
+# pwq speed -- walker_crowd        (moving residents for avoidance)
 # Same starting point and camera on the square, with active ragdoll on both rigs.
 set -eu
 export LC_ALL=C
@@ -9,7 +10,13 @@ speed_require_the_card
 . "$here/../walk_flags.sh"
 
 case ${1:-surveyor} in
-    surveyor) unset AETHERFALL_WALKER; model=walk-trial://Tidewarden-Bevy.glb ;;
+    surveyor|crowd)
+        unset AETHERFALL_WALKER
+        model=walk-trial://Tidewarden-Bevy.glb
+        if [[ ${1:-surveyor} == crowd ]]; then
+            walk_omit_flag --still-people
+        fi
+        ;;
     m04) export AETHERFALL_WALKER=m04; model=figures://m04-moves.glb ;;
     *) speed_fail "Unknown walker: $1" ;;
 esac
@@ -22,8 +29,9 @@ rm -f -- "$out"/"$tag"-*.png "$out/game.log" "$out/frames.csv"
 cp "$tree/data/home/saves/board_day8.ron" "$out/save.ron"
 walk_settings 'display.mode = windowed' 'display.size = 1280x720' 'display.vsync = off' \
     'game.gardens = off' 'game.steam = off' 'game.gfx_sun_shadows = off' >"$out/data/aetherfall/settings.txt"
-# The ground and figure stream independently of the opening view.
-steps='sleep:1 key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10'
+# Keep a cold camera map build out of the walking samples.
+steps='waitlog:Home\scamera\smap:\s[0-9]+\striangles:150'
+steps+=' sleep:1 key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10'
 steps+=' key:g:0.2 at:604:270 sleep:3 shot:paving drag:1:0:0:0.2'
 steps+=' waitlog:Walk\sfigure:\sactive\sragdoll\sready:30 sleep:6 shot:standing sleep:4 shot:still'
 steps+=' down:w sleep:0.6 shot:walking sleep:4 shot:end up:w sleep:0.5'
