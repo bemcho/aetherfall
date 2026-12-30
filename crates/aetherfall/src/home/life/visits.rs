@@ -634,7 +634,10 @@ mod tests {
         let mut visitor = self::visitor();
         assert!(!visitor.advance(&route, 0.75, DoorPassage::Waiting, None));
         assert!(!visitor.advance(&route, 0.25, DoorPassage::Missing, None));
-        assert_eq!(visitor.feet, Vec3::new(0.5, 0.0, 0.0));
+        // The intermediate lerp uses one third, which rounds differently with fused operations.
+        let half = 0.5_f32;
+        assert!((half.next_down()..=half.next_up()).contains(&visitor.feet.x));
+        assert_eq!((visitor.feet.y, visitor.feet.z), (0., 0.));
         assert!(visitor.advance(&route, 0.5, DoorPassage::Missing, None));
         assert_eq!(visitor.feet, visitor.home);
     }
