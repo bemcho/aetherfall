@@ -7,7 +7,8 @@
 
 use af_cards::use_row::Measure;
 use af_home::{
-    command::{HomeAction, HomeEvent},
+    command::{HomeAction, HomeEvent, Prompt},
+    sim::HomeSim,
     time::day_of,
 };
 use bevy::{prelude::*, text::LineHeight, ui_widgets::Activate};
@@ -20,7 +21,7 @@ use super::{
         BOARD_MEASURES, BoardCause, BoardValue, HomeHud, HudState, fly, sync_board, sync_text,
         update_hud_state, write_text,
     },
-    hud_model::{Alert, AlertKind, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
+    hud_model::{Alert, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
     layout::Place,
     text::{HomeText, faction_name, measure_name},
 };
@@ -193,8 +194,8 @@ fn collect_alerts(
             step.push(next.event.clone());
         }
         for event in step.iter() {
-            if matches!(event, HomeEvent::QuietSayNamed { .. }) {
-                take_the_answered_quiet_say(&mut alerts.0, &look.text);
+            if let HomeEvent::QuietSayNamed { discovery, .. } = event {
+                take_the_answered_quiet_say(&mut alerts.0, discovery, &game.sim, &look);
             }
             if let Some(alert) = alert_for(
                 event,
@@ -213,24 +214,35 @@ fn collect_alerts(
     }
 }
 
-/// Takes the oldest "A finding waits for its use" off the list: findings are named in the order
-/// they asked.
-fn take_the_answered_quiet_say(alerts: &mut Alerts, text: &HomeText) {
+/// Takes the alert that asked for `discovery`'s use off the list: the oldest one equal to what its
+/// prompt raises, as findings are named in the order they asked.
+fn take_the_answered_quiet_say(
+    alerts: &mut Alerts,
+    discovery: &str,
+    sim: &HomeSim,
+    look: &HomeLook,
+) {
+    let asked = HomeEvent::PromptOpened(Prompt::QuietSay {
+        discovery: discovery.to_owned(),
+    });
+    let raised_on = |day| {
+        alert_for(
+            &asked,
+            &[],
+            day,
+            sim.ledger(),
+            sim.data(),
+            &look.text,
+            &look.table,
+        )
+    };
     let answered = alerts
         .list()
         .iter()
-        .rposition(|alert| asks_for_a_use(alert, text));
+        .rposition(|alert| raised_on(alert.day).as_ref() == Some(alert));
     if let Some(index) = answered {
         alerts.take(index);
     }
-}
-
-fn asks_for_a_use(alert: &Alert, text: &HomeText) -> bool {
-    alert.kind == AlertKind::Prompt
-        && alert.text
-            == text
-                .line("alerts.prompt.quiet_say")
-                .replace("{d}", &alert.day.to_string())
 }
 
 /// Tab shows the next alert and flies to it, leaving the alert in the list.
@@ -845,9 +857,8 @@ fn sync_place_lines(state: Res<HudState>, mut labels: Query<(&PlaceLine, &mut Te
 mod tests {
     use af_cards::use_row::Area;
     use af_home::{
-        command::{HomeEvent, Prompt},
+        command::HomeEvent,
         ids::{BenchId, PlotId},
-        sim::HomeSim,
         testkit::{Staged, staged},
     };
     use bevy::{ecs::message::MessageCursor, input::ButtonState};

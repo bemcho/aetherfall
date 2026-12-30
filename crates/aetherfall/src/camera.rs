@@ -263,7 +263,8 @@ fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>
 }
 
 /// The arrows pick a seal while the Quiet Say card is on screen; the mouse still moves the camera.
-/// It runs in `Last`, where a card that F1 or F3 hides from the player is hidden.
+/// It runs in `Last`, where a card that F1 or F3 hides from the player is hidden, so an arrow held
+/// as the card comes on screen pans for one more frame.
 fn lend_the_arrows_to_the_quiet_say_card(
     cards: Query<&Visibility, With<QuietSayCard>>,
     mut cameras: Query<&mut OrbitControls>,
@@ -1086,7 +1087,7 @@ mod tests {
     use std::time::Duration;
 
     use af_cards::use_row::Area;
-    use af_home::{command::HomeAction, ids::BenchId};
+    use af_home::{ids::BenchId, rate::FIXED_STEPS_PER_HOME_TICK};
     use bevy::asset::AssetApp;
     use bevy::input::ButtonState;
     use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
@@ -2518,13 +2519,15 @@ mod tests {
         tap(&mut app, KeyCode::F1);
         assert_the_arrows_leave_the_view(&mut app);
 
-        app.world_mut()
-            .resource_mut::<HomeGame>()
-            .outbox
-            .push(HomeAction::NameQuietArea { area: Area::War });
-        for _ in 0..3 {
+        // Each round of the arrows ends on War: left to the last seal, right again to the first.
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(quiet_say_cards(&mut app), 0);
+        for _ in 0..FIXED_STEPS_PER_HOME_TICK {
             app.update();
         }
+        let quiet_says = &app.world().resource::<HomeGame>().sim.ledger().quiet_says;
+        assert_eq!(quiet_says.len(), 1, "the Month has the answer");
+        assert_eq!(quiet_says[0].area, Area::War, "the arrows picked it");
         assert_eq!(quiet_say_cards(&mut app), 0);
         assert_the_arrows_pan(&mut app);
     }
