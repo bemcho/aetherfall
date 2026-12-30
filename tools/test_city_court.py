@@ -9,10 +9,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bake_walk_solid import Box, Obstacles, registered_parts, solid_faces, solid_surfaces
-from check_city_full_release import glb_chunks
-from test_city_garden_joints import model_bytes
-from walk_clearance import have_room
-from walk_links import BODY, support_heights
+from check_city_full_release import TABLE, glb_chunks, table_roofs
+from test_city_garden_joints import cuts, model_bytes
+from walk_clearance import have_room, pairs_near
+from walk_links import BODY, POINT, support_heights
+from walk_water import heights_at
 
 # The line through the two flights in city coordinates, from the left of the
 # lower planting to the upper paving. There are three city units to the metre.
@@ -22,6 +23,27 @@ EXIT = np.array([-110.4863, 15.918, -22.4863])
 COURT = Box(np.array([-124., 5., -26.]), np.array([-104., 23., -12.]))
 POT = "trim-50-orchard-court"
 TIERS = ("detail", "distance")
+
+
+def stair_grid(along, across):
+    """Horizontal sample positions in the direction of the flights."""
+    forward = (TOP - FOOT) * [1, 0, 1]
+    forward /= np.linalg.norm(forward)
+    right = np.cross(forward, [0, 1, 0])
+    a, b = np.meshgrid(along, across)
+    return FOOT + a.reshape(-1, 1) * forward + b.reshape(-1, 1) * right
+
+
+def top_of(faces, sites):
+    """First downward hit below the handrails, including steep paving shards."""
+    heights = np.full(len(sites), np.nan)
+    normal = np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0])
+    projected = faces[np.abs(normal[:, 1]) > 1e-10]
+    for face, point in pairs_near(projected, sites, POINT):
+        inside, up = heights_at(projected[face], sites[point][:, [0, 2]])
+        keep = inside & (up <= 18.4) & (up >= 7.4)
+        np.fmax.at(heights, point[keep], up[keep])
+    return heights
 
 
 class InstalledCourt(unittest.TestCase):
@@ -66,6 +88,52 @@ class InstalledCourt(unittest.TestCase):
             with self.subTest(tier=tier):
                 height = support_heights(self.surfaces(tier), EXIT[None])[0]
                 self.assertAlmostEqual(height, EXIT[1], delta=0.03)
+
+    def test_house_paving_stays_below_the_full_width_between_the_rails(self):
+        # A check along the centre missed two overhanging strips by the
+        # rails. Check every centimetre across the treads and both landings.
+        sites = stair_grid(np.arange(-1.2, 10.94, .03), np.arange(-1.42, 1.43, .03))
+        for tier in TIERS:
+            with self.subTest(tier=tier):
+                flight = self.parts["upper-court"]
+                house = self.parts["rc-31-inner-terrace-house"]
+                stone = Obstacles(with_rooms=False)
+                groups = solid_surfaces(model_bytes(self.city, tier, flight), flight, stone, COURT)
+                treads = [f for name, f in groups if name.startswith(("Travertine", "Sandstone courses"))]
+                self.assertTrue(treads, "missing stair stone")
+                ledge = solid_faces(model_bytes(self.city, tier, house), house, stone, COURT)
+                steps = top_of(np.concatenate(treads).astype(float), sites)
+                upper = top_of(np.concatenate(list(ledge)).astype(float), sites)
+                self.assertGreater(np.isfinite(steps).sum(), 0.9 * len(sites))
+                intrusions = np.count_nonzero(upper - steps > .03)
+                self.assertEqual(intrusions, 0, f"{tier} paving through the stair")
+
+    def test_the_right_rail_meets_the_terrace_from_above_and_from_the_side(self):
+        # Trimming the overhang left a tapered slit beside the rail. A ray
+        # through it could meet the lower court or the bank beyond the stairs.
+        sites = stair_grid(np.arange(6.6, 8.95, .03), np.arange(1.67, 1.83, .006))
+        # The backing is the new lowest point on the house. The selection
+        # box uses the same lower edge, rounded to the nearest centimetre.
+        house = "rc-31-inner-terrace-house"
+        deck, roofs = table_roofs((self.city / TABLE).read_bytes())
+        roof, = [row for row in roofs if row[7] == house]
+        self.assertAlmostEqual(float(roof[5]) - deck, self.parts[house]["bounds"]["min"][1],
+                               delta=.005)
+        # Four lines of sight from standing places on the terrace. Stop
+        # before the far bank so it cannot hide a missing face at the joint.
+        views = (
+            ((-103.4863, 21.096875, -41.4863), (-.35941733, -.21384233, .908345)),
+            ((-106.4863, 21.096875, -32.4863), (-.41903524, -.31721134, .85075639)),
+            ((-104.4863, 21.096875, -36.4863), (-.41348742, -.26015062, .87255362)),
+            ((-104.4863, 21.096875, -32.4863), (-.48007398, -.32521328, .81471793)),
+        )
+        for tier in TIERS:
+            faces = self.surfaces(tier)
+            with self.subTest(tier=tier, view="above"):
+                self.assertTrue((top_of(faces, sites) >= 12.).all(), "open rail joint")
+            for start, direction in views:
+                with self.subTest(tier=tier, view=start):
+                    self.assertTrue(cuts(faces, start, start + 30 * np.array(direction)))
 
     def test_the_exposed_strips_use_the_rock_transition_in_both_models(self):
         # Five visible sections to the left of the pot, including both lower
