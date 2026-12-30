@@ -101,23 +101,30 @@ impl Crowding {
     }
 }
 
-/// How near two come to each other from where they are `first_m` apart, leg by leg: the least
-/// distance on it and the one at its end. As long as they are nearer than `line_m` from the start
-/// and only draw apart it does not count: no way undoes it.
-fn nearest_anew_m(first_m: f32, legs: impl Iterator<Item = (f32, f32)>, line_m: f32) -> f32 {
-    let mut draws_apart_from_m = Some(first_m).filter(|&first_m| first_m < line_m);
-    let mut nearest_m = f32::INFINITY;
+/// Measure each leg only once for both the body and comfort limits. A pair
+/// that starts inside a limit and only draws apart does not count against it.
+/// They may have cleared one limit while still drawing apart inside the other.
+fn nearest_anew_m<const N: usize>(
+    first_m: f32,
+    legs: impl Iterator<Item = (f32, f32)>,
+    lines_m: [f32; N],
+) -> [f32; N] {
+    let mut leaving = lines_m.map(|line| first_m < line);
+    let mut previous = first_m;
+    let mut nearest = [f32::INFINITY; N];
     for (least_m, end_m) in legs {
-        let draws_apart = draws_apart_from_m
-            .is_some_and(|was_m| least_m >= was_m - ROUNDING_M && end_m > was_m + ROUNDING_M);
-        if draws_apart {
-            draws_apart_from_m = Some(end_m).filter(|&end_m| end_m < line_m);
-        } else {
-            draws_apart_from_m = None;
-            nearest_m = nearest_m.min(least_m);
+        let draws_apart = least_m >= previous - ROUNDING_M && end_m > previous + ROUNDING_M;
+        for i in 0..N {
+            if leaving[i] && draws_apart {
+                leaving[i] = end_m < lines_m[i];
+            } else {
+                leaving[i] = false;
+                nearest[i] = nearest[i].min(least_m);
+            }
         }
+        previous = end_m;
     }
-    nearest_m
+    nearest
 }
 
 /// How people step aside. Lengths are in the map's metres once the rules are in a city.
@@ -513,6 +520,15 @@ impl Companion {
         walks(&self.planned[0])
     }
 
+    /// Reuse a projection only while its starting sidestep and aim still match.
+    fn trial<'a>(&'a self, aim: Aim, residents: &ResidentRules, scratch: &'a mut Way) -> &'a Way {
+        if self.now.aim == aim {
+            return &self.way;
+        }
+        scratch.project(Sidestep { aim, ..self.now }, &self.planned, residents);
+        scratch
+    }
+
     fn way_with(&self, aim: Aim, residents: &ResidentRules) -> Way {
         Way::of(Sidestep { aim, ..self.now }, &self.planned, residents)
     }
@@ -538,48 +554,53 @@ fn is_left_behind(
 }
 
 /// Where somebody will be at each look.
+#[derive(Default)]
 struct Way {
     places: Vec<Vec2>,
-    /// No place on it is farther than this from the first.
-    spread_m: f32,
+    low: Vec2,
+    high: Vec2,
     is_as_planned: bool,
 }
 
 impl Way {
     fn of(sidestep: Sidestep, planned: &[Moment], residents: &ResidentRules) -> Self {
+        let mut way = Self::default();
+        way.project(sidestep, planned, residents);
+        way
+    }
+
+    /// Reuse the same storage for consecutive trial steps. Each leg lies
+    /// inside the box of its endpoints, including where the route bends.
+    fn project(&mut self, mut sidestep: Sidestep, planned: &[Moment], residents: &ResidentRules) {
         #[cfg(test)]
         tests::count_a_way();
-        let mut sidestep = sidestep;
-        let places: Vec<Vec2> = planned
-            .iter()
-            .map(|moment| {
-                let at = Vec2::from(moment.at) + sidestep.by;
+        self.places.clear();
+        self.places.reserve(planned.len());
+        self.low = Vec2::INFINITY;
+        self.high = Vec2::NEG_INFINITY;
+        self.is_as_planned = true;
+        let follows_plan = sidestep.is_over();
+        for moment in planned {
+            let at = Vec2::from(moment.at) + sidestep.by;
+            self.places.push(at);
+            self.low = self.low.min(at);
+            self.high = self.high.max(at);
+            self.is_as_planned &= Point::from(at) == moment.at;
+            if !follows_plan {
                 sidestep = sidestep.later(moment, LOOK_STEP_S, residents);
-                at
-            })
-            .collect();
-        let from_the_first_m = places.iter().map(|at| at.distance(places[0]));
-        Self {
-            spread_m: from_the_first_m.fold(0.0, f32::max),
-            is_as_planned: places
-                .iter()
-                .zip(planned)
-                .all(|(&at, moment)| Point::from(at) == moment.at),
-            places,
+            }
         }
     }
 
-    /// Whether two who go these ways come nearer than `needed_m` at all, by their first places.
     fn may_meet(&self, other: &Self, needed_m: f32) -> bool {
-        let apart_m = self.places[0].distance(other.places[0]);
-        apart_m <= self.spread_m + other.spread_m + needed_m
+        let gap = (self.low - other.high).max(other.low - self.high);
+        gap.max_element() <= needed_m + ROUNDING_M
     }
 
-    /// How near two come to each other who each go straight from look to look, [anew](nearest_anew_m).
-    fn nearest_anew_m(&self, other: &Self, line_m: f32) -> f32 {
+    fn nearest_anew_m(&self, other: &Self, lines_m: [f32; 2]) -> [f32; 2] {
         let legs = self.places.windows(2).zip(other.places.windows(2));
         let legs = legs.map(|(one, other)| leg_m([one[0] - other[0], one[1] - other[1]]));
-        nearest_anew_m(self.places[0].distance(other.places[0]), legs, line_m)
+        nearest_anew_m(self.places[0].distance(other.places[0]), legs, lines_m)
     }
 }
 
@@ -614,7 +635,9 @@ impl Nearby {
         for (companion, &aim) in self.companions.iter_mut().zip(aims) {
             if companion.now.aim != aim {
                 companion.now.aim = aim;
-                companion.way = Way::of(companion.now, &companion.planned, residents);
+                companion
+                    .way
+                    .project(companion.now, &companion.planned, residents);
             }
         }
     }
@@ -735,7 +758,11 @@ impl LookAhead<'_> {
             0.0
         };
         let home = vec![Aim::default(); party.companions.len()];
-        if self.crowding(index, &home, room_m).is_free() {
+        let at_home = self.crowding(index, &home, room_m);
+        if !steps_aside {
+            return at_home;
+        }
+        if at_home.is_free() {
             self.take(index, &home);
             return Crowding::default();
         }
@@ -858,20 +885,23 @@ impl LookAhead<'_> {
         let cuts = (0..=seats.len())
             .filter(|&cut| right.is_none() || party.can_shear_at(&seats, cut))
             .collect();
-        let weigh_to = |side: f32| -> Vec<Vec<Weighed>> {
-            let steps = |&seat: &usize| {
-                let companion = &party.companions[seat];
-                (0..=AIMS_A_SIDE)
-                    .map(|step| {
-                        let aim = Aim::beside(side * aim_at_m(step, most_m), right);
-                        let way = companion.way_with(aim, self.residents);
-                        self.weigh(index, companion, &way, 0.0)
-                    })
-                    .collect()
+        let mut trial = Way::default();
+        let mut to_the_left = Vec::with_capacity(seats.len());
+        let mut to_the_right = Vec::with_capacity(seats.len());
+        for &seat in &seats {
+            let companion = &party.companions[seat];
+            let mut weigh = |aim| {
+                let way = companion.trial(aim, self.residents, &mut trial);
+                self.weigh(index, companion, way, 0.0)
             };
-            seats.iter().map(steps).collect()
-        };
-        let [to_the_left, to_the_right] = [-1.0, 1.0].map(weigh_to);
+            // Step zero is the same straight-ahead route on both sides.
+            let home = weigh(Aim::default());
+            for (side, rows) in [(-1.0, &mut to_the_left), (1.0, &mut to_the_right)] {
+                let steps = (1..=AIMS_A_SIDE)
+                    .map(|step| weigh(Aim::beside(side * aim_at_m(step, most_m), right)));
+                rows.push(iter::once(home).chain(steps).collect());
+            }
+        }
         WeighedSteps {
             seats,
             cuts,
@@ -929,12 +959,10 @@ impl LookAhead<'_> {
     /// are each as crowded as their row says step by step.
     fn least_sidestep(&self, group: &[Vec<Weighed>], whom: LooksOutFor) -> (Crowding, u16) {
         let as_good_m = self.as_good_m();
-        let steps: Vec<Crowding> = (0..=usize::from(AIMS_A_SIDE))
-            .map(|step| {
-                let companions = group.iter().map(|steps| steps[step].by(whom));
-                companions.fold(Crowding::default(), Crowding::worst_of)
-            })
-            .collect();
+        let steps: [_; AIMS_A_SIDE as usize + 1] = std::array::from_fn(|step| {
+            let companions = group.iter().map(|steps| steps[step].by(whom));
+            companions.fold(Crowding::default(), Crowding::worst_of)
+        });
         let least_into_m = steps.iter().map(|step| step.into_strangers_m);
         let least_into_m = least_into_m.fold(f32::INFINITY, f32::min);
         let leads_least_into = |step: &Crowding| step.into_strangers_m <= least_into_m + as_good_m;
@@ -955,12 +983,13 @@ impl LookAhead<'_> {
         let rules = &self.residents.gives_way;
         let strangers = self.strangers_of(index).filter(|other| !other.walks());
         let strangers: Vec<&Companion> = strangers.collect();
-        let meets_who_makes_no_room = |companion: &Companion| {
-            let way = companion.way_with(Aim::default(), self.residents);
-            self.crowded_by_the_player_m(companion, &way, 0.0) > 0.0
+        let mut trial = Way::default();
+        let mut meets_who_makes_no_room = |companion: &Companion| {
+            let way = companion.trial(Aim::default(), self.residents, &mut trial);
+            self.crowded_by_the_player_m(companion, way, 0.0) > 0.0
                 || strangers
                     .iter()
-                    .any(|other| !self.crowding_by(companion, &way, other).is_free())
+                    .any(|other| !self.crowding_by(companion, way, other).is_free())
         };
         let far_m = rules.neighbour_m + ROUNDING_M;
         let is_far_aside = |companion: &Companion| companion.now.by.length() > far_m;
@@ -982,14 +1011,12 @@ impl LookAhead<'_> {
     /// How crowded the party numbered `index` is with `aims`. `room_m` more is asked for to the
     /// player.
     fn crowding(&self, index: usize, aims: &[Aim], room_m: f32) -> Crowding {
+        let mut trial = Way::default();
         let companions = self.parties[index].companions.iter().zip(aims);
         companions
             .map(|(companion, &aim)| {
-                if companion.now.aim == aim {
-                    return self.weigh(index, companion, &companion.way, room_m);
-                }
-                let way = companion.way_with(aim, self.residents);
-                self.weigh(index, companion, &way, room_m)
+                let way = companion.trial(aim, self.residents, &mut trial);
+                self.weigh(index, companion, way, room_m)
             })
             .map(|weighed| weighed.by_everybody)
             .fold(Crowding::default(), Crowding::worst_of)
@@ -1027,18 +1054,16 @@ impl LookAhead<'_> {
             return Crowding::default();
         }
         let bodies_m = companion.reach_m + other.reach_m;
+        let body_limit = bodies_m + self.residents.metres(ROOM_TO_A_STRANGER_M);
         let liked_m = bodies_m + self.residents.body_room.strangers_m;
-        if !way.may_meet(&other.way, liked_m) {
+        if !way.may_meet(&other.way, liked_m.max(body_limit)) {
             return Crowding::default();
         }
-        let short_of_m = |line_m: f32| {
-            let nearest_m = way.nearest_anew_m(&other.way, line_m);
-            (line_m - nearest_m).max(0.0)
-        };
-        let into_strangers_m = short_of_m(bodies_m + self.residents.metres(ROOM_TO_A_STRANGER_M));
+        let [body, comfort] = way.nearest_anew_m(&other.way, [body_limit, liked_m]);
+        let into_strangers_m = (body_limit - body).max(0.0);
         Crowding {
             into_strangers_m,
-            too_near_m: short_of_m(liked_m) - into_strangers_m,
+            too_near_m: (liked_m - comfort).max(0.0) - into_strangers_m,
         }
     }
 
@@ -1059,12 +1084,15 @@ impl LookAhead<'_> {
             }
             leg_m([leg[0] - from, leg[1] - player.at_look(look + 1)])
         });
-        let nearest_m = nearest_anew_m(way.places[0].distance(player.at), legs, needed_m);
+        let nearest_m = nearest_anew_m(way.places[0].distance(player.at), legs, [needed_m])[0];
         (needed_m - nearest_m).max(0.0)
     }
 
     /// Whether there is ground, as high as on the planned way, all along `way`.
     fn stays_level(&self, companion: &Companion, way: &Way) -> bool {
+        if way.is_as_planned {
+            return true;
+        }
         let planned = companion.planned.iter().zip(&companion.planned_altitudes_m);
         way.places
             .iter()
@@ -1271,7 +1299,7 @@ pub(in crate::home) mod tests {
             let legs = distances_m
                 .windows(2)
                 .map(|leg| (leg[0].min(leg[1]), leg[1]));
-            nearest_anew_m(distances_m[0], legs, line_m)
+            nearest_anew_m(distances_m[0], legs, [line_m])[0]
         };
         assert_eq!(nearest_m(&[0.5, 0.7, 0.9]), f32::INFINITY);
         // Nearer first, no farther at all, and apart but back again: each counts.
@@ -1279,6 +1307,44 @@ pub(in crate::home) mod tests {
         assert_eq!(nearest_m(&[0.5, 0.5, 0.5]), 0.5);
         assert_eq!(nearest_m(&[0.5, 1.2, 0.8]), 0.8);
         assert_eq!(nearest_m(&[1.2, 0.9, 1.4]), 0.9);
+    }
+
+    #[test]
+    fn crossing_the_body_limit_does_not_end_the_comfort_exemption() {
+        let legs = [(0.4, 0.7), (0.7, 0.8), (0.8, 1.2)];
+        let mut measured = 0;
+        let distances = legs.into_iter().inspect(|_| measured += 1);
+        assert_eq!(
+            nearest_anew_m(0.4, distances, [0.6, 1.0]),
+            [0.7, f32::INFINITY]
+        );
+        assert_eq!(measured, legs.len());
+        let returning = legs.into_iter().chain([(0.55, 0.55)]);
+        assert_eq!(nearest_anew_m(0.4, returning, [0.6, 1.0]), [0.55; 2]);
+    }
+
+    #[test]
+    fn swept_boxes_reject_parallel_paths_but_keep_crossings_and_bends() {
+        let residents = ResidentRules::as_written();
+        let walker = Someone::who_walks(0.0);
+        let path = walker.planned(20);
+        let straight = Way::of(walker.now, &path, &residents);
+        let mut other = Way::of(walker.now, &Someone::who_walks(2.0).planned(20), &residents);
+        assert!(!straight.may_meet(&other, 1.0));
+        assert!(straight.may_meet(&other, 2.0));
+
+        let mut bend = path[..3].to_vec();
+        for (moment, x) in bend.iter_mut().zip([-2., 2., -2.]) {
+            moment.at[0] = x;
+        }
+        let storage = other.places.as_ptr();
+        other.project(walker.now, &bend, &residents);
+        assert_eq!(storage, other.places.as_ptr());
+        assert_eq!(other.places.len(), 3);
+        assert!(straight.may_meet(&other, 0.1));
+        assert_eq!(straight.nearest_anew_m(&other, [0.1, 0.5]), [0.; 2]);
+        other.project(walker.now, &Someone::who_walks(3.0).planned(20), &residents);
+        assert!(!straight.may_meet(&other, 1.0));
     }
 
     #[test]
