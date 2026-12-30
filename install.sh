@@ -688,7 +688,7 @@ build_identity() {
             if [ -n "$native_cpu" ] && [ -n "$features" ]; then mode=native; fi
         fi
     fi
-    identity=$(printf '%s\n' "$mode" "$compiler" "$native_cpu" "$features" "$codegen_units" \
+    identity=$(printf '%s\n' "$mode" "$compiler" "$native_cpu" "$features" "$codegen_units" --all-features \
         "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
         "${CARGO_BUILD_RUSTFLAGS:-}" | sum_of -)
     [ "${#identity}" -eq 64 ] || stop 'could not identify the compiler settings'
@@ -705,7 +705,7 @@ compile_game() (
     export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$codegen_units"
     say "Release build: CPU $mode, compiler jobs ${CARGO_BUILD_JOBS:-automatic}, codegen units $codegen_units."
     export CARGO_TARGET_DIR="$checkout/target" CARGO_BUILD_BUILD_DIR="$checkout/target"
-    exec cargo build --release -p aetherfall < /dev/null
+    exec cargo build --release -p aetherfall --all-features < /dev/null
 )
 
 build_game() {

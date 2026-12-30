@@ -422,7 +422,7 @@ function Get-BuildIdentity {
             }
         }
     } catch { $mode = 'portable' }
-    $inputs = @($mode, $compiler, $cpuName, $features, $units,
+    $inputs = @($mode, $compiler, $cpuName, $features, $units, '--all-features',
                 $env:RUSTFLAGS, $env:CARGO_ENCODED_RUSTFLAGS, $env:CARGO_BUILD_RUSTFLAGS) -join "`n"
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-', '') }
@@ -458,7 +458,7 @@ function Build-Game([string]$Root) {
     $variables.CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $plan.Units
     Say "Release build: CPU $($plan.Mode), compiler jobs $jobs, codegen units $($plan.Units)."
     Invoke-WithEnvironment $variables {
-        & cargo build --release -p aetherfall
+        & cargo build --release -p aetherfall --all-features
         if ($LASTEXITCODE -ne 0) {
             throw 'the game did not build, see the message above. A full disk can cause this. For a CPU compatibility problem try -Portable. Then run this again.'
         }

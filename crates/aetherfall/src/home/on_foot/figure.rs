@@ -294,9 +294,8 @@ impl Loading {
 }
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-fn tidewarden_folder() -> Option<std::path::PathBuf> {
-    std::env::var_os("AETHERFALL_RAGDOLL_DIR")
-        .map(std::path::PathBuf::from)
+pub(super) fn tidewarden_folder() -> Option<std::path::PathBuf> {
+    super::place_of("AETHERFALL_RAGDOLL_DIR", "figures", "figures")
         .filter(|dir| dir.join("Tidewarden-Bevy.glb").is_file())
 }
 
