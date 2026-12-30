@@ -135,12 +135,14 @@ struct FilePin<'a> {
 /// around them and the walking ground change. The floor, table, maps and water still match R18.
 /// R20 lowers the raised earth strips and thin ridges beside the paving and closes the gaps in the
 /// ground. One house's foot in the table is 0.1 city units lower. The floor, maps and water still match R19.
+/// R21 lowers five paving and rock ridges, fits four garden edges into the banks and moves
+/// one elder with its ledge. The floor, table, maps and water still match R20.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r20/city",
+    folder_in_data: "release-2c4e6706-r21/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "0ba6cd59ae928d66b78e27742fd852b23423d7e2e3e4ca7c380f0f07c191b216",
-        register_pin: "295595e9ad786af38b9006a486cff70b2e4db3455d9a2fab7d670474f51fea5d",
+        placement_pin: "57d79ef4906533fd6368dc6cc11c43a279e6252f247f7eccd64da7872e037935",
+        register_pin: "22126d8095d7edaf3aa9ef9b3efe6941277e9c7891dcb698fc461b9d0f75bebe",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
