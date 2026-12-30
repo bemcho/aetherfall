@@ -95,11 +95,10 @@ impl Skin {
     }
 
     /// A jump from touching distance can swing a bent knee through
-    /// the wall before the fingers reach it. Probe the padded knee in
-    /// the actor's forward direction and tuck the leg back at the hip.
+    /// the wall before the fingers reach it. A projecting cap can catch
+    /// the wider part of the thigh while the knee passes underneath.
     /// The hand targets, pelvis and collision body stay where they are.
     pub(super) fn tuck_at_wall(&self, pose: &mut [Transform], actor: Transform, stone: &Stone) {
-        let radius = 0.085 * actor.scale.x;
         for [thigh, shin, _] in self.layout().legs {
             let hip = self.joint(pose, thigh);
             let knee = self.joint(pose, shin).translation;
@@ -107,17 +106,28 @@ impl Skin {
             if knee.z <= 0. || leg.z <= 0. || leg.y >= 0. {
                 continue;
             }
-            let from = actor.transform_point(knee.with_z(0.));
-            let to = actor.transform_point(knee);
-            let way = stone.ball_way(from, to, radius);
-            if way >= 1. {
-                continue;
-            }
-            let forward = (knee.z * way - hip.translation.z).clamp(0., leg.z);
             let current = leg.z.atan2(-leg.y);
-            let safe = (forward / leg.yz().length()).asin();
-            let turn = Quat::from_rotation_x(current - safe);
-            self.face(pose, thigh, turn * hip.rotation);
+            let tuck = |point: Vec3, radius_m: f32| {
+                if point.z <= 0. {
+                    return 0.;
+                }
+                let from = actor.transform_point(point.with_z(0.));
+                let to = actor.transform_point(point);
+                let way = stone.ball_way(from, to, radius_m * actor.scale.x);
+                if way >= 1. {
+                    return 0.;
+                }
+                let link = point - hip.translation;
+                let forward = (point.z * way - hip.translation.z).clamp(0., link.z);
+                current - (forward / link.yz().length()).asin()
+            };
+            // Both probes are on the same rigid link. Use the larger
+            // required angle once, so the two corrections cannot add up.
+            let lower_thigh = hip.translation.lerp(knee, 0.8);
+            let angle = tuck(knee, 0.085).max(tuck(lower_thigh, 0.125));
+            if angle > 0. {
+                self.face(pose, thigh, Quat::from_rotation_x(angle) * hip.rotation);
+            }
         }
     }
 
