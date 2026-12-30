@@ -139,7 +139,9 @@ fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> 
     let fits = |past: f32| {
         let centre = edge + forward * m(past);
         let (y, _) = stone.floor(centre, m(DIP_M), m(DIP_M))?;
-        if !stone.is_clear(centre.with_y(y + m(CLEAR_M)), body)
+        // Check the standing pose on the floor. The raised sweep below
+        // starts above the capsule's actual rest height on a slope.
+        if !stone.is_clear(centre.with_y(y), body)
             || !supports_boots(stone, centre, forward, 0., rules)
         {
             return None;
@@ -226,12 +228,20 @@ fn standing_place(
             by_m: rules.scale.real(crest - edge.y),
         });
     }
-    let exit = far.with_y(crest);
+    // On an uphill top the round foot touches ahead of its centre.
+    // As in gt_collision's slope rest, the centre must be one radius
+    // from the plane along its normal before adding the sweep gap.
+    let crossing = if normal.dot(forward) < 0. {
+        crest.max(floor + rules.body().radius_m * (normal.y.recip() - 1.))
+    } else {
+        crest
+    };
+    let exit = far.with_y(crossing);
     // A floor found behind a wall is no place: it cannot be reached.
     let lift = Vec3::Y * m(CLEAR_M);
     let way = unobstructed(
         stone,
-        edge.with_y(crest) + lift,
+        edge.with_y(crossing) + lift,
         exit + lift,
         rules.body(),
         rules,
