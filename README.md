@@ -187,10 +187,10 @@ These keys work with Pause and Settings closed.
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
 | F6 | Toggle the sky and the cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
 | F7 | Toggle the Home overview. |
-| F8 | Toggle the Science Bench. |
+| F8 | Toggle the read-only Science Bench. |
 | F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to the view you left, then press it again to resume the same battle. |
 
-The read-only Home and Science panels share one simulation. Closing
+In the `--rock-city` preview F7 and F8 are read-only and share one simulation. Closing
 or switching panels keeps their progress for the current visit. Returning from
 battle resets the panels and restores the original lighting and sky setting. The battle has its own in-memory session. The battle and
 the `--rock-city` Month start fresh on restart.
@@ -234,6 +234,7 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
+| F8 | Open or close the Science Bench: what each Bench does and what comes next, with buttons to stop it, to find it a job, to see the Trial's leads, to choose a seal and to read a finding. On foot the walker stops and the pointer is free while you see it. Close it, minimize it or hide it with F1 to walk on. |
 | G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
 
 Walking needs the city's `walk` folder, which this version's city archive holds beside

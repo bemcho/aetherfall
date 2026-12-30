@@ -6,6 +6,8 @@ use af_cards::{
     text::{first_sentence, words},
     use_row::{Duration, Measure, Object, PatternRef, Use},
 };
+use af_home::data::HomeData;
+use bevy::log::warn;
 use std::sync::OnceLock;
 
 use super::text::{HomeText, area_name, measure_word};
@@ -93,8 +95,9 @@ pub enum PageLine {
 
 /// A Real card's Library page, top to bottom: its kind, title, byline, status, digest, terms,
 /// note, credit, the folded abstract of an arXiv card, the link; then, below the rule, the
-/// invented half with the bridge and the uses in their order (V3 L6058, L2860).
-pub fn card_page(card: &Card, text: &HomeText) -> Vec<PageLine> {
+/// invented half with the bridge and the uses in their order (V3 L6058, L2860). `data` names the
+/// Patterns.
+pub fn card_page(card: &Card, text: &HomeText, data: &HomeData) -> Vec<PageLine> {
     let real = card
         .real
         .as_ref()
@@ -137,7 +140,11 @@ pub fn card_page(card: &Card, text: &HomeText) -> Vec<PageLine> {
     if let Some(bridge) = &game.bridge {
         page.push(PageLine::Bridge(bridge.clone()));
     }
-    page.extend(game.uses.iter().map(|use_row| use_line(use_row, text)));
+    page.extend(
+        game.uses
+            .iter()
+            .map(|use_row| use_line(use_row, text, data)),
+    );
     page
 }
 
@@ -224,12 +231,12 @@ fn abstract_lines(card: &Card, real: &RealHalf, text: &HomeText) -> Vec<PageLine
     lines
 }
 
-fn use_line(use_row: &Use, text: &HomeText) -> PageLine {
+fn use_line(use_row: &Use, text: &HomeText, data: &HomeData) -> PageLine {
     PageLine::Use {
         heading: format!(
             "{}: {}",
             area_name(use_row.area, text),
-            object_words(&use_row.object)
+            object_words(&use_row.object, data)
         ),
         first_use: use_row.first_use.clone(),
         measures: measures_text(&use_row.measures, text),
@@ -237,10 +244,10 @@ fn use_line(use_row: &Use, text: &HomeText) -> PageLine {
     }
 }
 
-/// A use's object in words: "Method Wind Tables", "Pattern P-PLA-2d", "Common".
-fn object_words(object: &Object) -> String {
+/// A use's object in words: "Method Wind Tables", "Pattern Salt-packed Seals", "Common".
+fn object_words(object: &Object, data: &HomeData) -> String {
     let (kind, name) = match object {
-        Object::Pattern(PatternRef::Named(name)) => ("Pattern", Some(name.as_str())),
+        Object::Pattern(PatternRef::Named(id)) => ("Pattern", Some(pattern_name(id, data))),
         Object::Pattern(PatternRef::Field) => ("Pattern", None),
         Object::Method(name) => ("Method", Some(name.as_str())),
         Object::Work(name) => ("Work", Some(name.as_str())),
@@ -252,6 +259,16 @@ fn object_words(object: &Object) -> String {
         Some(name) => format!("{kind} {name}"),
         None => kind.to_owned(),
     }
+}
+
+/// A Pattern's name in the Pattern book. A pack made for another book can name one this book lacks:
+/// its page keeps the id.
+fn pattern_name<'a>(id: &'a str, data: &'a HomeData) -> &'a str {
+    let Some(row) = data.patterns.iter().find(|row| row.id == id) else {
+        warn!("Home library: the Pattern book has no {id}");
+        return id;
+    };
+    &row.name
 }
 
 fn measure_change(measure: Measure, value: i32, duration: Duration, text: &HomeText) -> String {
@@ -269,6 +286,10 @@ mod tests {
     use super::*;
     use crate::home::browser::{Os, browser_command};
     use af_cards::{pack::builtin_slice, testkit::test_pack, use_row::Measure};
+
+    fn home_data() -> HomeData {
+        HomeData::builtin().unwrap()
+    }
 
     fn kind_name(line: &PageLine) -> &'static str {
         match line {
@@ -351,6 +372,7 @@ mod tests {
         let page = card_page(
             test_pack().card("test:w1").unwrap(),
             &HomeText::builtin().unwrap(),
+            &home_data(),
         );
         let kinds: Vec<&str> = page.iter().map(kind_name).collect();
         assert_eq!(
@@ -418,7 +440,7 @@ mod tests {
     fn a_primers_page_has_its_label_and_nothing_below_the_link() {
         let pack = test_pack();
         let primer = pack.primers()[0];
-        let page = card_page(primer, &HomeText::builtin().unwrap());
+        let page = card_page(primer, &HomeText::builtin().unwrap(), &home_data());
         assert_eq!(
             page[0],
             PageLine::Label {
@@ -434,6 +456,28 @@ mod tests {
             "{}: a link-only card has no fold",
             primer.id
         );
+    }
+
+    #[test]
+    fn a_pattern_goes_by_its_name_in_the_months_own_book() {
+        let mut data = home_data();
+        let war = data.use_row("PLA-2d.War").unwrap().clone();
+        let mut card = test_pack().card("test:w1").unwrap().clone();
+        card.game.as_mut().unwrap().uses = vec![war];
+        let text = HomeText::builtin().unwrap();
+        let heading = |data: &HomeData| match card_page(&card, &text, data).pop() {
+            Some(PageLine::Use { heading, .. }) => heading,
+            other => panic!("the page ends with its use, not {other:?}"),
+        };
+        assert_eq!(heading(&data), "War: Pattern Salt-packed Seals");
+
+        let id = "P-PLA-2d";
+        let row = data.patterns.iter_mut().find(|row| row.id == id);
+        row.unwrap().name = "Brine Seals".into();
+        assert_eq!(heading(&data), "War: Pattern Brine Seals");
+
+        data.patterns.retain(|row| row.id != id);
+        assert_eq!(heading(&data), "War: Pattern P-PLA-2d");
     }
 
     #[test]
@@ -482,7 +526,7 @@ mod tests {
     fn an_arxiv_card_without_a_paper_licence_reads_unknown() {
         let mut card = test_pack().card("test:w1").unwrap().clone();
         card.prov.paper_licence_url = None;
-        let page = card_page(&card, &HomeText::builtin().unwrap());
+        let page = card_page(&card, &HomeText::builtin().unwrap(), &home_data());
         assert!(page.contains(&PageLine::Section {
             heading: "Paper licence".into(),
             body: "unknown".into()
@@ -492,8 +536,9 @@ mod tests {
     #[test]
     fn the_digests_three_sections_precede_the_fold_and_hold_at_most_120_words() {
         let text = HomeText::builtin().unwrap();
+        let data = home_data();
         for card in test_pack().pool() {
-            let page = card_page(card, &text);
+            let page = card_page(card, &text, &data);
             let digest = ["What was known", "What was found", "Why it matters"].map(|heading| {
                 page.iter()
                     .find_map(|line| match line {
