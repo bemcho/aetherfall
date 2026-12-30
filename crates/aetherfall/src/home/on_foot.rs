@@ -1,6 +1,8 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
 pub(super) mod city_doors;
 mod climb;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod climb_mode;
 pub(super) mod compass_doors;
 mod crawl;
 mod edge;
@@ -255,7 +257,12 @@ pub(super) fn add(app: &mut App) {
         .or_eager(resource_removed::<OnFoot>)
         .or_eager(resource_exists_and_changed::<Bindings<Action>>);
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-    let update_guide = update_guide.or_eager(grip_changed);
+    let update_guide = {
+        climb_mode::add(app);
+        update_guide
+            .or_eager(grip_changed)
+            .or_eager(resource_exists_and_changed::<gt_settings::Settings>)
+    };
     app.init_resource::<Trial>()
         // The camera makes it too, but a Home without one can offer the walk as well.
         .init_resource::<CoverMap>()
@@ -411,6 +418,8 @@ fn add_button(
 
 #[derive(SystemParam)]
 struct Access<'w, 's> {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    settings: Option<Res<'w, gt_settings::Settings>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     dialogs: Query<'w, 's, (), With<Dialog>>,
     covers: Query<'w, 's, (), With<crate::scene::HomeCover>>,
@@ -723,6 +732,10 @@ fn read(
     walk.active = access.open();
     *was_at_the_bench = access.bench.is_in_view();
     walk.steering = Steering::default();
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    if !walk.active || *was_at_the_bench {
+        walk.walker.balance.climbing = default();
+    }
     if !walk.active {
         walk.walker.halt();
         if !access.windows.single().is_ok_and(|win| win.focused) {
@@ -750,6 +763,19 @@ fn read(
     // A press in the picture that starts the walk or ends a menu belonged to what was there before.
     let pressed = |action| was_steered && actions.just_pressed(action);
     walk.steering.jumps = pressed(Action::FootJump);
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    {
+        let automatic = climb_mode::automatic(access.settings.as_deref());
+        // S must still release a grip while W and Jump are held together.
+        if automatic && hanging(walk) && keys.pressed(walker::BACK) {
+            walk.steering.forward = -1.;
+        }
+        walk.walker.balance.climbing.read(
+            automatic,
+            walk.steering.jumps,
+            actions.pressed(Action::FootJump),
+        );
+    }
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     walk.walker
         .balance
@@ -878,9 +904,14 @@ fn step(
     }
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     let before_step = walk.walker;
-    if walk.walker.has_climb
-        && (walk.steering.jumps || matches!(walk.walker.posture, walker::Posture::Climbing(_)))
-    {
+    let planning =
+        walk.steering.jumps || matches!(walk.walker.posture, walker::Posture::Climbing(_));
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let planning = planning
+        || (walk.walker.balance.climbing.held()
+            && walk.steering.forward > 0.
+            && walk.walker.posture == walker::Posture::Standing);
+    if walk.walker.has_climb && planning {
         among_people.include_climb_route(walk.walker.feet, &people, &walk.rules);
     }
     walk.walker.follow_keys(
@@ -1004,16 +1035,23 @@ fn grip_changed(walk: Option<Res<OnFoot>>, mut before: Local<bool>) -> bool {
 /// The line in the corner that names the city's keys names the walk's while somebody walks.
 fn name_the_keys(
     walk: Option<Res<OnFoot>>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))] settings: Option<
+        Res<gt_settings::Settings>,
+    >,
     bindings: Res<Bindings<Action>>,
     hints: Query<&Children, With<LiveHint>>,
     mut texts: Query<&mut Text>,
 ) {
     let words = match walk {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        Some(walk) if hanging(&walk) => format!(
-            "Hanging · W pull up · S let go · {} kick away · G leave · Esc Menu",
-            key_cap(bindings.binding(Action::FootJump))
-        ),
+        Some(walk) if hanging(&walk) => {
+            let jump = key_cap(bindings.binding(Action::FootJump));
+            if climb_mode::automatic(settings.as_deref()) {
+                format!("Hanging · W or {jump} pull up · S let go · G leave · Esc Menu")
+            } else {
+                format!("Hanging · W pull up · S let go · {jump} kick away · G leave · Esc Menu")
+            }
+        }
         Some(_) => keys_while_walking(&bindings),
         None => LIVE_TO_BATTLE.to_owned(),
     };

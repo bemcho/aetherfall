@@ -9,6 +9,122 @@ fn at_face() -> Walker {
     w
 }
 
+#[test]
+fn automatic_climbing_pulls_from_held_keys_or_a_second_tap_before_the_grip_settles() {
+    let on = stone(&obstacle(2.30, 3., 0.));
+    for hz in [20, 60, 144] {
+        for how in ["hold", "pump", "air tap", "grip tap"] {
+            let mut w = at_face();
+            let mut caught = false;
+            for frame in 0..4 * hz {
+                let first_grip = held(&w) && !caught;
+                caught |= first_grip;
+                let pressing = frame == 0
+                    || match how {
+                        "pump" => frame % (hz / 7) == 0,
+                        "air tap" => frame == hz / 6,
+                        "grip tap" => first_grip,
+                        _ => false,
+                    };
+                let jumping = how == "hold" || pressing;
+                w.balance.climbing.read(true, pressing, jumping);
+                let keys = Steering {
+                    jumps: pressing,
+                    forward: f32::from(matches!(how, "pump" | "hold")),
+                    ..default()
+                };
+                next(&mut w, &on, keys, 1. / hz as f32);
+                if w.posture == Posture::Standing {
+                    break;
+                }
+            }
+            assert!(
+                caught && w.posture == Posture::Standing && (w.feet.y - 2.30).abs() < 0.01,
+                "{how} at {hz} Hz: {w:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn automatic_climbing_allows_a_drop_even_with_a_pull_queued() {
+    let on = stone(&obstacle(2.30, 3., 0.));
+    let mut w = at_face();
+    for frame in 0..60 {
+        let drop_now = held(&w);
+        w.balance.climbing.read(true, frame == 0 || drop_now, true);
+        let keys = Steering {
+            jumps: frame == 0 || drop_now,
+            forward: if drop_now { -1. } else { 1. },
+            ..default()
+        };
+        if drop_now {
+            w.follow_keys(keys, 0., &on, &WalkRules::in_metres());
+            assert!(matches!(w.posture, Posture::InTheAir(j) if j.from_grip && j.rises_m_s == 0.));
+            assert_eq!(w.velocity_m_s, Vec2::ZERO);
+            return;
+        }
+        next(&mut w, &on, keys, 1. / 60.);
+    }
+    panic!("never reached the grip");
+}
+
+#[test]
+fn holding_jump_never_relaunches_at_an_unreachable_wall() {
+    let on = stone(&obstacle(4.0, 3., 0.));
+    let mut w = at_face();
+    for frame in 0..180 {
+        w.balance.climbing.read(true, frame == 0, true);
+        next(
+            &mut w,
+            &on,
+            Steering {
+                forward: 1.,
+                jumps: frame == 0,
+                ..default()
+            },
+            1. / 60.,
+        );
+        if frame > 60 {
+            assert_eq!(w.posture, Posture::Standing, "{frame}: {w:?}");
+        }
+    }
+}
+
+#[test]
+fn holding_jump_only_repeats_a_climb_at_a_real_obstacle() {
+    let ground = stone(&floor(0., -5., 6.));
+    let on = stone(&obstacle(2.30, 3., 0.));
+    let mut w = at_face();
+    let keys = Steering {
+        forward: 1.,
+        ..default()
+    };
+    for frame in 0..70 {
+        w.balance.climbing.read(true, frame == 0, true);
+        next(
+            &mut w,
+            &ground,
+            Steering {
+                jumps: frame == 0,
+                ..keys
+            },
+            1. / 60.,
+        );
+        if frame > 45 {
+            assert_eq!(w.posture, Posture::Standing);
+        }
+    }
+    w.feet.z = -0.44;
+    for _ in 0..240 {
+        next(&mut w, &on, keys, 1. / 60.);
+        if w.posture == Posture::Standing && w.feet.y > 2. {
+            return;
+        }
+    }
+    panic!("held keys did not carry over to the obstacle: {w:?}");
+}
+
 pub(super) fn next(w: &mut Walker, on: &Stone, keys: Steering, dt: f32) {
     let rules = WalkRules::in_metres();
     w.follow_keys(keys, 0., on, &rules);

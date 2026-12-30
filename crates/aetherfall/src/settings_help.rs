@@ -109,8 +109,11 @@ struct Entry {
 impl Entry {
     /// Only Home registers the game rows here. All launches share the same bindings,
     /// including the optional fall control on builds that have it.
-    fn offered(&self, has_home: bool) -> bool {
+    fn offered(&self, has_home: bool, offers_walk: bool) -> bool {
         match &self.row {
+            Row::Game(key) if key == "climbing" => {
+                offers_walk && cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))
+            }
             Row::Game(_) => has_home,
             Row::Action(key) if key == "foot_fall" => {
                 cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))
@@ -170,7 +173,7 @@ pub(crate) fn add(app: &mut App, flags: &Flags) {
         .and_then(|entries| {
             let offered: Vec<Entry> = entries
                 .into_iter()
-                .filter(|entry| entry.offered(has_home))
+                .filter(|entry| entry.offered(has_home, flags.offers_walk()))
                 .collect();
             describe(&mut helps, offered.clone())?;
             Ok(offered)
@@ -305,8 +308,22 @@ mod tests {
             .resource::<gt_settings::Bindings<Action>>()
             .iter()
             .any(|action| action.name == "foot_fall");
-        assert_eq!(entry.offered(false), enabled);
-        assert_eq!(entry.offered(true), enabled);
+        assert_eq!(entry.offered(false, false), enabled);
+        assert_eq!(entry.offered(true, true), enabled);
+    }
+
+    #[test]
+    fn climbing_help_is_only_offered_with_the_ledge_controls() {
+        let entry = shipped()
+            .into_iter()
+            .find(|entry| matches!(&entry.row, Row::Game(key) if key == "climbing"))
+            .unwrap();
+        assert!(!entry.offered(true, false));
+        assert!(!entry.offered(false, false));
+        assert_eq!(
+            entry.offered(true, true),
+            cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))
+        );
     }
 
     #[test]

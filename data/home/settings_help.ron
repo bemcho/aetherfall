@@ -230,6 +230,15 @@
         ],
     ),
 
+    (
+        row: Game("climbing"),
+        about: "Choose how to climb on foot. Press S to let go of a ledge.",
+        choices: [
+            ("automatic", "Hold W and Jump to climb as soon as your hands catch. You can also tap Jump again to pull up."),
+            ("manual", "After catching a ledge, release W and press it again to pull up. Press Jump again to kick away."),
+        ],
+    ),
+
     // Controls.
     (
         row: Action("settings"),
