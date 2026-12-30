@@ -335,12 +335,15 @@ fn going_to_the_weighing_closes_an_unanswered_trial_once_and_for_good() {
         let kept = gate.ledger().trial_manners.get(STORM_SALT);
         assert_eq!(kept, Some(&TrialManner::Closed));
         let late = choose(STORM_SALT, TrialManner::Open);
-        assert_refused(gate, late, HomeRefusal::NotOffered);
+        // The gate holds the clock, and that is said before anything else.
+        assert_refused(gate, late.clone(), HomeRefusal::Blocked);
 
         let report = carried(Faction::Tidewardens);
         act_accepted(gate, HomeAction::RecordWeighing(report));
         assert_eq!(gate.ledger().day, 16);
         assert!(!gate.events().contains(&by_default), "closed once");
+        act_accepted(gate, HomeAction::Dismiss(Prompt::Say));
+        assert_refused(gate, late, HomeRefusal::NotOffered);
     }
     assert_eq!(reopened.state_hash(), sim.state_hash());
 }
@@ -402,13 +405,22 @@ fn the_nets_a_ready_use_and_the_question_never_ask() {
     assert!(!events.iter().any(is_trial_card));
 }
 
-/// Storm Salt begun so late that its Trial falls on the dawn of `trial_day`.
+/// Storm Salt begun so late that its Trial falls on the dawn of `trial_day`. The nets run on Bench 2
+/// from before it: the old script of day 42 goes to the oldest project, and its two bench-days would
+/// bring the Trial forward.
 fn storm_salt_with_its_trial_on(trial_day: Day) -> HomeSim {
     let mut sim = home();
     to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
     run_quietly_to_tick(&mut sim, dawn_of(trial_day - 4) + 1);
+    let nets = HomeAction::Assign {
+        bench: BENCH_2,
+        job: JobChoice::MendingNets,
+    };
+    act_accepted(&mut sim, nets);
     act_accepted(&mut sim, research(STORM_SALT));
     run_quietly_to_tick(&mut sim, dawn_of(trial_day) + 1);
+    let is_held = |event: &HomeEvent| matches!(event, HomeEvent::TrialHeld { .. });
+    assert!(sim.events().iter().any(is_held), "no Trial on {trial_day}");
     sim
 }
 
@@ -477,6 +489,9 @@ fn a_month_with_an_open_and_a_closed_trial_replays_the_same_twice() {
     act_logged(&mut sim, &mut log, research(STORM_SALT));
     run_to_block(&mut sim, TICKS_PER_DAY * 5);
     act_logged(&mut sim, &mut log, choose(STORM_SALT, TrialManner::Closed));
+    // The Call holds the choice's tick, and a replay ends before the commands of its last tick.
+    act_logged(&mut sim, &mut log, HomeAction::GoToWeighing);
+    run_to_tick(&mut sim, dusk_of(15) + 1);
     let until = sim.tick();
 
     let (replayed, events) = replay_events(&log, until);
