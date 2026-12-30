@@ -1,9 +1,15 @@
 //! The render world's step: a map that stands is taken off the view's list of maps to draw.
 
 use bevy::{
-    pbr::{LightEntity, ViewLightEntities, ViewShadowBindings},
+    app::SubApp,
+    pbr::{LightEntity, Shadow, ViewLightEntities, ViewShadowBindings},
     prelude::*,
-    render::{Extract, render_resource::TextureId},
+    render::{
+        Extract, Render, RenderSystems,
+        render_phase::{BinnedRenderPhase, ViewBinnedRenderPhases},
+        render_resource::TextureId,
+        view::{ExtractedView, RetainedViewEntity},
+    },
 };
 
 use super::{FIRST_KEPT, FarMaps, KEPT, Redraw, Redraws};
@@ -62,14 +68,19 @@ fn is_left_standing(light: &LightEntity, standing: Standing) -> bool {
     )
 }
 
-/// Bevy clears and draws the maps on this list. The queues of a map that is not on it go on being
-/// kept, so its next drawing has every caster.
+/// Only maps removed from the draw list in this frame can skip batch preparation.
+#[derive(Resource, Default)]
+pub(super) struct UnbatchedMaps(Vec<(RetainedViewEntity, Option<BinnedRenderPhase<Shadow>>)>);
+
+/// Bevy clears and draws the maps on this list. Its batching systems visit every
+/// shadow phase independently, so remember the exact views omitted here.
 pub(super) fn leave_standing_maps_alone(
     standing: Res<Standing>,
     redraws: Res<Redraws>,
     mut last: Local<LastTexture>,
     mut views: Query<(&mut ViewLightEntities, &ViewShadowBindings)>,
-    lights: Query<&LightEntity>,
+    lights: Query<(&LightEntity, &ExtractedView)>,
+    mut skipped: ResMut<UnbatchedMaps>,
 ) {
     // The maps are kept for one 3D view only.
     let Ok((mut view, bindings)) = views.single_mut() else {
@@ -78,15 +89,102 @@ pub(super) fn leave_standing_maps_alone(
     let texture = bindings.directional_light_depth_texture.id();
     let standing = last.standing_in(texture, *standing, &redraws);
     view.lights.retain(|&view_light| {
-        !lights
-            .get(view_light)
-            .is_ok_and(|light| is_left_standing(light, standing))
+        if let Ok((light, shadow_view)) = lights.get(view_light)
+            && is_left_standing(light, standing)
+        {
+            skipped.0.push((shadow_view.retained_view_entity, None));
+            return false;
+        }
+        true
     });
+}
+
+pub(super) fn add_shadow_batching(render: &mut SubApp) {
+    render.init_resource::<UnbatchedMaps>().add_systems(
+        Render,
+        (
+            set_aside
+                .after(RenderSystems::Queue)
+                .before(RenderSystems::PhaseSort),
+            put_back
+                .after(RenderSystems::PrepareResourcesBatchPhases)
+                .before(RenderSystems::PrepareResourcesWritePhaseBuffers),
+        ),
+    );
+}
+
+/// Queue changes still reach the persistent bins, including additions and removals
+/// since the last redraw. Only sorting and building this frame's batches are skipped.
+fn set_aside(
+    mut skipped: ResMut<UnbatchedMaps>,
+    mut phases: ResMut<ViewBinnedRenderPhases<Shadow>>,
+) {
+    for (view, phase) in &mut skipped.0 {
+        *phase = phases.remove(view);
+    }
+}
+
+/// The buffer writer needs to see each phase with an empty batch list so it
+/// clears the previous frame's GPU unpacking jobs for that view.
+fn put_back(
+    mut skipped: ResMut<UnbatchedMaps>,
+    mut phases: ResMut<ViewBinnedRenderPhases<Shadow>>,
+) {
+    for (view, phase) in skipped.0.drain(..) {
+        if let Some(phase) = phase {
+            phases.insert(view, phase);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{super::tests::BOTH, *};
+    use bevy::render::batching::gpu_preprocessing::GpuPreprocessingMode;
+
+    #[test]
+    fn a_standing_map_keeps_its_queue_and_resumes_batching_on_redraw() {
+        type Phases = ViewBinnedRenderPhases<Shadow>;
+        let map = |index| RetainedViewEntity::new(Entity::PLACEHOLDER.into(), None, index);
+        let (near, far, missing) = (map(0), map(2), map(3));
+        let mut render = SubApp::new();
+        render.add_schedule(Render::base_schedule());
+        add_shadow_batching(&mut render);
+        let check_views = move |phases: Res<Phases>, mut second_frame: Local<bool>| {
+            assert!(phases.contains_key(&near));
+            assert_eq!(phases.contains_key(&far), *second_frame);
+            *second_frame = true;
+        };
+        render.init_resource::<Phases>().add_systems(
+            Render,
+            (
+                (move |mut phases: ResMut<Phases>| {
+                    for view in [near, far] {
+                        phases.prepare_for_new_frame(view, GpuPreprocessingMode::Culling);
+                    }
+                    // This allocation must survive a skipped draw.
+                    phases.get_mut(&far).unwrap().batchable_meshes.reserve(16);
+                })
+                .in_set(RenderSystems::Queue),
+                check_views.in_set(RenderSystems::PhaseSort),
+                check_views.in_set(RenderSystems::PrepareResourcesBatchPhases),
+                (move |phases: Res<Phases>| {
+                    assert!(phases[&far].batchable_meshes.capacity() >= 16);
+                    assert!(phases.contains_key(&near));
+                    assert!(!phases.contains_key(&missing));
+                })
+                .in_set(RenderSystems::PrepareResourcesWritePhaseBuffers),
+            ),
+        );
+        let world = render.world_mut();
+        world
+            .resource_mut::<UnbatchedMaps>()
+            .0
+            .extend([(far, None), (missing, None)]);
+        world.run_schedule(Render);
+        assert!(world.resource::<UnbatchedMaps>().0.is_empty());
+        world.run_schedule(Render);
+    }
 
     #[test]
     fn only_the_suns_standing_maps_come_off_the_list() {
