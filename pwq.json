@@ -3,15 +3,15 @@
   "parallel_builds": true,
   "readonly_data_env": ["AETHERFALL_CITY_WALK_DIR", "AETHERFALL_CITY_WALK_LAYOUT_DIR", "AETHERFALL_RAGDOLL_DIR"],
   "phases": {
-    "check": {"run": ["cargo fmt --all -- --check", "if [ \"$#\" -eq 1 ] && [ \"$1\" = --walk-ragdoll ]; then cargo clippy --workspace --all-targets --features aetherfall/walk-ragdoll -- -D warnings; else cargo clippy --workspace --all-targets -- -D warnings; fi"]},
+    "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]},
     "test": {
       "mem_gb": 12,
-      "run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --native-install ]; then bash tools/verify_native_install.sh; elif [ \"${1:-}\" = --check-mac ]; then shift; cargo check -p aetherfall --all-targets --target aarch64-apple-darwin --target x86_64-apple-darwin \"$@\"; else cargo test --workspace \"$@\"; fi"]},
+      "run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --native-install ]; then bash tools/verify_native_install.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --native-install-build ]; then bash tools/verify_native_install.sh --no-launch; elif [ \"${1:-}\" = --check-mac ]; then shift; cargo check -p aetherfall --all-targets --target aarch64-apple-darwin --target x86_64-apple-darwin \"$@\"; else cargo test --workspace \"$@\"; fi"]},
     "gate": {
       "mem_gb": 12,
       "run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "sh tools/run_tool_tests.sh"]},
     "build": {
-      "run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --walk-ragdoll ]; then cargo build --profile playtest -p aetherfall --features walk-ragdoll; else cargo build --profile playtest -p aetherfall; fi", "cargo build --profile playtest -p af_headless", "cargo build --profile playtest -p af_news --bin af-news"],
+      "run": ["cargo build --profile playtest -p aetherfall --all-features", "cargo build --profile playtest -p af_headless", "cargo build --profile playtest -p af_news --bin af-news"],
       "keep": ["target/playtest/aetherfall", "target/playtest/af-headless", "target/playtest/af-news"]
     },
     "verify": {

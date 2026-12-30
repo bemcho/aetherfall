@@ -1,15 +1,18 @@
-"""Exercise the Windows installer build with fake commands and a private checkout."""
+"""Exercise the Windows installers with fake commands, a private checkout and small cities."""
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell.exe")
 INSTALLER = Path(__file__).resolve().parents[1] / "install.ps1"
+CITY_INSTALLER = INSTALLER.parent / "tools/install_city.ps1"
 
 CHECK = r"""
 param([string]$Installer)
@@ -36,6 +39,7 @@ function Get-CimInstance { [pscustomobject]@{ FreePhysicalMemory = 4MB } }
 function Say-RoomForTheBuild {}
 function cargo {
     $script:builds += [pscustomobject]@{
+        Command = $args -join ' '
         Flags = $env:CARGO_BUILD_RUSTFLAGS
         Custom = $env:RUSTFLAGS
         Jobs = $env:CARGO_BUILD_JOBS
@@ -57,6 +61,7 @@ $env:CARGO_TARGET_DIR = 'original'
 Build-Game $root
 Build-Game $root
 Assert ($builds.Count -eq 1) 'unchanged release rebuilt'
+Assert ($builds[0].Command -eq 'build --release -p aetherfall --all-features') 'missing game features'
 Assert ($builds[0].Flags -match 'target-cpu=native') 'missing native flag'
 Assert ($builds[0].Jobs -eq [Math]::Min(2, [Environment]::ProcessorCount)) 'multicore job limit missing'
 Assert ($builds[0].Units -eq '8' -and !$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) 'parallel codegen missing or leaked'
@@ -99,6 +104,34 @@ Assert ($failed -and !$env:CARGO_BUILD_RUSTFLAGS -and $env:CARGO_TARGET_DIR -eq 
 
 @unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
 class WindowsBuild(unittest.TestCase):
+    def test_city_requires_the_surveyor_and_its_movement_set(self):
+        from test_install_city import FILES, RELEASE, ROOT, write_archive
+
+        with tempfile.TemporaryDirectory(prefix="city install ") as tmp:
+            archive = Path(tmp) / "city.zip"
+            env = dict(os.environ, APPDATA=tmp, POWERSHELL_TELEMETRY_OPTOUT="1")
+            folder = Path(tmp) / "aetherfall" / RELEASE
+
+            def install():
+                return subprocess.run(
+                    [POWERSHELL, "-NoProfile", "-NonInteractive", "-File",
+                     str(ROOT / "tools/install_city.ps1"), str(archive)],
+                    env=env, capture_output=True, text=True, timeout=45)
+
+            for missing in FILES["walk"]:
+                with self.subTest(missing=missing):
+                    walk = {name: data for name, data in FILES["walk"].items() if name != missing}
+                    write_archive(archive, parts=FILES | {"walk": walk})
+                    run = install()
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("archive is damaged", run.stderr)
+                    self.assertFalse(folder.exists())
+            write_archive(archive)
+            run = install()
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            for name, data in FILES["walk"].items():
+                self.assertEqual((folder / "walk" / name).read_bytes(), data)
+
     def test_build_cache_portable_mode_and_environment(self):
         with tempfile.TemporaryDirectory(prefix="game build ") as tmp:
             script = Path(tmp) / "check.ps1"
@@ -110,6 +143,370 @@ class WindowsBuild(unittest.TestCase):
                                   "-File", str(script), str(INSTALLER)],
                                  cwd=tmp, env=env, capture_output=True, text=True, timeout=45)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+OLD, NEW = "release-test-r1", "release-test-r2"
+WHOLE, UPDATE = "aetherfall-city-r2.zip", "aetherfall-city-r1-to-r2.zip"
+WALKER = {"figures/Tidewarden-Bevy.glb": b"surveyor", "figures/m04-moves.glb": b"moves"}
+OLD_CITY = {"city": {"table city.ron": b"old table", "modules/wall.glb": b"wall", "modules/gone.glb": b"gone"},
+            "gardens": {"garden-layout.json": b"{}"}, "greenhouse": {"house.glb": b"glass"}, "walk": WALKER}
+NEW_CITY = {"city": {"table city.ron": b"new table", "modules/wall.glb": b"wall", "modules/stair.glb": b"stair"},
+            "gardens": {"garden-layout.json": b"{}"}, "greenhouse": {"house.glb": b"glass"}, "walk": WALKER}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def city_files(parts, seal):
+    """Every file of a release by its path, with the lists and the seal."""
+    files = {f"{part}/{name}": data for part, names in parts.items() for name, data in names.items()}
+    for part, names in parts.items():
+        files[f"{part}/SHA256SUMS"] = "".join(
+            f"{digest(data)}  {name}\n" for name, data in names.items()).encode()
+    return files | {"SEAL.json": seal}
+
+
+OLD_FILES, NEW_FILES = city_files(OLD_CITY, b"old seal"), city_files(NEW_CITY, b"new seal")
+UPDATE_FILES = {name: data for name, data in NEW_FILES.items()
+                if name.endswith("SHA256SUMS") or OLD_FILES.get(name) != data}
+
+
+def write_zip(path, files, folder=NEW, links=()):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            entry = zipfile.ZipInfo(f"{folder}/{name}")
+            entry.create_system = 3
+            entry.external_attr = (0o120777 if name in links else 0o100444) << 16
+            archive.writestr(entry, data)
+
+
+def list_line(path):
+    return f"{path.name} {path.stat().st_size} {digest(path.read_bytes())}"
+
+
+def contents(folder):
+    return {path.relative_to(folder).as_posix(): path.read_bytes()
+            for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+# Runs Install-City of the real install.ps1. The city installer runs for real too; only the server
+# is a folder. BREAK_AFTER names how many bytes arrive before the connection stops.
+DOWNLOAD = r"""
+param([string]$Installer, [string]$Root, [string]$PowerShell, [string]$Server)
+$ErrorActionPreference = 'Stop'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
+foreach ($node in $ast.EndBlock.Statements) {
+    if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+function powershell.exe { & $PowerShell @args }
+function curl.exe {
+    $url = $args[-1]
+    $part = $args[[array]::IndexOf($args, '--output') + 1]
+    $source = Join-Path $Server $url.Split('/')[-1]
+    $start = Get-Size $part
+    Write-Host "GET $($url.Split('/')[-1]) from $start"
+    if (-not (Test-Path -LiteralPath $source)) { $global:LASTEXITCODE = 22; return '404' }
+    $bytes = [IO.File]::ReadAllBytes($source)
+    $end = $bytes.Length
+    if ($env:BREAK_AFTER) { $end = [int]$env:BREAK_AFTER }
+    $output = [IO.File]::Open($part, 'Append')
+    try { $output.Write($bytes, $start, $end - $start) }
+    finally { $output.Dispose() }
+    $global:LASTEXITCODE = if ($env:BREAK_AFTER) { 18 } else { 0 }
+    return '200'
+}
+$cityFolder = & (Join-Path $Root 'tools/install_city.ps1') -Target
+Install-City $Root (Read-ArchiveList $Root) $cityFolder
+"""
+
+
+@unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
+class CityUpdate(unittest.TestCase):
+    """An installed r1 becomes r2 with a small ZIP that holds only what differs."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="city step ")
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.root = self.home / "the game"
+        source = self.root / "crates/aetherfall/src/home/art/city.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text(f'    folder_in_data: "{NEW}/city",\n')
+        (self.root / "tools").mkdir()
+        shutil.copy(CITY_INSTALLER, self.root / "tools")
+        self.server = self.home / "server"
+        self.server.mkdir()
+        self.update = self.server / UPDATE
+        self.data = self.home / "aetherfall"
+        self.old = self.data / OLD
+        self.write_old_city()
+        (self.data / "home").mkdir()
+        (self.data / "home/save.ron").write_bytes(b"my month")
+        self.publish_update(UPDATE_FILES)
+
+    def write_old_city(self):
+        for name, data in OLD_FILES.items():
+            path = self.old / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    def publish_update(self, files, **options):
+        write_zip(self.update, files, **options)
+        self.list_updates(f"{OLD} {NEW} {list_line(self.update)}")
+
+    def list_updates(self, *lines):
+        (self.root / "tools/city_updates.txt").write_text("\n".join(["# FROM TO NAME SIZE SHA256", "", *lines, ""]))
+
+    def publish_whole(self):
+        """The whole city in two pieces, as the real one is published."""
+        whole = self.home / WHOLE
+        write_zip(whole, NEW_FILES)
+        data = whole.read_bytes()
+        pieces = [self.server / f"{WHOLE}.{number}" for number in (1, 2)]
+        pieces[0].write_bytes(data[:700])
+        pieces[1].write_bytes(data[700:])
+        (self.root / "tools/city_archive.txt").write_text("\n".join(
+            ["unpacked-bytes 5000", "margin-bytes 1000", *map(list_line, [whole, *pieces]), ""]))
+        return whole
+
+    def run_script(self, script, *arguments, **environment):
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), APPDATA=str(self.home),
+                   POWERSHELL_TELEMETRY_OPTOUT="1", NO_COLOR="1") | environment
+        env.pop("AETHERFALL_CITY_URL", None)
+        return subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-File", str(script),
+                               *map(str, arguments)], env=env, cwd=self.home,
+                              capture_output=True, text=True, timeout=60)
+
+    def apply(self, archive=None):
+        return self.run_script(self.root / "tools/install_city.ps1", archive or self.update)
+
+    def install(self, **environment):
+        script = self.home / "download.ps1"
+        script.write_text(DOWNLOAD, encoding="utf-8")
+        run = self.run_script(script, INSTALLER, self.root, POWERSHELL, self.server, **environment)
+        run.requests = [line for line in run.stdout.splitlines() if line.startswith("GET ")]
+        return run
+
+    def assert_installed(self, run):
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(contents(self.data / NEW), NEW_FILES)
+        self.assert_nothing_left_over()
+
+    def assert_refused(self, run, message):
+        self.assertNotEqual(run.returncode, 0, run.stdout)
+        # PowerShell breaks a long error over several lines and puts a bar before each.
+        self.assertIn(message, " ".join(run.stderr.replace("|", " ").split()))
+        self.assertFalse((self.data / NEW).exists())
+        self.assert_nothing_left_over()
+
+    def assert_nothing_left_over(self):
+        self.assertEqual(list(self.data.glob(".install-city*")), [])
+        self.assertEqual((self.data / "home/save.ron").read_bytes(), b"my month")
+
+    # ---- tools/install_city.ps1 UPDATE ----
+
+    def test_an_update_and_the_old_city_make_the_new_one(self):
+        self.assertNotIn("city/modules/wall.glb", UPDATE_FILES)
+        before = {path: path.stat() for path in self.old.rglob("*")}
+        self.assert_installed(self.apply())
+        self.assertEqual(contents(self.old), OLD_FILES)
+        for path, stat in before.items():
+            now = path.stat()
+            self.assertEqual((now.st_ino, now.st_mtime_ns, now.st_mode, now.st_nlink),
+                             (stat.st_ino, stat.st_mtime_ns, stat.st_mode, stat.st_nlink), path)
+
+    def test_a_relative_path_to_the_update_works(self):
+        self.assert_installed(self.apply(Path("server") / UPDATE))
+
+    def test_damage_in_an_old_file_that_is_not_reused_does_not_matter(self):
+        (self.old / "city/modules/gone.glb").unlink()
+        (self.old / "city/table city.ron").write_bytes(b"mine")
+        self.assert_installed(self.apply())
+
+    def test_an_old_city_that_cannot_give_a_needed_file_is_refused(self):
+        wall = self.old / "city/modules/wall.glb"
+        elsewhere = self.home / "elsewhere"
+
+        def link_the_file():
+            wall.rename(elsewhere)
+            wall.symlink_to(elsewhere)
+
+        def link_the_folder():
+            wall.parent.rename(elsewhere)
+            wall.parent.symlink_to(elsewhere)
+
+        def link_the_city():
+            self.old.rename(elsewhere)
+            self.old.symlink_to(elsewhere)
+
+        for name, spoil, message in (
+                ("missing", wall.unlink, "city/modules/wall.glb"),
+                ("changed", lambda: wall.write_bytes(b"mine"), "city/modules/wall.glb"),
+                ("a linked file", link_the_file, "city/modules/wall.glb"),
+                ("a linked folder", link_the_folder, "city/modules/wall.glb"),
+                ("a linked city", link_the_city, OLD),
+                ("no old city", lambda: shutil.rmtree(self.old), OLD)):
+            with self.subTest(name):
+                spoil()
+                before = contents(self.old)
+                self.assert_refused(self.apply(), message)
+                self.assertEqual(contents(self.old), before)
+                for path in (self.old, elsewhere):
+                    if path.is_symlink() or path.is_file():
+                        path.unlink()
+                    elif path.exists():
+                        shutil.rmtree(path)
+                self.write_old_city()
+
+    def test_an_update_that_is_not_the_listed_one_is_refused(self):
+        data = bytearray(self.update.read_bytes())
+        data[40] ^= 1
+        for name, changed in (("another sum", bytes(data)), ("another size", bytes(data) + b"!")):
+            with self.subTest(name):
+                self.update.write_bytes(changed)
+                self.assert_refused(self.apply(), "city_updates.txt")
+
+    def test_an_update_with_wrong_contents_is_refused(self):
+        def without(name):
+            return {other: data for other, data in UPDATE_FILES.items() if other != name}
+
+        def with_sums(part, text):
+            return UPDATE_FILES | {f"{part}/SHA256SUMS": UPDATE_FILES[f"{part}/SHA256SUMS"] + text.encode()}
+
+        wall = digest(b"wall")
+        no_walker = city_files(NEW_CITY | {"walk": {"figures/m04-moves.glb": b"moves"}}, b"new seal")
+        for name, files, options in (
+                ("a wrong file", UPDATE_FILES | {"city/modules/stair.glb": b"other"}, {}),
+                ("a file that no list names", UPDATE_FILES | {"city/run.ps1": b"evil"}, {}),
+                ("no seal", without("SEAL.json"), {}),
+                ("no list", without("greenhouse/SHA256SUMS"), {}),
+                ("no surveyor", no_walker, {}),
+                ("a way out in the zip", UPDATE_FILES | {"../../home/save.ron": b"evil"}, {}),
+                ("a backslash in the zip", UPDATE_FILES | {"city\\..\\x": b"evil"}, {}),
+                ("a way out in a list", with_sums("city", f"{wall}  ../gardens/x\n"), {}),
+                ("a drive in a list", with_sums("city", f"{wall}  c:/x\n"), {}),
+                ("a device in a list", with_sums("city", f"{wall}  nul.glb\n"), {}),
+                ("a name twice in a list", with_sums("city", f"{wall}  Modules/wall.glb\n"), {}),
+                ("a broken line in a list", with_sums("city", "wall\n"), {}),
+                ("a link", UPDATE_FILES, {"links": ("city/modules/stair.glb",)}),
+                ("another city", UPDATE_FILES, {"folder": "release-test-r3"})):
+            with self.subTest(name):
+                self.publish_update(files, **options)
+                self.assert_refused(self.apply(), "update is damaged")
+                self.assertEqual(contents(self.old), OLD_FILES)
+
+    def test_a_damaged_list_of_updates_is_named(self):
+        good = f"{OLD} {NEW} {list_line(self.update)}"
+        for name, lines in (("four fields", [good.rsplit(" ", 1)[0]]),
+                            ("capitals in the sum", [good[:-64] + good[-64:].upper()]),
+                            ("a size that is no number", [good.replace(f" {self.update.stat().st_size} ", " many ")]),
+                            ("a path for a name", [good.replace(UPDATE, f"../{UPDATE}")]),
+                            ("a path for a city", [good.replace(OLD, "release-x/../y")]),
+                            ("the same step twice", [good, good.replace(UPDATE, "aetherfall-city-other.zip")])):
+            with self.subTest(name):
+                self.list_updates(*lines)
+                self.assert_refused(self.apply(), "city_updates.txt is damaged")
+
+    # ---- install.ps1 ----
+
+    def test_only_the_update_is_downloaded(self):
+        self.publish_whole()
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, [f"GET {UPDATE} from 0"])
+        self.list_updates("damaged")
+        run = self.install()
+        self.assertEqual(run.requests, [], "an installed city needs no network")
+        self.assertIn("already installed and complete", run.stdout)
+
+    def test_an_interrupted_update_goes_on_where_it_stopped(self):
+        self.publish_whole()
+        run = self.install(BREAK_AFTER="100")
+        self.assert_refused(run, "it goes on where it stopped")
+        self.assertEqual(run.requests, [f"GET {UPDATE} from 0"])
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, [f"GET {UPDATE} from 100"])
+
+    def test_an_update_in_downloads_needs_no_network(self):
+        self.publish_whole()
+        (self.home / "Downloads").mkdir()
+        shutil.copy(self.update, self.home / "Downloads")
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, [])
+
+    def test_a_damaged_earlier_download_of_the_update_is_replaced(self):
+        self.publish_whole()
+        (self.data / "downloads").mkdir()
+        (self.data / "downloads" / UPDATE).write_bytes(b"half")
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, [f"GET {UPDATE} from 0"])
+
+    def test_a_whole_archive_that_is_here_is_used_first(self):
+        whole = self.publish_whole()
+        (self.home / "Downloads").mkdir()
+        shutil.copy(whole, self.home / "Downloads")
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, [])
+        self.assertNotIn("update", run.stdout.lower())
+
+    def test_pieces_that_are_all_here_are_joined(self):
+        self.publish_whole()
+        (self.data / "downloads").mkdir()
+        for number in (1, 2):
+            shutil.copy(self.server / f"{WHOLE}.{number}", self.data / "downloads")
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, [])
+
+    def test_the_whole_city_comes_when_the_update_cannot_be_used(self):
+        self.publish_whole()
+        whole = [f"GET {WHOLE}.1 from 0", f"GET {WHOLE}.2 from 0"]
+        first = [f"GET {UPDATE} from 0"]
+
+        def spoil_the_old_city():
+            (self.old / "city/modules/wall.glb").write_bytes(b"mine")
+
+        def publish_another_update():
+            self.update.write_bytes(bytes(self.update.stat().st_size))
+
+        for name, spoil, requests in (("a bad old city", spoil_the_old_city, first + whole),
+                                      ("another update on the server", publish_another_update, first + whole),
+                                      ("no update on the server", self.update.unlink, first + whole)):
+            with self.subTest(name):
+                self.write_old_city()
+                spoil()
+                before = contents(self.old)
+                run = self.install()
+                self.assert_installed(run)
+                self.assertEqual(run.requests, requests)
+                self.assertIn("The whole city is installed instead", run.stdout)
+                self.assertEqual(contents(self.old), before)
+                shutil.rmtree(self.data / NEW)
+                shutil.rmtree(self.data / "downloads")
+
+    def test_without_a_matching_update_the_whole_city_comes_as_before(self):
+        self.publish_whole()
+
+        def list_another_target():
+            self.list_updates(f"{OLD} release-test-r3 {list_line(self.update)}")
+
+        for name, change in (("another target", list_another_target),
+                             ("no old city", lambda: shutil.rmtree(self.old)),
+                             ("no list", (self.root / "tools/city_updates.txt").unlink)):
+            with self.subTest(name):
+                change()
+                run = self.install()
+                self.assert_installed(run)
+                self.assertEqual(run.requests, [f"GET {WHOLE}.1 from 0", f"GET {WHOLE}.2 from 0"])
+                shutil.rmtree(self.data / NEW)
+                shutil.rmtree(self.data / "downloads")
 
 
 if __name__ == "__main__":

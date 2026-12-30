@@ -23,9 +23,9 @@ const VERSION: &[u8] = b"aetherfall-camera-map-v2";
 /// 256 columns, with a tag and at most three heights per cell.
 const MAX_BYTES: usize = MOST_CELLS * 4 + MOST_CELLS / 256 * 13 + 128;
 
-pub(super) fn folder() -> Option<PathBuf> {
+pub(super) fn folder(server: &AssetServer) -> Option<PathBuf> {
     // A hot-reloaded model can differ from its launch digest. Tests supply a private folder.
-    if cfg!(any(test, feature = "dev")) {
+    if cfg!(test) || server.watching_for_changes() {
         return None;
     }
     gt_settings::data_folder(crate::GAME_ID)

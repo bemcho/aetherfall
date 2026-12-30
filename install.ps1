@@ -248,7 +248,7 @@ function Assert-NotLink([string]$Path) {
 function Remove-IfShort([string]$Part, $File) {
     if ((Get-Size $Part) -ge $File.Size) { return }
     if (Test-Path -LiteralPath $Part) { Remove-Item -LiteralPath $Part -Force }
-    throw "the published $($File.Name) does not fit this version of the game: it is shorter than tools\city_archive.txt says. What arrived was removed. Get a fresh copy of the game and run this again."
+    throw "the published $($File.Name) does not fit this version of the game: it is shorter than its list says. What arrived was removed. Get a fresh copy of the game and run this again."
 }
 
 function Move-IfWhole([string]$Part, [string]$Final, $File) {
@@ -319,11 +319,32 @@ function Get-BytesMissing($File, [string]$Downloads) {
     return $File.Size - $present
 }
 
-# Returns a whole and checked archive, downloading it only if there is none.
-function Find-Archive($List, [string]$Data, [string]$Release) {
+# How much of the whole city is not here yet, in its pieces if it has any.
+function Get-WholeBytesMissing($List, [string]$Downloads) {
+    $missing = [long]0
+    foreach ($file in $(if ($List.Pieces) { $List.Pieces } else { $List.Whole })) {
+        $missing += Get-BytesMissing $file $Downloads
+    }
+    return $missing
+}
+
+# The player's own copy of a listed file, or nothing.
+function Find-OwnCopy($File) {
+    $own = Join-Path $HOME "Downloads\$($File.Name)"
+    if (-not (Test-Path -LiteralPath $own)) { return }
+    Say "Checking $own."
+    if (Test-Fits $own $File) { return $own }
+    Say "$own is not the file that this version needs. It stays there; the right one is downloaded."
+}
+
+function Get-CityAddress([string]$Release) {
+    if ($env:AETHERFALL_CITY_URL) { return $env:AETHERFALL_CITY_URL }
+    return "https://github.com/bemcho/aetherfall/releases/download/city-$($Release.Split('-')[-1])"
+}
+
+# Returns a whole and checked archive that is here already, or nothing.
+function Find-Archive($List, [string]$Data) {
     $downloads = Join-Path $Data 'downloads'
-    # A linked folder could be the player's own Downloads, where nothing may be removed.
-    Assert-NotLink $downloads
     $whole = $List.Whole
     $archive = Join-Path $downloads $whole.Name
     if (Test-Path -LiteralPath $archive) {
@@ -332,29 +353,21 @@ function Find-Archive($List, [string]$Data, [string]$Release) {
         Assert-Room $Data $List.Room
         return $archive
     }
-    $own = Join-Path $HOME "Downloads\$($whole.Name)"
-    if (Test-Path -LiteralPath $own) {
-        Say "Checking $own."
-        if (Test-Fits $own $whole) {
-            Assert-Room $Data $List.Room
-            return $own
-        }
-        Say "$own is not the city that this version needs. It stays there; the right one is downloaded."
-    }
-    if ($List.Pieces) {
-        $needed = $List.Room + $whole.Size
-        foreach ($piece in $List.Pieces) { $needed += Get-BytesMissing $piece $downloads }
-    }
-    else {
-        $needed = $List.Room + (Get-BytesMissing $whole $downloads)
-    }
+    $own = Find-OwnCopy $whole
+    if ($own) { Assert-Room $Data $List.Room }
+    return $own
+}
+
+# Downloads what is missing of the whole archive and returns it.
+function Get-Archive($List, [string]$Data, [string]$Release) {
+    $downloads = Join-Path $Data 'downloads'
+    $whole = $List.Whole
+    $needed = $List.Room + (Get-WholeBytesMissing $List $downloads)
+    # The pieces and the joined archive lie side by side until the player deletes them.
+    if ($List.Pieces) { $needed += $whole.Size }
     Assert-Room $Data $needed
     New-Item -ItemType Directory -Force -Path $downloads | Out-Null
-    $address = $env:AETHERFALL_CITY_URL
-    if (-not $address) {
-        $version = $Release.Split('-')[-1]
-        $address = "https://github.com/bemcho/aetherfall/releases/download/city-$version"
-    }
+    $address = Get-CityAddress $Release
     if ($List.Pieces) {
         foreach ($piece in $List.Pieces) { Get-ListedFile $piece $downloads $address }
         Join-Pieces $List $downloads
@@ -362,7 +375,58 @@ function Find-Archive($List, [string]$Data, [string]$Release) {
     else {
         Get-ListedFile $whole $downloads $address
     }
-    return $archive
+    return Join-Path $downloads $whole.Name
+}
+
+# The listed update from an installed city that needs the smallest download. Nothing if there is
+# none, or if finishing the whole city needs no more than that.
+function Select-Update([string]$Root, $List, [string]$Downloads) {
+    $update = & (Join-Path $Root 'tools\install_city.ps1') -Updates |
+        Sort-Object { Get-BytesMissing $_ $Downloads } | Select-Object -First 1
+    if ($update -and (Get-BytesMissing $update $Downloads) -lt (Get-WholeBytesMissing $List $Downloads)) {
+        return $update
+    }
+}
+
+# Returns a checked update, downloading it only if it is not here. Nothing if it cannot be had. A
+# download that only stopped ends the run instead: going on with it is less than the whole city.
+function Get-UpdateArchive($Update, [long]$Room, [string]$Data, [string]$Release) {
+    $downloads = Join-Path $Data 'downloads'
+    $final = Join-Path $downloads $Update.Name
+    if ((Test-Path -LiteralPath $final) -and -not (Test-Fits $final $Update)) {
+        Say "$final is damaged, so it is downloaded again."
+        Remove-Item -LiteralPath $final -Force
+    }
+    if (-not (Test-Path -LiteralPath $final)) {
+        $own = Find-OwnCopy $Update
+        if ($own) {
+            Assert-Room $Data $Room
+            return $own
+        }
+    }
+    Assert-Room $Data ($Room + (Get-BytesMissing $Update $downloads))
+    New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+    try { Get-ListedFile $Update $downloads (Get-CityAddress $Release) }
+    catch {
+        if (Test-Path -LiteralPath "$final.part") { throw }
+        Say $_.Exception.Message
+        return
+    }
+    return $final
+}
+
+# Ends with the city in place, or says why the update is of no use.
+function Install-Update([string]$Root, $Update, [long]$Room, [string]$CityFolder) {
+    Say "$($Update.From) is installed, so only what changed since then is needed."
+    $archive = Get-UpdateArchive $Update $Room (Split-Path -Parent $CityFolder) (Split-Path -Leaf $CityFolder)
+    if ($archive) {
+        try {
+            Invoke-CityInstaller $Root @($archive)
+            return
+        }
+        catch { Say 'The update could not be applied, see the message above.' }
+    }
+    Say "The whole city is installed instead. $($Update.From) stays as it is."
 }
 
 function Install-City([string]$Root, $List, [string]$CityFolder) {
@@ -371,7 +435,18 @@ function Install-City([string]$Root, $List, [string]$CityFolder) {
         return
     }
     $data = Split-Path -Parent $CityFolder
-    $archive = Find-Archive $List $data (Split-Path -Leaf $CityFolder)
+    $downloads = Join-Path $data 'downloads'
+    # A linked folder could be the player's own Downloads, where nothing may be removed.
+    Assert-NotLink $downloads
+    $archive = Find-Archive $List $data
+    if (-not $archive) {
+        $update = Select-Update $Root $List $downloads
+        if ($update) {
+            Install-Update $Root $update $List.Room $CityFolder
+            if (Test-Path -LiteralPath $CityFolder) { return }
+        }
+        $archive = Get-Archive $List $data (Split-Path -Leaf $CityFolder)
+    }
     Invoke-CityInstaller $Root @($archive)
 }
 
@@ -422,7 +497,7 @@ function Get-BuildIdentity {
             }
         }
     } catch { $mode = 'portable' }
-    $inputs = @($mode, $compiler, $cpuName, $features, $units,
+    $inputs = @($mode, $compiler, $cpuName, $features, $units, '--all-features',
                 $env:RUSTFLAGS, $env:CARGO_ENCODED_RUSTFLAGS, $env:CARGO_BUILD_RUSTFLAGS) -join "`n"
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-', '') }
@@ -458,7 +533,7 @@ function Build-Game([string]$Root) {
     $variables.CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $plan.Units
     Say "Release build: CPU $($plan.Mode), compiler jobs $jobs, codegen units $($plan.Units)."
     Invoke-WithEnvironment $variables {
-        & cargo build --release -p aetherfall
+        & cargo build --release -p aetherfall --all-features
         if ($LASTEXITCODE -ne 0) {
             throw 'the game did not build, see the message above. A full disk can cause this. For a CPU compatibility problem try -Portable. Then run this again.'
         }
