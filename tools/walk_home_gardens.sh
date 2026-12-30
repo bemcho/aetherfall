@@ -934,7 +934,21 @@ R15_SELECTIONS = {
 }
 
 
+# The seven plants in the R22 courtyard pot are outside the far groups.
+R22_LAYOUT = "65c2582d142f4fd7aa7a1a79a20eebcc3f8291d07ba29cf903ea04b0a8b818db"
+R22_SELECTIONS = {
+    "Minimum": (19557, 101, 0, 0),
+    "Compact": (26077, 212, 29, 343),
+    "Balanced": (65192, 212, 120, 554),
+    "High": (104308, 212, 120, 927),
+}
+
+
 def check_measured_selection(run, profile, digest, actual):
+    if digest == R22_LAYOUT:
+        if actual != R22_SELECTIONS[profile]:
+            fail(f"run {run} does not match the measured R22 selection for {profile}")
+        return
     if digest != R13_LAYOUT and digest not in R15_GARDEN_LAYOUTS:
         print(f"home-gardens: no measured Auto selection for layout {digest} on {profile}")
     if digest == R13_LAYOUT and actual != AUTO_GARDENS[profile][2]:

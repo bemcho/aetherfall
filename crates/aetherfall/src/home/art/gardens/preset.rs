@@ -334,8 +334,8 @@ mod tests {
     }
 
     /// Compare SHA-256 of sorted plant IDs, one per line, to a separate draw on the
-    /// installed layout. R21 lowers ledge-682 into the cell below. Minimum, Compact
-    /// and Balanced each replace full-05984 with one other plant at the same budget.
+    /// installed layout. The R22 orchard pot adds seven plants. The olive is
+    /// visible in every profile, and no existing far group has changed.
     #[test]
     #[ignore = "reads the installed garden release"]
     fn installed_gardens_match_the_five_measured_plant_selections() {
@@ -347,43 +347,43 @@ mod tests {
         for (profile, count, details, close, far, expected) in [
             (
                 Minimum,
-                19556,
+                19557,
                 101,
                 0,
                 0,
-                "0eb08097c1da3317020bd831cf3fc30ffea02a27c340bf42a8e27849bad96a11",
+                "04fb0a4dcf66050d93be1cea4c3f9badf2d653f7a2da60f7a834619bd3d6c7b2",
             ),
             (
                 Compact,
-                26075,
+                26077,
                 212,
                 29,
                 343,
-                "7eb7e7504348d94a358852eb248c077388a1359daa39b4d9372b09f56ef9e067",
+                "ae9d464221912055035b30831bd8be2dbc859cc6bc2ba180820a51bc285b7146",
             ),
             (
                 Balanced,
-                65189,
+                65192,
                 212,
                 120,
                 554,
-                "8cbfb81068f391074c53b0506dd2646048db91651958d8d63b4da2fe77956430",
+                "eb7848601d02fbd4e2bc303cf70b57980fbbe6da1d0f323952165017bc64fe40",
             ),
             (
                 High,
-                104302,
+                104308,
                 212,
                 120,
                 927,
-                "7d6b34080caa29457f449908a86f1487d5921df675cd57b8ec7ba95909f40656",
+                "86de2f4553bbb6aaad20ff8b905b6bb391cf935504163a708b14b89f6313d089",
             ),
             (
                 Full,
-                130378,
+                130385,
                 212,
                 212,
                 2560,
-                "bf0d8c1f0dd5f593c2e656b51b6541f763b790fb6e0f6af2a995d405053958a1",
+                "787a80b2672da580c5a02d008fe96e933f56a7c9fd9350fca40b8a6181fd461d",
             ),
         ] {
             let reduced = release.clone().for_profile(profile);

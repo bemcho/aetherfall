@@ -31,7 +31,8 @@ MARKED_PRIMITIVES = {"city-marked": 3, "city-seams": 16}
 # The marked primitives of the installed releases: r18 is the first with the seams part.
 SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153,
                      "release-2c4e6706-r18": 282, "release-2c4e6706-r19": 286,
-                     "release-2c4e6706-r20": 312, "release-2c4e6706-r21": 312}
+                     "release-2c4e6706-r20": 312, "release-2c4e6706-r21": 312,
+                     "release-2c4e6706-r22": 313}
 # The two modules that carry marks, with the materials they have without marks (R6).
 UNMARKED_MODELS = {ISLAND: ["Warm paving", "Sunwarmed rift"], SLOPES: ["Warm paving"]}
 RELEASES = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "aetherfall"

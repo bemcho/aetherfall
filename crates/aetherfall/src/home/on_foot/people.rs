@@ -26,6 +26,9 @@ const PIECE: f32 = 0.5;
 /// How far before and behind its middle a dog's outer posts stand, as a share of its reach to a
 /// side: the models are 1.8 and 1.94 times as long as they are wide at the walk.
 const DOG_ENDS: f32 = 0.9;
+/// How high a dog's nose is, and nearly its rump, as a share of its height. On a slope they lean out by
+/// that much times the lean over the paws on the lower side.
+const DOG_LEANS_FROM: f32 = 0.75;
 /// How far behind their place before a bench somebody sits, as large as their model. In real metres.
 const SEAT_BEHIND_M: f32 = 0.3;
 /// A way that hits somebody so squarely that less than this share of it would lead round them ends
@@ -73,16 +76,20 @@ impl Post {
     }
 
     /// The posts of somebody whose feet are at `stands`. A dog is longer than wide, and whoever sits
-    /// is behind the place where they stood.
+    /// is behind the place where they stood. On a slope a dog's posts stand on the line it lies along,
+    /// and the lower one goes out to where its nose or rump leans. The others stay with its paws.
     pub(super) fn row_of(
         walker: &life::Walker,
         state: &LifeState,
         stands: &Transform,
     ) -> Vec<Self> {
+        let ahead = stands.forward();
+        let level_ahead = ahead.xz();
         let ahead_by = match (walker.role, state.gait) {
             (Role::Dog, _) => {
                 let end = DOG_ENDS * walker.reach_m;
-                vec![-end, 0., end]
+                let leans = DOG_LEANS_FROM * walker.height_m * ahead.y / level_ahead.length();
+                vec![-end - leans.max(0.), 0., end - leans.min(0.)]
             }
             (_, Gait::SitsDown { .. } | Gait::Sits { .. } | Gait::GetsUp { .. }) => {
                 // The city's scale is in `size` already.
@@ -91,15 +98,17 @@ impl Post {
             _ => vec![0.],
         };
         let middle = stands.translation;
-        let ahead = stands.forward().xz();
         ahead_by
             .into_iter()
-            .map(|by| Self {
-                at: middle.xz() + ahead * by,
-                radius: walker.reach_m,
-                soles: middle.y,
-                top: middle.y + walker.height_m,
-                walks_on: state.is_on_the_way(),
+            .map(|by| {
+                let soles = middle.y + ahead.y * by;
+                Self {
+                    at: middle.xz() + level_ahead * by,
+                    radius: walker.reach_m,
+                    soles,
+                    top: soles + walker.height_m,
+                    walks_on: state.is_on_the_way(),
+                }
             })
             .collect()
     }
@@ -108,6 +117,18 @@ impl Post {
     /// who walks on another storey.
     fn is_beside(&self, feet_y: f32, body: BodySize) -> bool {
         feet_y < self.top && feet_y + body.height_m > self.soles
+    }
+
+    /// How far outside this a point is, less than 0 within it.
+    #[cfg(test)]
+    pub(super) fn past_m(&self, at: Vec2) -> f32 {
+        self.room_to(at, 0.)
+    }
+
+    /// How far over its top or under its soles a height is, less than 0 between them.
+    #[cfg(test)]
+    pub(super) fn past_its_ends_m(&self, y: f32) -> f32 {
+        (y - self.top).max(self.soles - y)
     }
 
     fn room_to(&self, at: Vec2, radius: f32) -> f32 {
