@@ -163,12 +163,16 @@ fn wear_by_nearness(
     mut cameras: ActiveEyes,
     mut wearers: Wearers,
 ) {
+    let started = bevy::log::tracing::enabled!(target: "stone_range", bevy::log::Level::DEBUG)
+        .then(bevy::platform::time::Instant::now);
     let (eyes, previous) = cameras.sample();
     let is_settled = eyes == previous && !look.close_detail_switched() && restless.is_empty();
     if is_settled || !look.close_detail_is_drawn() {
         return;
     }
+    let mut measured = 0;
     for (both, mut worn, mesh, placed, bounds) in &mut wearers {
+        measured += 1;
         let before = both.reach_of(&worn.0);
         let wanted = if let Some(mesh) = known.of(mesh.0.id()) {
             let shape = Shape {
@@ -184,6 +188,10 @@ fn wear_by_nearness(
         if let Some(reach) = wanted.filter(|&reach| reach != before) {
             worn.0 = both.of(reach).clone();
         }
+    }
+    if let Some(started) = started {
+        let ns = started.elapsed().as_nanos();
+        debug!(target: "stone_range", "Stone detail: {measured} meshes in {ns} ns");
     }
 }
 
