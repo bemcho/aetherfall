@@ -729,8 +729,10 @@ class Site:
                 level_ground(ground, alone),
             ),
         }
-        # A way keeps the same room to spare past its sides as a full one does.
-        way_keeps = width.cells + PARTY_REACH + BETWEEN_PARTIES - WAY_CELLS
+        # A single walker travels halfway between the centre and the side.
+        # On the narrowest ways the widest adult extends past that side.
+        way_keeps = max(width.cells + PARTY_REACH + BETWEEN_PARTIES - WAY_CELLS,
+                        width.cells * .5 + ALONE_REACH)
         open_cells = without_steps(ground, width.cells, width.cells) & nothing_within(
             way_keeps, ground, circles
         )
@@ -1223,8 +1225,8 @@ HEADER = """\
 // and the log names it. The first area is the great stair's, and its people are numbered first:
 // what follows it moves none of them.
 //
-// Made from these files, by SHA-256. A test compares the installed city's ground and gardens with
-// them, not its furniture.
+// The installed-city test checks the heights, gardens, walking cells and water by SHA-256.
+// The separate furniture inventory is recorded for the next survey.
 """
 
 

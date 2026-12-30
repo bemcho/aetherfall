@@ -380,6 +380,15 @@ class NarrowWayTests(unittest.TestCase):
         measures = narrow.clear_of_a_corner, narrow.least_trip, narrow.least_trip_to_a_corner
         self.assertEqual(measures, (5, 8, 4))
 
+    def test_single_file_keeps_room_for_the_whole_body_off_centre(self):
+        land = level_land(40, 40)
+        narrow = ways.Width(2)
+        for gap, expected in ((2.5, False), (2.52, True)):
+            with self.subTest(gap=gap):
+                obstacle = ways.Circle(20., 20. + gap + .5, .5)
+                site = ways.Site.of(land, [obstacle], narrow)
+                self.assertEqual(site.open[20, 20], expected)
+
     def test_only_a_narrow_area_is_written_with_its_half_width(self):
         def of(name, width):
             area = ways.Area(name, 1, width=width)

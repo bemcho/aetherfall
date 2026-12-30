@@ -282,6 +282,21 @@ mod tests {
     }
 
     #[test]
+    fn the_widest_resident_can_walk_off_centre_on_every_shipped_way() {
+        let reach = ResidentRules::shipped().berth.alone_reach_m;
+        for area in shipped() {
+            let clearance = area.half_width_m() * 0.5 + reach;
+            for circle in &area.in_the_way {
+                assert!(
+                    area.off_ways_m(circle.at) >= clearance + circle.radius_m,
+                    "{} has too little room by {circle:?}",
+                    area.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn nobody_can_stand_farther_from_a_way_than_the_areas_allow_for() {
         let room = ResidentRules::shipped().berth;
         assert!(HALF_WIDTH_M.max(room.reach_m) + room.reach_m * 2.0 <= REACHES_M);
