@@ -7,6 +7,7 @@ use std::{
 };
 
 use bevy::tasks::{TaskPool, block_on};
+use gt_collision::Support;
 use serde_json::{Value, json};
 
 use super::super::stone::Stone;
@@ -850,6 +851,66 @@ fn a_roll_at_eight_metres_a_second_stops_before_a_cell_that_is_not_there() {
         assert!(feet.x < CELL && feet.y.abs() < MM, "{feet}");
     }
     assert!(feet.x > CELL - roll.x, "{feet}");
+}
+
+/// The wall is entirely in the west cell. The capsule touches it
+/// before its centre leaves the east cell, which has no faces of its own.
+#[test]
+fn a_cell_with_only_border_triangles_is_still_solid() {
+    let wall_x = CELL - 0.125;
+    let faces = wall(at(wall_x, 0.), Vec3::Z, 8.);
+    let (_scratch, mut ground) = city_of("border-only", &faces);
+    let start = Vec3::new(CELL + 1.25, 1., 16.);
+    assert_eq!(ground.state_at(start), GroundState::Coming);
+    settle(&mut ground, start);
+    assert_eq!(ground.state_at(start), GroundState::Held);
+    let hit = ground
+        .step_in_air(start, Vec3::NEG_X * 9., 0., 0.1, BODY, LIMITS)
+        .unwrap();
+    assert!(
+        hit.met_wall && (hit.feet.x - wall_x - BODY.radius_m).abs() < MM,
+        "{hit:?}"
+    );
+}
+
+/// Both ends are held. The way crosses the east cell for two thirds of its length.
+#[test]
+fn a_diagonal_step_cannot_skip_a_cell_still_loading_at_a_corner() {
+    let (_scratch, mut ground) = city_of("late-corner", &open_country());
+    let start = at(CELL - 0.1, CELL - 0.5);
+    let along = Vec2::splat(0.6);
+    settle(&mut ground, start);
+    let east = ground.held.remove(&EAST_TILE).unwrap();
+    assert_eq!(
+        ground.state_at(start + Vec3::new(along.x, 0., along.y)),
+        GroundState::Held
+    );
+    let step = ground.step(start, along, BODY, LIMITS);
+    assert!(step.blocked && step.feet.x < CELL, "{step:?}");
+
+    ground.held.insert(EAST_TILE, east);
+    let free = ground.step(start, along, BODY, LIMITS);
+    assert!(
+        !free.blocked && free.feet.x > CELL && free.feet.z > CELL,
+        "{free:?}"
+    );
+}
+
+#[test]
+fn a_diagonal_jump_keeps_falling_before_a_failed_corner_cell() {
+    let (_scratch, mut ground) = city_of("failed-corner", &open_country());
+    let start = Vec3::new(CELL - 0.1, 2., CELL - 0.5);
+    settle(&mut ground, start);
+    ground.held.remove(&EAST_TILE).unwrap();
+    ground.failed.insert(EAST_TILE);
+    let flown = ground
+        .step_in_air(start, Vec3::new(12., -1., 12.), 0., 0.05, BODY, LIMITS)
+        .unwrap();
+    assert!(
+        flown.met_wall && flown.feet.x < CELL && flown.feet.y < start.y,
+        "{flown:?}"
+    );
+    assert_eq!(flown.support, Support::Air);
 }
 
 #[test]
