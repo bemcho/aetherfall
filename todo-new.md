@@ -177,6 +177,12 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Player movement and city defects after R21
 
+- [ ] **[DF-orc-1] Open every building door for players and residents.** Keep the existing proportions and make the leaves move at their hinges. Check that the player and NPCs can enter a room and return through each opening, including when another person is in the doorway. Include the two Compass Square entrances, the Weigh House and the lab route. Check collision, camera and the three levels of detail. Owner, 30/12/2026.
+
+- [ ] **[agent2, agent5] Make playground equipment move for players and children.** Swings, seesaws and roundabouts should respond to a push and stop naturally. Children should approach, sit, play, get off on clear ground and release their seats. Cover busy seats, safe dismounts, camera and collisions.
+
+- [ ] **[DF-orc-1] Clear both sides of the central stair.** Remove the four little beds at the outlets and triple the clear width on both sides. Check both models, lamps, rail ends, foot support and the pond paths. Follow with the photographed thin edges at the roof garden house and the street opposite the copper pipe.
+
 - [ ] **[DF-orc-1] Review the remaining ridges after R21.** R21 repairs five paving and rock sites and fits four soil returns into the bank. Check the west dome ledge under the dogrose, the distant slot at east 268.09, south −240.3, the remaining high wall north of the vault and the next group of houses. Keep supporting slopes and the held east house intact. Compare both models, roots, camera views and all walking links. The R21 evidence is in [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r21](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r21).
 
 - [ ] **[3d_assets] Check the narrow edge outside the right stair rail.** The added backing closes the gap to door 021. About 40 cm of its upright end can be seen through the bars, and an older joint 1.7 cm wide remains below it. Check the two views in [the independent review](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r22/review-backing/RESULT.md) against playtest 54. Keep the walkable width of the landing and the footpath around the base.
