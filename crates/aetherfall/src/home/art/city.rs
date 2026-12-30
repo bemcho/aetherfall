@@ -142,12 +142,14 @@ struct FilePin<'a> {
 /// Street heights, water, maps and quays still match R21.
 /// R23 fits the west lodge bank to the paving and closes the opening beyond door 021.
 /// Only RC69's north picking bound moves. Water, heights, plants and the surveyor stay the same.
+/// R24 backs the flowers by door 021 and seals the pond joint and the return at the lodge.
+/// The layout, water, heights, plants and surveyor are unchanged from the lodge build.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r23/city",
+    folder_in_data: "release-2c4e6706-r24/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "4cb18374120809ead153cbb8b9c7d8590d0650f11de57facd80376795a94c4a6",
-        register_pin: "d0162e4269efbd52615d12c037cbb053f43d9a460e82ee0536490f757aecaefb",
+        placement_pin: "3cd2a73670d721d4d12231923270c370d296cf4d727c42db685d9c4432ca5b30",
+        register_pin: "1bcf7b9d3f3f05c160990f17606d44a28b660323e8daa5d5dfaff08b560dd5fc",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

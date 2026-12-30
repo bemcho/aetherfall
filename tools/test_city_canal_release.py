@@ -321,7 +321,8 @@ class VersionedCanal(unittest.TestCase):
                               ("2c4e6706-r20-ktx2", canal.full.R20_KTX2),
                               ("2c4e6706-r21-ktx2", canal.full.R21_KTX2),
                               ("2c4e6706-r22-ktx2", canal.full.R22_KTX2),
-                              ("2c4e6706-r23-ktx2", canal.full.R23_KTX2)):
+                              ("2c4e6706-r23-ktx2", canal.full.R23_KTX2),
+                              ("2c4e6706-r24-ktx2", canal.full.R24_KTX2)):
             args = ["check", "city", "--version", name]
             with self.subTest(version=name), patch("sys.stdout", io.StringIO()) as out, \
                     patch.object(canal.full, "check_rc09") as check:
