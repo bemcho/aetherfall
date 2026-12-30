@@ -647,14 +647,43 @@ mod tests {
         }
     }
 
+    /// How far to a side each dog's own model reaches at any key of its walk.
+    const DOGS_WALK_WIDTH_M: [(&str, f32); 2] = [("dog01", 0.1858), ("dog02", 0.1808)];
+
     #[test]
-    fn every_figure_reaches_as_far_to_a_side_as_its_model_does_while_it_walks() {
-        for figure in ResidentRules::as_written().figures {
+    fn every_person_reaches_as_far_to_a_side_as_the_model_does_while_it_walks() {
+        let figures = ResidentRules::as_written().figures;
+        for figure in figures.iter().filter(|figure| figure.kind != Kind::Dog) {
             let reach_m = walking_reach_m(&figure.file);
             assert!(
                 (reach_m - figure.reach_m).abs() < 1e-3,
                 "{}: listed {} m, the model reaches {reach_m} m",
                 figure.file,
+                figure.reach_m
+            );
+        }
+    }
+
+    /// A dog's listed reach also gives the length of what stops the player, so it is wider than the
+    /// dog. The model's own width is held to a number of its own.
+    #[test]
+    fn every_dog_walks_as_wide_as_measured_and_within_its_listed_reach() {
+        let rules = ResidentRules::as_written();
+        let listed: Vec<_> = rules
+            .of_kind(Kind::Dog)
+            .map(|index| &rules.figures[index])
+            .collect();
+        assert_eq!(listed.len(), DOGS_WALK_WIDTH_M.len());
+        for (figure, (file, measured_m)) in listed.into_iter().zip(DOGS_WALK_WIDTH_M) {
+            assert_eq!(figure.file, file);
+            let width_m = walking_reach_m(file);
+            assert!(
+                (width_m - measured_m).abs() < 1e-3,
+                "{file}: measured {measured_m} m, the model reaches {width_m} m"
+            );
+            assert!(
+                width_m <= figure.reach_m,
+                "{file}: the model reaches {width_m} m, past the listed {} m",
                 figure.reach_m
             );
         }

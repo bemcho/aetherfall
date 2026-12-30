@@ -17,6 +17,17 @@ locally. The people's four talking walks have the legs of
 their walk and the chest, head and arms carried over from `rock-city-adult.glb`
 and `rock-city-child.glb`.
 
+The dogs were mended on 30/12/2026, from the same two files and with nothing generated
+anew. Their bodies were bent to one side, so that they walked askew: the spine was laid
+straight along +Z and the middle of the four paws put near the origin. The weights of
+the skin were worked out anew over the whole surface, so that the tail and the belly hold
+together when a leg swings. `Walk` is new, with paws that stay near their place on the ground,
+0.50 m in a cycle for `dog01` and 0.48 m for `dog02`. The meshes' triangles and unwrapping, the
+textures and the keys of `Idle` and `Play` are as before. `reach_m` of a dog in the list named below
+is wider than its walk (0.186 m and 0.181 m to a side), because what stops the player is
+made as long as the dog from it. At one moment of a stride the lifted left heel of `dog01`
+is 1.2 mm outside of that, and the tails of both reach out of it.
+
 `f07` to `f11`, `m07` to `m09` and `child02` to `child06` came later (28/12/2026),
 from the Aetherfall art team (3d_assets). Each of the eleven of them that are not
 `child02` or `child03` has the clips of one of the earlier people, fitted to it. The
@@ -51,7 +62,7 @@ Their sizes go down to 128 px and no smaller, because the patches of the unwrapp
 body touch and would mix. A few points of the relief were shortened so that the game
 can work out their height. `image/ktx2` is not core glTF: Bevy opens it, Blender does
 not. The meshes of the earlier figures are the source's, and so are their skins but
-for the weights of the long coats and gowns, which were mended for the longer steps.
+for the weights of the long coats and gowns, which were mended for the longer steps, and the dogs'.
 A small unpainted spot on the gown of `f01` was painted over, and a
 small patch of colour on the calves of `f11` was repainted.
 Which figure is drawn, its rest height and the way one walk cycle carries it stand
