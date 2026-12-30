@@ -49,8 +49,7 @@ fn in_weapon_range(unit: &UnitDef, distance_squared: i64) -> bool {
     distance_squared >= minimum.pow(2) && distance_squared <= effective_range(unit).pow(2)
 }
 
-/// Return the distance used to rank eligible enemies. The effective range already
-/// includes the shooter's sight, so one distance covers both tests in the same space.
+/// Check a single shot using current positions, including any movement since targeting.
 fn squad_shot_distance_squared(
     state: &MatchState,
     data: &GameData,
@@ -542,6 +541,87 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn retargeting_between_vision_ticks_can_find_a_new_enemy() {
+        let mut data = GameData::builtin();
+        data.balance.vision.every_ticks = 100;
+        let (mut sim, ids) = staged_with(
+            data,
+            &[
+                (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37),
+                (
+                    Seat::East,
+                    "Tideline Skirmishers",
+                    BELLWETHER,
+                    Layer::Deck,
+                    31,
+                    37,
+                ),
+            ],
+        );
+        let approach = Command {
+            seat: Seat::East,
+            ..walk(ids[1], BELLWETHER, 25, 37, false)
+        };
+        run(&mut sim, &[approach], 30);
+        assert!(!sim.sees(Seat::West, ids[1]));
+        assert_eq!(target(&sim, ids[0]), Some(Target::Squad(ids[1])));
+    }
+
+    #[test]
+    fn grouped_contacts_match_individual_sight_and_shot_checks() {
+        let (mut sim, _) = staged(&[
+            (Seat::East, "Salvage Crew", BELLWETHER, Layer::Deck, 31, 37),
+            (Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 10, 37),
+            (
+                Seat::East,
+                "Tideline Skirmishers",
+                BELLWETHER,
+                Layer::Underside,
+                11,
+                37,
+            ),
+            (
+                Seat::West,
+                "Siege Mortar Team",
+                BELLWETHER,
+                Layer::Deck,
+                12,
+                37,
+            ),
+            (
+                Seat::East,
+                "Tideline Skirmishers",
+                BELLWETHER,
+                Layer::Deck,
+                34,
+                37,
+            ),
+            (
+                Seat::West,
+                "Bulwark Squad",
+                BELLWETHER,
+                Layer::Underside,
+                20,
+                37,
+            ),
+        ]);
+        sim.step(&[]);
+        for squad in sim.squads() {
+            let opponents = || sim.squads().filter(|other| other.seat != squad.seat);
+            let visible =
+                opponents().any(|viewer| vision::squad_sees(&sim.state, sim.data(), viewer, squad));
+            assert_eq!(sim.sees(squad.seat.other(), squad.id), visible);
+            let nearest = opponents()
+                .filter_map(|enemy| {
+                    let d = squad_shot_distance_squared(&sim.state, sim.data(), squad, enemy)?;
+                    Some((d, enemy.id))
+                })
+                .min();
+            assert_eq!(squad.target, nearest.map(|(_, id)| Target::Squad(id)));
+        }
+    }
+
     #[test]
     fn an_ordered_target_comes_before_a_nearer_enemy() {
         let (mut sim, ids) = encounter("Bulwark Squad", &[(25, 37), (28, 37)]);
