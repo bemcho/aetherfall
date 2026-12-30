@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,10 +7,11 @@ import numpy as np
 
 from city_entrances.carve import Volume, carve
 from city_entrances.geometry import Editor, Primitive
+from city_entrances.interior_cuts import load_recipe
 from city_entrances.leaves import neutral_area, partition, split_doors
 from city_entrances.rooms import Room, room_faces
 from city_entrances.survey import LEVELS, Model, ray_values
-from city_entrances.verify import capsule_touches, compare_leaves
+from city_entrances.verify import capsule_touches, compare_leaves, inward_faces, section_readback
 from cut_weigh_house_rooms import glb
 
 
@@ -99,6 +101,34 @@ class EntranceTests(unittest.TestCase):
         self.assertFalse(capsule_touches(floor, body, 0.9, 5.22, 0.12))
         self.assertTrue(capsule_touches(wall, body, 0.9, 5.22, 0.12))
         self.assertFalse(capsule_touches(wall, body, 0.8, 5.22, 0.12))
+
+    def test_inward_readback_isolates_a_face_that_crosses_the_boundary(self):
+        face = np.array([[[-1, 0, -0.5], [1, 0, 0.5], [0, 2, 0.5]]])
+        inner = inward_faces(face, -0.025)
+        self.assertEqual(len(inner), 1)
+        np.testing.assert_allclose(np.sort(inner[0, :, 2]), [-0.5, -0.025, -0.025])
+
+    def test_section_distinguishes_outside_contact_from_blocked_room(self):
+        floor = np.array([[[-3, 0, -9], [3, 0, -9], [0, 0, 9]]])
+        wall = np.array([[[-2, 0, 0.25], [2, 0, 0.25], [0, 4, 0.25]]])
+        route = np.array([[0, 0, z] for z in (2, 0, -1.5, -3, -5)])
+        report = section_readback([("floor", floor), ("wall", wall)], route, 1, 0.9, 5.22, 4.2)
+        self.assertIn("obstruction:wall", report["standing_from_sill"]["failures"])
+        self.assertFalse(report["standing_inward_geometry"]["failures"])
+        self.assertFalse(report["standing_from_inside"]["failures"])
+
+    def test_exact_recipe_replays_only_inward(self):
+        path = self.out / "recipe.json"
+        rows = [dict(door="007", world=np.eye(4).tolist(), low=[-2, 0, -1.6], high=[2, 8, -0.025])]
+        recipe = dict(version=1, tier="distance", volumes={"island-seams": rows})
+        path.write_text(json.dumps(recipe))
+        cuts, tier = load_recipe(path)
+        self.assertEqual(tier, "distance")
+        self.assertEqual(cuts["island-seams"][0].high[2], -0.025)
+        rows[0]["high"][2] = 0.1
+        path.write_text(json.dumps(recipe))
+        with self.assertRaisesRegex(ValueError, "inward boundary"):
+            load_recipe(path)
 
 
 if __name__ == "__main__":
