@@ -161,6 +161,39 @@ impl Skin {
         rules: &WalkRules,
         actor: Transform,
     ) {
+        self.seat_probing(&[0.], local, stone, rules, actor);
+    }
+
+    /// As `seat_boots`, but under the whole width of each sole: a climb can end
+    /// on a stair crossed sideways, where one side of a boot is over the next
+    /// tread up.
+    pub(super) fn seat_whole_soles(
+        &self,
+        local: &mut [Transform],
+        stone: &Stone,
+        rules: &WalkRules,
+        actor: Transform,
+    ) {
+        // How far each rig's sole reaches from the ankle, inward and outward,
+        // in actor metres, measured in its bind pose.
+        let (inward, outward) = if self.roadside {
+            (0.065, 0.112)
+        } else {
+            (0.061, 0.079)
+        };
+        self.seat_probing(&[-inward, 0., outward], local, stone, rules, actor);
+    }
+
+    /// Raises each boot clear of the floor under its probes. `across` are how
+    /// far from the ankle they look, outward being positive.
+    fn seat_probing(
+        &self,
+        across: &[f32],
+        local: &mut [Transform],
+        stone: &Stone,
+        rules: &WalkRules,
+        actor: Transform,
+    ) {
         let limits = rules.limits();
         // Heel, ball and toe in the bind pose, measured from the ankle.
         // Each height is the clearance above the sole in that skin.
@@ -174,9 +207,13 @@ impl Skin {
             let rest = self.joint(&self.bind, foot);
             let ankle = self.joint(local, foot);
             let delta = ankle.rotation * rest.rotation.inverse();
+            let outward = rest.translation.x.signum();
             let mut raise = 0_f32;
-            for (along, above) in samples {
-                let offset = Vec3::new(0., above - rest.translation.y, along);
+            let points = samples
+                .iter()
+                .flat_map(|&sample| across.iter().map(move |&aside| (sample, aside)));
+            for ((along, above), aside) in points {
+                let offset = Vec3::new(outward * aside, above - rest.translation.y, along);
                 let at = actor.transform_point(ankle.translation + delta * offset);
                 let probe = at.with_y(actor.translation.y);
                 if let Some((floor, normal)) = stone.floor(probe, limits.up_m, limits.down_m)

@@ -241,8 +241,10 @@ pub(super) fn pose(
             if on_stone {
                 if stage.climbed_to.is_some() {
                     skin.sink_to_the_lower_boot(&mut clip, stone, &walk.rules, actor);
+                    skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor);
+                } else {
+                    skin.seat_boots(&mut clip, stone, &walk.rules, actor);
                 }
-                skin.seat_boots(&mut clip, stone, &walk.rules, actor);
             } else {
                 skin.tuck_at_wall(&mut clip, actor, stone);
             }
