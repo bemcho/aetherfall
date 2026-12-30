@@ -114,7 +114,7 @@ fn climbs_from_the_front(on: &Stone, top: f32) {
 }
 
 #[test]
-fn a_rounded_lip_is_not_held_for_now() {
+fn independent_reach_takes_a_rounded_lip_with_a_supported_top() {
     let on = block(&[
         (0., 0.),
         (0., 2.10),
@@ -123,13 +123,13 @@ fn a_rounded_lip_is_not_held_for_now() {
         (0.24, 2.28),
         (BACK, 2.28),
     ]);
-    refuses(&on, |why| matches!(why, ClimbRefusal::SlopedTop { .. }));
+    climbs_from_the_front(&on, 2.28);
 }
 
 #[test]
-fn a_top_sloping_30_degrees_is_not_held_for_now() {
+fn independent_reach_takes_a_rising_lip_with_room_above() {
     let on = block(&[(0., 0.), (0., 2.15), (0.50, 2.44), (BACK, 2.44)]);
-    refuses(&on, |why| matches!(why, ClimbRefusal::SlopedTop { .. }));
+    climbs_from_the_front(&on, 2.44);
 }
 
 #[test]
@@ -151,9 +151,46 @@ fn the_side_of_a_stair_is_climbed_onto_its_middle_tread() {
 }
 
 #[test]
-fn hands_too_far_apart_in_height_do_not_hold() {
+fn independent_reach_still_needs_two_boot_spots_after_the_pull() {
     let on = stepped(&[(-4., 1.90), (-0.10, 2.25)], 4.);
-    refuses(&on, |why| matches!(why, ClimbRefusal::UnevenHands { .. }));
+    refuses(&on, |why| matches!(why, ClimbRefusal::NoBootSpot { .. }));
+}
+
+#[test]
+fn independent_reach_allows_a_bent_elbow_beside_a_straight_arm() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(&[(0., 0.), (0., 2.25), (BACK, 2.25)], 0., 4.));
+    faces.extend(extruded(
+        &[
+            (0., 0.),
+            (0., 1.90),
+            (0.32, 1.90),
+            (0.32, 2.25),
+            (BACK, 2.25),
+        ],
+        -4.,
+        0.,
+    ));
+    climbs_from_the_front(&stone(&faces), 2.25);
+}
+
+#[test]
+fn independent_reach_requires_a_shared_body_position() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(&[(0., 0.), (0., 2.40), (BACK, 2.40)], 0., 4.));
+    faces.extend(extruded(
+        &[
+            (0., 0.),
+            (0., 1.20),
+            (0.32, 1.20),
+            (0.32, 2.40),
+            (BACK, 2.40),
+        ],
+        -4.,
+        0.,
+    ));
+    let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+    assert_eq!(w.posture, Posture::Standing);
 }
 
 /// Both walls meet in front of the walker, who faces the corner of a block

@@ -52,6 +52,8 @@ const INTO_THE_RAIL: f32 = 0.;
 /// 1.09375 city units of depth leave just over 36 cm for the boots.
 const COURT: Vec3 = Vec3::new(-99.6, ROOT + 16.4, -51.);
 const EAST: f32 = -std::f32::consts::FRAC_PI_2;
+/// From the same rail in front of the south leaf of the raised door.
+const SILL: Vec3 = Vec3::new(-98.14, ROOT + 19.5, -170.3);
 
 /// The rock's lip slopes more than a hand takes for now.
 #[test]
@@ -224,6 +226,12 @@ fn climb_finish_stays_on_the_upper_court_rail() {
     check_pulls((COURT, EAST), 1.04);
 }
 
+#[test]
+#[ignore = "opens the installed R21 door 016 and both fitted skins"]
+fn independent_reach_from_the_rail_to_the_raised_door() {
+    check_pulls((SILL, EAST), 1.85);
+}
+
 fn check_pulls(place: (Vec3, f32), rise_m: f32) {
     let failures: Vec<String> = [Source::Tidewarden, Source::Missing]
         .into_iter()
@@ -273,6 +281,7 @@ fn pull_up_at(
     let (press, pull) = (at(0.27), at(1.5));
     let mut held = 0;
     let mut contact = None;
+    take_refusals();
     let mut limb_deepest = [(0_f32, press); 4];
     let mut takeoff = Vec::new();
     let mut worst: Vec<(f32, u32, Vec<Mat4>)> = Vec::new();
@@ -357,13 +366,20 @@ fn pull_up_at(
         w.posture
     );
     if held <= at(0.4) {
-        return Err(format!("the hands held only {held} pictures"));
+        let notes = take_refusals();
+        return Err(format!(
+            "the hands held only {held} pictures: {:?}",
+            &notes[..notes.len().min(12)]
+        ));
     }
     if contact.is_none() || w.posture != Posture::Standing || rose <= rise_m {
         return Err(format!("ended {:?}, {rose} m up", w.posture));
     }
     if focus == COURT && !(-98.55..-97.45).contains(&w.feet.x) {
         return Err(format!("left the top at {:?}", w.feet));
+    }
+    if focus == SILL && !(-96.9..-95.75).contains(&w.feet.x) {
+        return Err(format!("missed the sill at {:?}", w.feet));
     }
     if deepest > 0.035 {
         return Err(format!("{deepest} m of skin in the stone"));
