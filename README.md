@@ -19,8 +19,9 @@ curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh |
 ```
 
 If you already have this checkout, run `sh install.sh` from its folder.
-It downloads and checks the [R21 city files](https://github.com/bemcho/aetherfall/releases/tag/city-r21)
-automatically. You can also [install the city by hand](#the-city-files).
+The script checks the city version required by that checkout and downloads
+the matching files when they are published. For a preview build, use the
+[matching city archive](#the-city-files) supplied with the build.
 
 On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 `sudo apt-get install curl` first.
@@ -28,9 +29,16 @@ On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
-The script says what is missing and asks before it installs any tool. R21 is a
-5.4 GB download and 8.3 GB unpacked. Keep about 20 GB free for the city while
-its pieces are joined and unpacked. Allow several GB more for the first build,
+The script says what is missing and asks before it installs any tool.
+**Updating from R21 downloads 265.4 MB.** Keep R21 installed and run the
+installer from the updated checkout. It reuses 1,811 unchanged files,
+checks the complete R22 copy and leaves R21 intact. Allow about 9.2 GB
+of free space for this upgrade. A missing or damaged file needed from
+R21 can trigger a full download.
+
+A fresh R22 install downloads 5.53 GB and unpacks to 8.41 GB. Keep about
+21 GB free for the city while its pieces are joined and unpacked.
+Allow several GB more for the first build,
 which can take a while. At the end the script
 asks, one by one, whether to delete downloaded city archives, other city versions
 and build leftovers. Enter means no. Saves and settings are never touched.
@@ -99,22 +107,37 @@ arguments after `--` with any of these commands.
 
 ### The city files
 
-The [city-r21 release](https://github.com/bemcho/aetherfall/releases/tag/city-r21)
-contains the city, gardens, greenhouse, walking surfaces and character animations.
-R21 lowers raised paving and rock at five sites, fits four garden edges into
-the banks and moves the elder tree with its ledge. It keeps the three moved
-benches and the hand-assisted climb.
+This checkout requires the R22 pack. It includes the city, gardens, greenhouse,
+walking surfaces, Tidewarden field surveyor and character animations. R22 adds stairs to the west-facing
+terrace entrance, replaces the blocky tree in the Orchard Court pot with an
+olive and low planting, and blends the exposed ground strips into the bank.
 
-Download `aetherfall-city-r21.zip.1`, `aetherfall-city-r21.zip.2` and
-`aetherfall-city-r21.zip.3` into your Downloads folder. Join them in that order.
-The release also includes `aetherfall-city-r21.sha256` for checking all three
+All game features are enabled by default. On desktop the surveyor uses the
+active ragdoll and the city's movement set. No special launch flags or separate
+character download are needed. To play as a different adult, set
+`AETHERFALL_WALKER` to a resident code such as `f03` or `m02`, or choose
+`m04` for the original walker. Unset it to return to the surveyor.
+
+The one-line installer follows public main. For a manual install, use the
+[city-r22 release](https://github.com/bemcho/aetherfall/releases/tag/city-r22).
+
+**If R21 is installed**, the [R21 to R22 update](https://github.com/bemcho/aetherfall/releases/download/city-r22/aetherfall-city-r21-to-r22.zip)
+also works offline. Put the ZIP in Downloads with its original name and
+run the updated installer. It checks the ZIP against `tools/city_updates.txt`.
+Keep the old city in its usual place until the new one is ready.
+
+**For a manual full install**, use the three pieces below.
+
+Download `aetherfall-city-r22.zip.1`, `aetherfall-city-r22.zip.2` and
+`aetherfall-city-r22.zip.3` into your Downloads folder. Join them in that order.
+The release also includes `aetherfall-city-r22.sha256` for checking all three
 pieces and the joined ZIP.
 
 On macOS and Linux, run
-`cat aetherfall-city-r21.zip.1 aetherfall-city-r21.zip.2 aetherfall-city-r21.zip.3 > aetherfall-city-r21.zip`.
+`cat aetherfall-city-r22.zip.1 aetherfall-city-r22.zip.2 aetherfall-city-r22.zip.3 > aetherfall-city-r22.zip`.
 
 In the Windows Command Prompt, run
-`copy /b aetherfall-city-r21.zip.1+aetherfall-city-r21.zip.2+aetherfall-city-r21.zip.3 aetherfall-city-r21.zip`.
+`copy /b aetherfall-city-r22.zip.1+aetherfall-city-r22.zip.2+aetherfall-city-r22.zip.3 aetherfall-city-r22.zip`.
 
 With the joined archive in your Downloads folder, return to this checkout's folder
 and run `sh tools/install_city.sh`. On Windows, run
@@ -123,7 +146,7 @@ is elsewhere, add its path. The script checks every file and refuses a city
 that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
-keep the single `release-2c4e6706-r21` folder intact. It contains `city`,
+keep the single `release-2c4e6706-r22` folder intact. It contains `city`,
 `gardens`, `greenhouse`, `walk` and the release seal.
 
 | System | Data folder |
@@ -157,7 +180,7 @@ playtest is still needed.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r21.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r22.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -235,7 +258,7 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
 | F8 | Open or close the Science Bench: what each Bench does and what comes next, with buttons to stop it, to find it a job, to see the Trial's leads, to choose a seal and to read a finding. On foot the walker stops and the pointer is free while you see it. Close it, minimize it or hide it with F1 to walk on. |
-| G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
+| G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), hold Z to fall and release it to get up, the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
 
 Walking needs the city's `walk` folder, which this version's city archive holds beside
 `city`: `walk/cells` is the ground of the whole city, `walk/square.solid` only the square
@@ -373,7 +396,7 @@ keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 Rock City. **Auto** follows the active GPU preset. The same trees, large plants,
 rare species and garden beds stay in place as you move to lower presets.
 Each larger preset keeps the plants from the smaller ones and adds more.
-The percentages below count the 130,378 outdoor plants in the layout used since r15.
+The percentages below count the 130,385 outdoor plants in R22.
 How many you see depends on the camera.
 
 **Low**, **High** and **Ultra** keep the full planting at any GPU preset.
@@ -423,11 +446,11 @@ the texture quality selected below.
 
 | GPU preset | Available memory on Auto | City / garden texture limit | Auto plants | Finest plant models | Clouds | Live sun | Real waterfall |
 |---|---|---|---|---|---|---|---|
-| 4 GB | Below 5 GiB, or no usable GPU budget | 512 / 512 | 15% · 19,556 | Detail on 55 species | Off | Off | Off |
-| 6 GB | 5 to under 7 GiB | 1024 / 1024 | 20% · 26,075 | Detail plus 29 packed close-ups | Low | 1024 | Off |
-| 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,189 | All packed plant close-ups | High | 2048 | On |
-| 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,302 | All original plant close-ups | Ultra | 4096 | On |
-| 16 GB | 14 GiB or more | Original | 100% · 130,378 | Full release including close-up beds | Ultra | 4096 | On |
+| 4 GB | Below 5 GiB, or no usable GPU budget | 512 / 512 | 15% · 19,557 | Detail on 55 species | Off | Off | Off |
+| 6 GB | 5 to under 7 GiB | 1024 / 1024 | 20% · 26,077 | Detail plus 29 packed close-ups | Low | 1024 | Off |
+| 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,192 | All packed plant close-ups | High | 2048 | On |
+| 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,308 | All original plant close-ups | Ultra | 4096 | On |
+| 16 GB | 14 GiB or more | Original | 100% · 130,385 | Full release including close-up beds | Ultra | 4096 | On |
 
 All five presets keep the 92 ground sheets. At 4–12 GB, Auto uses the fitted
 earth surface at every distance. The distant earth model includes

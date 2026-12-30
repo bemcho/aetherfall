@@ -19,7 +19,7 @@ pub(super) fn walking_reach_m(file: &str) -> f32 {
 }
 
 /// A shipped model and its clips, read once.
-pub(in crate::home::walkers) struct Skeleton {
+pub(in crate::home) struct Skeleton {
     model: gltf::Gltf,
     clips: BTreeMap<String, Vec<Channel>>,
 }
@@ -39,7 +39,7 @@ enum Keys {
 
 /// A node's own transform, which a clip changes part by part.
 #[derive(Clone, Copy)]
-pub(in crate::home::walkers) struct Local {
+pub(in crate::home) struct Local {
     translation: Vec3,
     rotation: Quat,
     scale: Vec3,
@@ -56,7 +56,7 @@ impl Local {
     }
 
     /// As Bevy mixes two clips: `share` of the way from this one to `other`.
-    pub(in crate::home::walkers) fn blended(&self, other: &Self, share: f32) -> Self {
+    pub(in crate::home) fn blended(&self, other: &Self, share: f32) -> Self {
         Self {
             translation: self.translation.lerp(other.translation, share),
             rotation: self.rotation.slerp(other.rotation, share),
@@ -94,7 +94,7 @@ fn channels(clip: &gltf::Animation, blob: &[u8]) -> Vec<Channel> {
 }
 
 impl Skeleton {
-    pub(in crate::home::walkers) fn open(file: &str) -> Self {
+    pub(in crate::home) fn open(file: &str) -> Self {
         let path = format!(
             "{}/../../assets/models/residents/{file}.glb",
             env!("CARGO_MANIFEST_DIR")
@@ -125,7 +125,7 @@ impl Skeleton {
             .unwrap_or_else(|| panic!("no clip {name}"))
     }
 
-    fn key_times_s(&self, clip: &str) -> Vec<f32> {
+    pub(in crate::home) fn key_times_s(&self, clip: &str) -> Vec<f32> {
         let channels = self.clip(clip).iter();
         let mut times_s: Vec<f32> = channels
             .flat_map(|channel| channel.times_s.iter().copied())
@@ -136,7 +136,7 @@ impl Skeleton {
     }
 
     /// Every node's own transform `at_s` of the clip named `clip`.
-    pub(in crate::home::walkers) fn locals(&self, clip: &str, at_s: f32) -> Vec<Local> {
+    pub(in crate::home) fn locals(&self, clip: &str, at_s: f32) -> Vec<Local> {
         let mut locals: Vec<Local> = self.model.nodes().map(|node| Local::of(&node)).collect();
         for Channel {
             node,
@@ -181,7 +181,7 @@ impl Skeleton {
     }
 
     /// Where the joints are in the model when its nodes stand as `locals` say.
-    pub(in crate::home::walkers) fn joints_m(&self, locals: &[Local]) -> Vec<Vec3> {
+    pub(in crate::home) fn joints_m(&self, locals: &[Local]) -> Vec<Vec3> {
         let poses = self.poses(locals);
         self.joint_nodes()
             .into_iter()
@@ -190,7 +190,7 @@ impl Skeleton {
     }
 
     /// The place of the joint named `name` in `joints_m`.
-    pub(in crate::home::walkers) fn joint(&self, name: &str) -> usize {
+    pub(in crate::home) fn joint(&self, name: &str) -> usize {
         self.joint_nodes()
             .into_iter()
             .position(|joint| joint.name() == Some(name))
@@ -200,9 +200,15 @@ impl Skeleton {
     /// The furthest to a side any vertex of a skinned mesh stands when its nodes stand as `locals`
     /// say.
     fn widest_m(&self, locals: &[Local]) -> f32 {
+        let skin = self.skin(locals).into_iter();
+        skin.map(|point| point.at_m.x.abs()).fold(0.0, f32::max)
+    }
+
+    /// Every vertex of the skinned meshes when the nodes stand as `locals` say.
+    pub(in crate::home) fn skin(&self, locals: &[Local]) -> Vec<SkinPoint> {
         let poses = self.poses(locals);
         let blob = self.blob();
-        let mut widest_m = 0.0_f32;
+        let mut points = Vec::new();
         let skinned = self
             .model
             .nodes()
@@ -214,20 +220,48 @@ impl Skeleton {
                 let positions = reader.read_positions().expect("positions");
                 let joints = reader.read_joints(0).expect("joints").into_u16();
                 let weights = reader.read_weights(0).expect("weights").into_f32();
-                for ((position, joints), weights) in positions.zip(joints).zip(weights) {
-                    let at = Vec3::from_array(position);
-                    let side_m: f32 = joints
-                        .into_iter()
-                        .zip(weights)
-                        .map(|(joint, weight)| {
-                            weight * bones[usize::from(joint)].transform_point3(at).x
-                        })
-                        .sum();
-                    widest_m = widest_m.max((side_m / weights.iter().sum::<f32>()).abs());
-                }
+                points.extend(positions.zip(joints).zip(weights).map(
+                    |((position, joints), weights)| {
+                        let bound_m = Vec3::from_array(position);
+                        let whole: f32 = weights.iter().sum();
+                        let moved: Vec3 = joints
+                            .into_iter()
+                            .zip(weights)
+                            .map(|(joint, weight)| {
+                                weight * bones[usize::from(joint)].transform_point3(bound_m)
+                            })
+                            .sum();
+                        SkinPoint {
+                            bound_m,
+                            at_m: moved / whole,
+                            joints: joints.map(usize::from),
+                            weights: weights.map(|weight| weight / whole),
+                        }
+                    },
+                ));
             }
         }
-        widest_m
+        points
+    }
+}
+
+/// A vertex of the skin.
+pub(in crate::home) struct SkinPoint {
+    /// Where the model file has it.
+    pub bound_m: Vec3,
+    /// Where the joints hold it now.
+    pub at_m: Vec3,
+    joints: [usize; 4],
+    weights: [f32; 4],
+}
+
+impl SkinPoint {
+    /// How much of it `joints`, by their places in `joints_m`, hold between them, from 0 to 1.
+    pub(in crate::home) fn held_by(&self, joints: &[usize]) -> f32 {
+        let held = self.joints.iter().zip(self.weights);
+        held.filter(|(joint, _)| joints.contains(joint))
+            .map(|(_, weight)| weight)
+            .sum()
     }
 }
 

@@ -3,8 +3,6 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use serde_json::Value;
-
 use super::{
     super::{
         people::{AmongPeople, Post},
@@ -16,7 +14,10 @@ use super::{
 use crate::home::{
     city_scale::CityScale,
     walkers::{
-        figures::{Kind, ResidentRules},
+        figures::{
+            Kind, ResidentRules,
+            walk_reach::{Skeleton, SkinPoint},
+        },
         life::{Gait, LifeState, Role, Walker as Resident, WalkerId, crew_member, crew_state},
     },
 };
@@ -991,47 +992,32 @@ fn a_child_and_a_dog_stop_the_body_at_their_own_size() {
     );
 }
 
-/// Fails if a new dog is longer or shorter than the posts that stand for it.
+/// Fails if a new dog is longer or shorter than the posts that stand for it. Its tail does not count.
 #[test]
 fn a_dogs_posts_are_as_long_as_its_model() {
-    let dogs = ResidentRules::as_written()
-        .figures
-        .into_iter()
-        .filter(|figure| figure.kind == Kind::Dog);
-    for figure in dogs {
+    const LONGEST_END_WITHIN_M: f32 = 0.05;
+    /// The second dog's hind paw is 49.7 mm within its posts at its farthest.
+    const EACH_END_WITHIN_M: f32 = 0.055;
+    for file in ["dog01", "dog02"] {
+        let model = RealDog::open(file);
         let mut dog = Somebody::dog(0., -3.);
-        dog.who.reach_m = figure.reach_m;
-        let half_long_m = stops_before_m(&dog) - 0.3;
-        let model_m = half_length_m(&figure.file);
+        dog.who.reach_m = model.reach_m;
+        // A walk north comes to the hindquarters of whoever looks north, and to a nose that looks south.
+        let posts_m = [dog.clone(), dog.turned(PI)].map(|dog| stops_before_m(&dog) - 0.3);
+        let model_m = model.ends_m();
+        for (posts_m, model_m) in posts_m.into_iter().zip(model_m) {
+            assert!(
+                (posts_m - model_m).abs() < EACH_END_WITHIN_M,
+                "{file}: {posts_m} for {model_m}"
+            );
+        }
+        let [longest_posts_m, longest_model_m] =
+            [posts_m, model_m].map(|[hind, nose]| hind.max(nose));
         assert!(
-            (half_long_m - model_m).abs() < 0.05,
-            "{}: {half_long_m} for {model_m}",
-            figure.file
+            (longest_posts_m - longest_model_m).abs() < LONGEST_END_WITHIN_M,
+            "{file}: {longest_posts_m} for {longest_model_m}"
         );
     }
-}
-
-/// How far the model reaches along its way from its middle.
-fn half_length_m(file: &str) -> f32 {
-    let path = format!(
-        "{}/../../assets/models/residents/{file}.glb",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let glb = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    let model: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
-    let ends = ["min", "max"].map(|end| {
-        model["meshes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
-            .map(|part| part["attributes"]["POSITION"].as_u64().unwrap())
-            .map(|index| &model["accessors"][usize::try_from(index).unwrap()][end][2])
-            .map(|z| z.as_f64().unwrap() as f32)
-            .fold(0., |most: f32, z| most.max(z.abs()))
-    });
-    ends[0].max(ends[1])
 }
 
 // 6. Who sits.
@@ -1330,5 +1316,174 @@ fn whoever_comes_down_onto_somebody_stands_and_walks_out() {
         let away = keys_for(Vec2::NEG_X);
         walk(&mut walker, &solid, |_| comes(9.), away, rate, 1.);
         assert!(walker.feet.x < -1., "{rate}: {}", walker.feet);
+    }
+}
+
+/// A dog of the street life with its own model.
+struct RealDog {
+    file: &'static str,
+    model: Skeleton,
+    tail: [usize; 2],
+    hips_ahead_m: f32,
+    height_m: f32,
+    reach_m: f32,
+}
+
+impl RealDog {
+    fn open(file: &'static str) -> Self {
+        let rules = ResidentRules::as_written();
+        let figure = rules.figures.iter().find(|figure| figure.file == file);
+        let figure = figure.expect("a dog of the street life");
+        let model = Skeleton::open(file);
+        let first = model.joints_m(&model.locals("Walk", 0.));
+        let hips = ["Hind.L", "Hind.R"].map(|name| first[model.joint(name)].z);
+        Self {
+            file,
+            tail: ["Tail", "TailTip"].map(|name| model.joint(name)),
+            hips_ahead_m: hips[0].min(hips[1]),
+            height_m: figure.height_m,
+            reach_m: figure.reach_m,
+            model,
+        }
+    }
+
+    /// Its posts when it stands so, `size` times as large as its model.
+    fn posts(&self, size: f32, stands: Transform) -> Vec<Post> {
+        let mut dog = Somebody::dog(0., 0.);
+        dog.who.height_m = self.height_m * size;
+        dog.who.reach_m = self.reach_m * size;
+        dog.stands = stands;
+        dog.posts()
+    }
+
+    /// What the tail alone holds. Traces of its weight reach to the hind paws, so the weight does not
+    /// tell by itself: a tail is also behind the hips and off the ground where the file has it.
+    fn is_tail(&self, point: &SkinPoint) -> bool {
+        point.held_by(&self.tail) > 0.5
+            && point.bound_m.z < self.hips_ahead_m
+            && point.bound_m.y > 0.1
+    }
+
+    /// Its skin at each key of `clip`, in the model's metres and looking along -Z as whoever stands
+    /// unturned does, with whether the point is of the tail.
+    fn skins(&self, clip: &str) -> impl Iterator<Item = Vec<(Vec3, bool)>> {
+        let keys_s = self.model.key_times_s(clip).into_iter();
+        keys_s.map(move |at_s| {
+            let skin = self.model.skin(&self.model.locals(clip, at_s)).into_iter();
+            skin.map(|point| {
+                let Vec3 { x, y, z } = point.at_m;
+                (Vec3::new(-x, y, -z), self.is_tail(&point))
+            })
+            .collect()
+        })
+    }
+
+    /// How far its hindquarters and its nose reach from its middle at any key of its clips.
+    fn ends_m(&self) -> [f32; 2] {
+        let skins = ["Walk", "Play", "Idle"].map(|clip| self.skins(clip).flatten());
+        let body = skins.into_iter().flatten().filter(|(_, is_tail)| !is_tail);
+        body.fold([0.0_f32; 2], |[hind_m, nose_m], (at, _)| {
+            [hind_m.max(at.z), nose_m.max(-at.z)]
+        })
+    }
+}
+
+fn past_all_m(posts: &[Post], at: Vec3) -> f32 {
+    let out = posts.iter().map(|post| post.past_m(at.xz()));
+    out.fold(f32::INFINITY, f32::min)
+}
+
+/// From its nose to the root of its tail a dog on level ground is within the posts that stop the
+/// player, whatever it does. Only a heel of the first dog, lifted in mid-stride, is out by 1.2 mm.
+#[test]
+fn a_dogs_posts_hold_it_from_its_nose_to_the_root_of_its_tail() {
+    /// How far the skin is out of the posts at the worst key of each clip, less than 0 within them.
+    const OUT_M: [(&str, [(&str, f32); 3]); 2] = [
+        (
+            "dog01",
+            [("Walk", 0.00122), ("Play", -0.00115), ("Idle", -0.00091)],
+        ),
+        (
+            "dog02",
+            [("Walk", -0.00912), ("Play", -0.0013), ("Idle", -0.00073)],
+        ),
+    ];
+    const MEASURED_WITHIN_M: f32 = 0.0002;
+    const LIFTED_M: f32 = 0.03;
+    let rules = ResidentRules::as_written();
+    let dogs = rules
+        .figures
+        .iter()
+        .filter(|figure| figure.kind == Kind::Dog);
+    assert_eq!(dogs.count(), OUT_M.len());
+    for (file, clips) in OUT_M {
+        let dog = RealDog::open(file);
+        let posts = dog.posts(1., Transform::IDENTITY);
+        for (clip, measured_m) in clips {
+            let (mut body_m, mut tail_m) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for (at, is_tail) in dog.skins(clip).flatten() {
+                let out_m = past_all_m(&posts, at);
+                if is_tail {
+                    tail_m = tail_m.max(out_m);
+                    continue;
+                }
+                body_m = body_m.max(out_m);
+                assert!(
+                    out_m <= 0. || at.y > LIFTED_M,
+                    "{file} {clip}: {at} is {out_m} m out near the ground"
+                );
+            }
+            assert!(
+                (body_m - measured_m).abs() < MEASURED_WITHIN_M,
+                "{file} {clip}: {body_m} m out of the posts, not {measured_m}"
+            );
+            assert!(tail_m > 0.05, "{file} {clip}: no tail, {tail_m}");
+        }
+    }
+}
+
+/// On the great stair, up and down, and on a street's slope, in the city's units: its paws and its
+/// nose are within the posts, and no part is far over or under those that hold it.
+#[test]
+fn a_leaning_dogs_posts_hold_its_nose_and_its_paws() {
+    const CITY_UNITS_PER_M: f32 = 3.;
+    const STAIR: f32 = 0.3;
+    /// In real metres.
+    const MOST_PAST_THE_ENDS_M: f32 = 0.05;
+    for file in ["dog01", "dog02"] {
+        let dog = RealDog::open(file);
+        for grade in [STAIR, 0.15, -0.15, -STAIR] {
+            let stands = Transform::from_xyz(40., 70., -90.)
+                .with_rotation(Quat::from_rotation_y(0.8) * Quat::from_rotation_x(grade.atan()));
+            let posts = dog.posts(CITY_UNITS_PER_M, stands);
+            let upright = Transform::from_translation(stands.translation)
+                .with_rotation(Quat::from_rotation_y(0.8));
+            let upright = dog.posts(CITY_UNITS_PER_M, upright);
+            let mut past_upright_m = f32::NEG_INFINITY;
+            for clip in ["Walk", "Play", "Idle"] {
+                for (at, is_tail) in dog.skins(clip).flatten() {
+                    if is_tail {
+                        continue;
+                    }
+                    let at = stands.transform_point(at * CITY_UNITS_PER_M);
+                    past_upright_m =
+                        past_upright_m.max(past_all_m(&upright, at) / CITY_UNITS_PER_M);
+                    let holding = posts.iter().filter(|post| post.past_m(at.xz()) <= 0.);
+                    let past_ends = holding.map(|post| post.past_its_ends_m(at.y));
+                    let past_ends_m = past_ends.fold(f32::INFINITY, f32::min) / CITY_UNITS_PER_M;
+                    assert!(
+                        past_ends_m < MOST_PAST_THE_ENDS_M,
+                        "{} {clip} at {grade}: {at} is {past_ends_m} m past, {} m out",
+                        dog.file,
+                        past_all_m(&posts, at) / CITY_UNITS_PER_M
+                    );
+                }
+            }
+            // Without the lean the nose is out where the way leads down the stair.
+            assert!(
+                grade > -STAIR || past_upright_m > 0.08,
+                "{file}: {past_upright_m} m"
+            );
+        }
     }
 }

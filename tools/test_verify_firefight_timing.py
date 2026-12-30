@@ -32,7 +32,7 @@ class VerifyFirefightTiming(unittest.TestCase):
         tools.mkdir()
         shutil.copyfile(TOOLS / "verify_firefight_timing.sh", tools / "verify_firefight_timing.sh")
         (tools / "verify_cargo_startup.sh").write_text("printf 'startup stub\\n'\n")
-        (tools / "verify_native_install.sh").write_text("printf 'native stub\\n'\n")
+        (tools / "verify_native_install.sh").write_text("printf 'native stub%s\\n' \"$*\"\n")
 
         bin_dir = tree / "bin"
         bin_dir.mkdir()
@@ -103,6 +103,8 @@ class VerifyFirefightTiming(unittest.TestCase):
     def test_native_install_and_mac_cross_check_are_opt_in(self):
         result, calls = self.dispatch("--native-install")
         self.assertEqual((result.returncode, result.stdout, calls), (0, "native stub\n", []))
+        result, calls = self.dispatch("--native-install-build")
+        self.assertEqual((result.returncode, result.stdout, calls), (0, "native stub--no-launch\n", []))
         result, calls = self.dispatch("--check-mac", "--config", "my compiler.toml")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(calls, [[

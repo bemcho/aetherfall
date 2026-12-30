@@ -1397,10 +1397,10 @@ impl Band {
             speed_m_s: 0.0,
             starts_s: trip.closed_s,
             ends_s: trip.ends_s,
-            gait: itinerary.shown(Gait::Stands {
+            gait: Gait::Stands {
                 for_s: at_s - trip.stands_from_s,
                 left_s: trip.ends_s - at_s,
-            }),
+            },
         }
     }
 

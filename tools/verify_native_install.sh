@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # Linux integration probe. Build the installer release, check a repeat install,
-# replay the same golden logs with the native compiler flags and launch Home.
+# replay the same golden logs with the native compiler flags and optionally launch Home.
 set -euo pipefail
+case "$#:${1:-}" in
+    0:) launch=yes ;;
+    1:--no-launch) launch=no ;;
+    *) echo 'usage: verify_native_install.sh [--no-launch]' >&2; exit 2 ;;
+esac
 tree=${PWQ_TREE:?use pwq test -- --native-install}
 out=${PWQ_OUT:?use pwq test -- --native-install}/native-install
 cd "$tree"
@@ -17,8 +22,12 @@ export XDG_DATA_HOME="$out/data"
 mkdir -p "$out/home" "$XDG_DATA_HOME/aetherfall"
 target=$(HOME="$out/home" sh tools/install_city.sh --target)
 release=${AETHERFALL_CITY_DIR%/city}
-if [[ ! -x $walk || ! -d $release/city || $target != "$XDG_DATA_HOME/aetherfall/${release##*/}" ]]; then
-    echo 'The queue walker and the matching installed city are required.' >&2
+if [[ ! -d $release/city || $target != "$XDG_DATA_HOME/aetherfall/${release##*/}" ]]; then
+    echo 'The matching installed city is required.' >&2
+    exit 1
+fi
+if [[ $launch == yes && ! -x $walk ]]; then
+    echo 'The queue walker is required for a live launch.' >&2
     exit 1
 fi
 # Only the installed release is shared. The installer checks it before building.
@@ -35,8 +44,16 @@ read -r revision identity digest <target/release/.install-sh
 [[ $revision == "$(git rev-parse HEAD)" && $identity =~ ^[0-9a-f]{64}$ ]]
 printf '%s  target/release/aetherfall\n' "$digest" | sha256sum --check
 cp target/release/.install-sh "$out/stamp.txt"
+# Catch a stale executable that cannot load the installed player.
+grep -aFq 'Tidewarden-Bevy.glb' target/release/aetherfall
+grep -aFq 'Walk figure: active ragdoll ready' target/release/aetherfall
 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_RUSTFLAGS="-Ctarget-cpu=native -Cmetadata=af$identity" \
     cargo test --release -p af_sim -p af_home --test golden -- --format=pretty
+
+if [[ $launch == no ]]; then
+    echo 'Native installer, repeat install and golden tests passed. No game launched.'
+    exit 0
+fi
 
 export NO_COLOR=1 RUST_LOG=warn,aetherfall=info,gt_playtest=info
 ROADSIDE_WALK_OUT="$out/walk" "$walk" -t native-install -c "$tree" \
