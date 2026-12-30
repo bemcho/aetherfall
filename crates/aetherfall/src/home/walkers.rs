@@ -32,6 +32,7 @@ pub(super) mod actors;
 pub mod clothes;
 pub mod figures;
 pub(super) mod gives_way;
+mod visits;
 
 // Mounted here because the walkers run it.
 #[path = "life.rs"]
@@ -213,7 +214,7 @@ pub fn add_walkers(app: &mut App) {
                 (
                     (
                         choose_shown_parties,
-                        bring_the_streets_on,
+                        visits::bring_the_streets_on.after(OnFootSystems::Step),
                         give_way_on_foot.after(OnFootSystems::Step),
                         place_street_walkers,
                     )
@@ -400,10 +401,6 @@ fn share_of_picture(camera: &Camera, eye: Vec3, feet: Vec3, height_m: f32) -> f3
     height_m * picture_heights_per_m_at_1_m / eye.distance(feet)
 }
 
-fn bring_the_streets_on(clock: Res<WalkClock>, mut streets: ResMut<StreetLife>) {
-    streets.advance(clock.0);
-}
-
 /// Lets people step aside for whoever is on foot.
 fn give_way_on_foot(
     clock: Res<WalkClock>,
@@ -448,6 +445,14 @@ fn place_street_walkers(
     let table = &look.table;
     let altitude_m = |at| walker_altitude_m(table, at, || STREET_TOP_M * streets.strip_rise(at));
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
+        if let Some((visit, altitude)) = streets.visit_pose(walker.id) {
+            state.set_if_neq(visit.state);
+            visibility.set_if_neq(shown_if(parties.shown[streets.party_of(walker.id)]));
+            transform.set_if_neq(
+                stood_at(*transform, visit.at, altitude).with_rotation(facing(visit.facing)),
+            );
+            continue;
+        }
         let planned = streets.moment(walker.id, clock.0);
         let moment = gives_way.beside(walker.id, planned, residents.pace_m_s);
         state.set_if_neq(moment.state);
