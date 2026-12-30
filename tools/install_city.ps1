@@ -82,6 +82,7 @@ function Read-Base([string]$List, [object[]]$Steps) {
     }
     # The first file is the whole archive, the others are its pieces.
     $name, $size, $sum = $files[0] -split '\s+'
+    if ($name -ne "aetherfall-city-$($release.Split('-')[-1]).zip") { throw $damaged }
     return [pscustomobject]@{
         Release       = $release
         UnpackedBytes = [long]($sizes[0] -split '\s+')[1]

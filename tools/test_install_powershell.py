@@ -639,6 +639,8 @@ class CityFromBase(CityCase):
         self.remove_old_city()
         release, size, *rest = self.archive_lines
         for name, lines in (("no size of the base", [release, *rest]),
+                            ("another base archive", [line.replace(BASE, "aetherfall-city-r7.zip")
+                                                      for line in self.archive_lines]),
                             ("no base for the size", [size, *rest]),
                             ("an empty base", [release, "base-unpacked-bytes 0", *rest]),
                             ("a size in words", [release, "base-unpacked-bytes many", *rest]),
