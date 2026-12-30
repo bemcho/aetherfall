@@ -306,7 +306,11 @@ fn limbs(world: &World, skin: &Soles) -> Vec<Option<usize>> {
 fn depth_in_stone(stone: &Stone, p: Vec3, ahead: Vec3, ground: f32, rules: &WalkRules) -> f32 {
     let m = |v| rules.scale.metres(v);
     let roof = ground + m(3.);
-    let over = (roof - p.y).max(0.);
+    // Let the vertical ray find the actual tread below the point.
+    // Ending it at the skin can miss that tread and make floor()'s
+    // crack-filling ball pick the edge of a higher neighbour instead.
+    let below = p.y - m(0.3);
+    let over = (roof - below).max(0.);
     let Some((top, _)) = stone.floor(p.with_y(roof), 0., over) else {
         return 0.;
     };
@@ -323,7 +327,7 @@ fn depth_in_stone(stone: &Stone, p: Vec3, ahead: Vec3, ground: f32, rules: &Walk
         // A coping over empty air can be the highest top on the first ray.
         let low = ground + m(0.3);
         stone
-            .floor(p.with_y(low), 0., low - p.y)
+            .floor(p.with_y(low), 0., low - below)
             .map_or(0., |(floor, _)| rules.scale.real(floor - p.y).max(0.))
     } else {
         0.
@@ -351,6 +355,31 @@ fn the_rail_coping_is_not_the_floor_under_a_boot() {
     // A real face still counts, even when the point is far below the top.
     let inside = depth_in_stone(&stone, Vec3::new(0., 0.12, -0.84), Vec3::NEG_Z, 0., &rules);
     assert!((0.049..0.053).contains(&inside), "{inside}");
+}
+
+#[test]
+fn the_higher_tread_beside_a_boot_does_not_count_as_ground_under_it() {
+    // Look along the stair, with the riser on the left. The edge is
+    // just within the 5 mm ball used to bridge a crack in the floor.
+    let faces = climb::obstacle(0.055, 1., 0.)
+        .into_iter()
+        .map(|face| face.map(|p| Vec3::new(p.z, p.y, -p.x)))
+        .collect::<Vec<_>>();
+    let stone = climb::stone(&faces);
+    let rules = WalkRules::in_metres();
+    let depth = |side: f32, y| {
+        let point = Vec3::new(-0.79 + side, y, 0.);
+        depth_in_stone(&stone, point, Vec3::NEG_Z, 0., &rules)
+    };
+    assert_eq!(depth(0.0049, 0.008), 0., "in air beside the higher tread");
+    assert!(
+        (depth(-0.0049, 0.008) - 0.047).abs() < 0.0001,
+        "inside the higher tread"
+    );
+    assert!(
+        (depth(0.0049, -0.05) - 0.05).abs() < 0.0001,
+        "inside the lower tread"
+    );
 }
 
 fn feet_under(stone: &Stone, focus: Vec3, rules: &WalkRules) -> Vec3 {
