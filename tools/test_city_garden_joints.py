@@ -1,7 +1,7 @@
-"""Check the bank and paving joins from the R19 survey in both models.
+"""Check the bank and paving joins from the R19 and R20 surveys in both models.
 
 Run on a staged city with AETHERFALL_CITY_DIR pointing at its city folder.
-The installed R20 check is optional when no city has been downloaded.
+The installed R21 check is optional when no city has been downloaded.
 """
 import os
 from pathlib import Path
@@ -39,6 +39,36 @@ CREST = (
     ((-271.52, 2.85, 102.85), (-271.52, 2.85, 104.05)),
 )
 
+# The raised edge at the west rim dome cuts across three different heights.
+# Each section must have air across the former lip and ground under it.
+WEST_RIM = ((6.9, 134.2), (7.3, 134.5), (8.0, 135.0))
+
+# Centres of short north-south sections across the R20 ridges, plus the
+# lowest acceptable support just below each one. The two tiers do not
+# share a triangulation, so use world coordinates throughout.
+RIDGES = {
+    "rotunda": (-144.45, 9.86, -260.67, 8.4),
+    "northeast terrace": (294.25, 9.36, -238.86, 7.9),
+    "north row": (185.26, 7.70, -261.23, 6.4),
+}
+
+# Existing support that must stay. Lowering the terrace shoulder exposes
+# the next row of paving as a thin wall. The west dome ledge holds a rose.
+SUPPORT = {
+    "terrace shoulder": (317.87, 8.719, -243.74),
+    "west dome dogrose": (-354.75, 7.201, -72.25),
+}
+VAULT_DOOR = (292.21, 10., -139.69)
+
+# At the foot of the formerly vertical edge, the sloping sides now meet
+# inside the bank. Include all four turns in the surface extraction.
+BANK_FEET = {
+    "north elbow": (178., 5.9753, -269.7473),
+    "arcade": (206.8589, 8.9372, -263.),
+    "west bend": (-358.5, 3.1348, -68.9324),
+    "west ramp": (-347.7272, 2.0529, -68.2728),
+}
+
 # The close-up also showed where the former upright rock would be visible
 # as a pale strip after lowering the crest. Sample both ends and the turn.
 CURVE = ((-276.00, 109.14), (-275.06, 104.83), (-272.55, 102.97),
@@ -73,13 +103,16 @@ def model_bytes(city, tier, part):
 
 def local_faces(city, tier, parts):
     """Collect just the pieces near the joints. The long-distance models have their own indices."""
-    targets = np.array([target for _, target in OPENINGS.values()] + [start for start, _ in CREST])
+    targets = np.array([target for _, target in OPENINGS.values()] + [start for start, _ in CREST]
+                       + [(-330.1, 7., 135.)] + [point[:3] for point in RIDGES.values()]
+                       + list(SUPPORT.values()) + list(BANK_FEET.values()) + [VAULT_DOOR])
     bounds = Box(targets.min(0) - 12, targets.max(0) + 12)
     obstacles = Obstacles(with_rooms=False)
     pieces, floors = [], []
     for part in parts:
         if (part["id"] not in ("island", "island-seams", "street-slopes-and-retaining-edges")
-                and not part["id"].startswith(("rc-25-", "rc-28-", "rc-35-", "rc-37-", "rc-65-", "rc-75-"))):
+                and not part["id"].startswith(("rc-25-", "rc-28-", "rc-29-", "rc-35-", "rc-37-",
+                                               "rc-42-", "rc-48-", "rc-49-", "rc-65-", "rc-75-"))):
             continue
         raw = model_bytes(city, tier, part)
         for material, faces in solid_surfaces(raw, part, obstacles, bounds):
@@ -107,10 +140,10 @@ class InstalledGardenEdges(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        installed = data / "aetherfall/release-2c4e6706-r20/city"
+        installed = data / "aetherfall/release-2c4e6706-r21/city"
         cls.city = Path(os.environ.get("AETHERFALL_CITY_DIR") or installed)
         if not cls.city.exists() and not os.environ.get("AETHERFALL_CITY_DIR"):
-            raise unittest.SkipTest("R20 is not installed")
+            raise unittest.SkipTest("R21 is not installed")
         _, cls.parts = registered_parts(cls.city)
         cls.surfaces = {tier: local_faces(cls.city, tier, cls.parts) for tier in ("detail", "distance")}
 
@@ -157,6 +190,56 @@ class InstalledGardenEdges(unittest.TestCase):
                     self.assertFalse(cuts(faces, start, end))
             with self.subTest(tier=tier, floor="west garden"):
                 self.assertTrue(cuts(faces, (-274, 2.16, 105), (-274, 1.98, 105)))
+
+    def test_west_rim_dome_has_ground_without_a_raised_sheet(self):
+        for tier, (faces, _) in self.surfaces.items():
+            for height, south in WEST_RIM:
+                with self.subTest(tier=tier, south=south):
+                    self.assertFalse(cuts(faces, (-330.9, height, south), (-329., height, south)))
+                    self.assertTrue(cuts(faces, (-330.1, 6.8, south), (-330.1, 5.7, south)))
+
+    def test_house_ridges_are_clear_without_removing_the_bank(self):
+        for tier, (faces, _) in self.surfaces.items():
+            for name, (east, height, south, floor) in RIDGES.items():
+                with self.subTest(tier=tier, site=name):
+                    self.assertFalse(cuts(faces, (east, height, south - .5), (east, height, south + .5)))
+                    self.assertTrue(cuts(faces, (east, height, south), (east, floor, south)))
+
+    def test_lowering_the_rim_leaves_no_spike_beside_the_elder(self):
+        for tier, (faces, _) in self.surfaces.items():
+            for east, south in ((-330.72, 135.88), (-330.93, 136.49)):
+                with self.subTest(tier=tier, east=east):
+                    self.assertFalse(cuts(faces, (east, 9.0, south), (east, 7.0, south)))
+                    self.assertTrue(cuts(faces, (east, 7.0, south), (east, 6.4, south)))
+
+    def test_vault_entrance_has_no_upright_slab(self):
+        # A separate wall starts less than one city unit behind this slab.
+        east, up, south = VAULT_DOOR
+        for tier, (faces, _) in self.surfaces.items():
+            with self.subTest(tier=tier):
+                self.assertFalse(cuts(faces, (east, up, south - .2), (east, up, south + .2)))
+                self.assertTrue(cuts(faces, (east, 7.2, south), (east, 6.8, south)))
+
+    def test_neighbouring_ledge_and_dogrose_keep_their_support(self):
+        for tier, (faces, _) in self.surfaces.items():
+            for name, (east, height, south) in SUPPORT.items():
+                with self.subTest(tier=tier, site=name):
+                    self.assertTrue(cuts(faces, (east, height + .03, south), (east, height - .03, south)))
+
+    def test_strip_sides_slope_into_the_surrounding_rock(self):
+        for tier, (faces, _) in self.surfaces.items():
+            for name, point in BANK_FEET.items():
+                with self.subTest(tier=tier, site=name):
+                    touching = (np.abs(faces - point).max(axis=2) < .001).any(axis=1)
+                    sides = faces[touching]
+                    self.assertGreaterEqual(len(sides), 2)
+                    normals = np.cross(sides[:, 1] - sides[:, 0], sides[:, 2] - sides[:, 0])
+                    # Two adjacent faces must lean out from the vertical.
+                    tilted = abs(normals[:, 1]) > .2 * np.linalg.norm(normals, axis=1)
+                    self.assertGreaterEqual(tilted.sum(), 2)
+                    east, height, south = point
+                    self.assertTrue(cuts(faces[~touching], (east, height + .03, south),
+                                         (east, height + 1.5, south)))
 
     def test_the_exposed_shoulder_follows_the_earth_around_the_curve(self):
         for tier, (faces, floor) in self.surfaces.items():
