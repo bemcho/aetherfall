@@ -1,8 +1,8 @@
 //! Island-local cell geometry, walkability and resting squads.
 
 use std::{
-    cmp::Ordering,
-    collections::{BTreeMap, BTreeSet},
+    cmp::{Ordering, Reverse},
+    collections::{BTreeMap, BinaryHeap},
 };
 
 use crate::{CELL_LEN, Cell, CellRect, Dir8, Len, Pos2, Pos3, SquadId, map::Island};
@@ -368,14 +368,56 @@ pub fn astar(grid: &Grid, from: Cell, to: Cell) -> Option<Vec<Cell>> {
         return Some(Vec::new());
     }
 
+    direct_path(grid, from, to).or_else(|| search_path(grid, from, to))
+}
+
+/// An unobstructed octile path consists of diagonal and straight steps. All
+/// permutations have the same cost. A* breaks ties by row, then column, so
+/// take the lower-index step first until it runs out. If any preferred step
+/// is blocked or slow, leave the entire choice to the weighted search.
+fn direct_path(grid: &Grid, from: Cell, to: Cell) -> Option<Vec<Cell>> {
+    let dc = i32::from(to.col) - i32::from(from.col);
+    let dr = i32::from(to.row) - i32::from(from.row);
+    let cols = from.col.abs_diff(to.col);
+    let rows = from.row.abs_diff(to.row);
+    let diagonal = (dc.signum(), dr.signum());
+    let straight = if cols > rows {
+        (dc.signum(), 0)
+    } else {
+        (0, dr.signum())
+    };
+    let mut legs = [(diagonal, cols.min(rows)), (straight, cols.abs_diff(rows))];
+    legs.sort_unstable_by_key(|&((x, y), _)| (y, x));
+
+    let mut path = Vec::with_capacity(usize::from(cols.max(rows)));
+    let mut cell = from;
+    for (offset, count) in legs {
+        for _ in 0..count {
+            let (next, _) = path_step(grid, cell, offset)?;
+            if grid.slow(next) {
+                return None;
+            }
+            path.push(next);
+            cell = next;
+        }
+    }
+    Some(path)
+}
+
+fn search_path(grid: &Grid, from: Cell, to: Cell) -> Option<Vec<Cell>> {
     let start = grid.index(from);
     let goal = grid.index(to);
-    let mut open = BTreeSet::from([(octile(from, to), start)]);
+    let mut open = BinaryHeap::from([Reverse((octile(from, to), start, 0))]);
     let mut costs = vec![i64::MAX; grid.flags.len()];
     let mut parents = vec![0_u32; grid.flags.len()];
     costs[start as usize] = 0;
 
-    while let Some((_, index)) = open.pop_first() {
+    // Keep the lowest estimate and then the lowest cell index at the top.
+    // A cheaper route supersedes its earlier entry without a tree removal.
+    while let Some(Reverse((_, index, current_cost))) = open.pop() {
+        if current_cost != costs[index as usize] {
+            continue;
+        }
         if index == goal {
             let mut path = Vec::new();
             let mut current = goal;
@@ -389,23 +431,20 @@ pub fn astar(grid: &Grid, from: Cell, to: Cell) -> Option<Vec<Cell>> {
 
         let cell = grid.cell_from_index(index);
         for dir in Dir8::ALL {
-            let Some((next, step)) = path_step(grid, cell, dir) else {
+            let Some((next, step)) = path_step(grid, cell, dir.offset()) else {
                 continue;
             };
             let next_index = grid.index(next);
             let old = costs[next_index as usize];
-            let cost = costs[index as usize] + step;
+            let cost = current_cost + step;
             if cost >= old {
                 continue;
             }
 
             let estimate = octile(next, to);
-            if old != i64::MAX {
-                open.remove(&(old + estimate, next_index));
-            }
             costs[next_index as usize] = cost;
             parents[next_index as usize] = index;
-            open.insert((cost + estimate, next_index));
+            open.push(Reverse((cost + estimate, next_index, cost)));
         }
     }
     None
@@ -417,8 +456,7 @@ fn octile(from: Cell, to: Cell) -> i64 {
     STRAIGHT_COST * dc.max(dr) + (DIAGONAL_COST - STRAIGHT_COST) * dc.min(dr)
 }
 
-fn path_step(grid: &Grid, cell: Cell, dir: Dir8) -> Option<(Cell, i64)> {
-    let (dc, dr) = dir.offset();
+fn path_step(grid: &Grid, cell: Cell, (dc, dr): (i32, i32)) -> Option<(Cell, i64)> {
     let next = Cell {
         col: u16::try_from(i32::from(cell.col) + dc).ok()?,
         row: u16::try_from(i32::from(cell.row) + dr).ok()?,
@@ -828,6 +866,35 @@ mod tests {
 
     mod astar_tests {
         use super::*;
+
+        #[test]
+        fn direct_paths_match_the_full_search_in_every_direction() {
+            let grid = Grid::new(9, 7);
+            let cells =
+                (0..grid.rows()).flat_map(|row| (0..grid.cols()).map(move |col| c(col, row)));
+            for from in cells.clone() {
+                for to in cells.clone() {
+                    assert_eq!(
+                        direct_path(&grid, from, to),
+                        search_path(&grid, from, to),
+                        "{from:?} to {to:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn direct_paths_defer_to_search_on_slow_steps_and_blocked_corners() {
+            let mut grid = Grid::new(6, 4);
+            let (from, to) = (c(0, 0), c(5, 3));
+            grid.set_slow(rect(1, 0, 1, 1), true);
+            assert_eq!(direct_path(&grid, from, to), None);
+            assert_eq!(astar(&grid, from, to), search_path(&grid, from, to));
+            grid.set_slow(rect(1, 0, 1, 1), false);
+            grid.set_blocked(rect(2, 1, 1, 1), true);
+            assert_eq!(direct_path(&grid, from, to), None);
+            assert_eq!(astar(&grid, from, to), search_path(&grid, from, to));
+        }
 
         #[test]
         fn a_straight_path_is_straight() {

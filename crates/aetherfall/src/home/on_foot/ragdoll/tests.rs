@@ -486,6 +486,78 @@ fn unusable_pose_history_leaves_the_original_fall_and_shove_intact() {
 }
 
 #[test]
+fn the_walkers_brace_keeps_the_signed_turn_on_a_negated_head_rotation() {
+    use avian3d::prelude::{ConstantTorque, Rotation};
+    use gt_ragdoll::PartKind;
+    let skin = m04();
+    let stone = square();
+    let mut fall = drop_at(&skin, &street(&stone), Vec3::Y, Vec3::ZERO);
+    let head = fall
+        .body
+        .bodies()
+        .zip(&fall.body.rig.body().parts)
+        .find(|(_, part)| part.kind == PartKind::Head)
+        .unwrap()
+        .0;
+    let world = fall.app.world_mut();
+    // Both signs occur on the installed figures. For this sign the old
+    // controller bends back at the cap. A short arc would bend forward.
+    world.get_mut::<Rotation>(head).unwrap().0 = -Quat::IDENTITY;
+    let dt = 1. / 120.;
+    fall.drive
+        .step(world, &fall.body.rig, Vec3::ZERO, false, dt);
+    let expected = Vec3::NEG_X * RULES.extremity_nm * (1. - dt / RULES.brace_s);
+    let torque = world.get::<ConstantTorque>(head).unwrap().0;
+    assert!(torque.distance(expected) < 1e-5, "{torque:?}");
+}
+
+#[test]
+fn support_releases_the_brace_and_losing_it_reengages_the_limbs() {
+    use avian3d::prelude::{ConstantTorque, RevoluteJoint};
+    let skin = m04();
+    let stone = square();
+    let mut fall = drop_at(&skin, &street(&stone), Vec3::Y, Vec3::ZERO);
+    let world = fall.app.world_mut();
+    let mut hinges = world.query::<&RevoluteJoint>();
+    let half = RULES.brace_s * 0.5;
+    for (supported, dt, effort) in [
+        (true, half, 0.30),
+        (true, half, 0.),
+        (false, 1. / 120., 0.35),
+        (true, 1. / 120., 0.),
+    ] {
+        fall.drive
+            .step(world, &fall.body.rig, Vec3::X, supported, dt);
+        let mut bends = Vec::new();
+        for joint in hinges.iter(world) {
+            assert_eq!(joint.motor.enabled, effort > 0.);
+            if joint.motor.enabled {
+                assert!((joint.motor.max_torque - RULES.limb_nm * effort).abs() < 1e-5);
+                bends.push(joint.motor.target_position);
+            }
+        }
+        let mut net = Vec3::ZERO;
+        let mut peak = 0_f32;
+        for entity in fall.body.bodies() {
+            let torque = world.get::<ConstantTorque>(entity).unwrap().0;
+            net += torque;
+            peak = peak.max(torque.length());
+        }
+        assert!(net.length() < 1e-4, "{net:?}");
+        if effort > 0. {
+            // Both elbows bend back and both knees forward. Steering leads on one side.
+            bends.sort_by(f32::total_cmp);
+            assert_eq!(bends.len(), 4);
+            assert!(bends[0] < bends[1] && bends[1] < 0.);
+            assert!(0. < bends[2] && bends[2] < bends[3]);
+            assert!(peak > 0.);
+        } else {
+            assert_eq!(peak, 0.);
+        }
+    }
+}
+
+#[test]
 fn the_solver_clock_stops_and_protective_input_cannot_kick_the_body_in_air() {
     let skin = m04();
     let stone = square();

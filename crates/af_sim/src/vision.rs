@@ -10,32 +10,53 @@ pub(crate) fn in_sight(a: Pos3, b: Pos3, sight: Len) -> bool {
     a.dist2(b) <= sight * sight
 }
 
-pub(crate) fn same_space(a: &Place, b: &Place) -> bool {
-    match (a, b) {
-        (
-            Place::Ground {
-                layer: Layer::Deck, ..
-            },
-            Place::Ground {
-                layer: Layer::Deck, ..
-            },
-        ) => true,
-        (
-            Place::Ground {
-                layer: Layer::Underside,
-                island: left,
-                ..
-            },
-            Place::Ground {
-                layer: Layer::Underside,
-                island: right,
-                ..
-            },
-        ) => left == right,
-        _ => false,
+// Decks share a world space. Each underside has its own space.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Space {
+    Deck,
+    Underside(crate::IslandId),
+}
+
+fn space(place: &Place) -> Option<Space> {
+    match place {
+        Place::Ground {
+            layer: Layer::Deck, ..
+        } => Some(Space::Deck),
+        Place::Ground {
+            layer: Layer::Underside,
+            island,
+            ..
+        } => Some(Space::Underside(*island)),
+        Place::Span { .. } | Place::Transfer { .. } => None,
     }
 }
 
+pub(crate) fn same_space(a: &Place, b: &Place) -> bool {
+    space(a).is_some_and(|left| Some(left) == space(b))
+}
+
+/// A position sampled within one phase. Never carry it across movement.
+pub(crate) struct Contact {
+    pub(crate) id: SquadId,
+    space: Space,
+    position: Pos3,
+}
+
+impl Contact {
+    pub(crate) fn sample(state: &MatchState, data: &GameData, squad: &Squad) -> Option<Self> {
+        Some(Self {
+            id: squad.id,
+            space: space(&squad.place)?,
+            position: world_pos(state, data, squad),
+        })
+    }
+
+    pub(crate) fn distance_squared(&self, other: &Self) -> Option<i64> {
+        (self.space == other.space).then(|| self.position.dist2(other.position))
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn squad_sees(
     state: &MatchState,
     data: &GameData,
@@ -61,17 +82,24 @@ pub(crate) fn update_visible(state: &mut MatchState, data: &GameData) {
     if !state.tick.is_multiple_of(data.balance.vision.every_ticks) {
         return;
     }
-    for seen in &mut state.visible {
-        seen.clear();
+    let mut groups = Seat::BOTH.map(|_| Vec::with_capacity(state.squads.len().div_ceil(2)));
+    for squad in state.squads.values() {
+        if let Some(contact) = Contact::sample(state, data, squad) {
+            let sight = metres(i64::from(data.unit(squad.unit).sight_m));
+            groups[squad.seat.index()].push((contact, sight));
+        }
     }
-    for target in state.squads.values() {
-        let seat = target.seat.other();
-        if state
-            .squads
-            .values()
-            .any(|viewer| viewer.seat == seat && squad_sees(state, data, viewer, target))
-        {
-            state.visible[seat.index()].insert(target.id);
+
+    for seat in Seat::BOTH {
+        let seen = &mut state.visible[seat.index()];
+        seen.clear();
+        let viewers = &groups[seat.index()];
+        for (target, _) in &groups[seat.other().index()] {
+            if viewers.iter().any(|(viewer, sight)| {
+                viewer.space == target.space && in_sight(viewer.position, target.position, *sight)
+            }) {
+                seen.insert(target.id);
+            }
         }
     }
 }
