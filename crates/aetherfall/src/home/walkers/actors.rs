@@ -26,6 +26,7 @@ use bevy::{
     shape::ViewFrustum,
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
 };
+use gt_anim::{RigCandidate, RigRange, select_rigs};
 use gt_settings::ReduceMotion;
 
 use super::{
@@ -880,35 +881,27 @@ pub(super) fn holds_some_of(picture: &Frustum, feet: Vec3, height_m: f32) -> boo
     picture.intersects_sphere(&around, false)
 }
 
-/// Walker ids are small, with a gap for each area that stays empty. Reuse the two buffers
-/// and partition by distance only when there are more candidates than rigs.
+/// Walker IDs are small, with a gap for each area that stays empty.
+/// Keep the membership mask here so the second pass has a direct lookup.
 #[derive(Default)]
 struct RigSelection {
-    candidates: Vec<(f32, u16)>,
+    candidates: Vec<RigCandidate<u16>>,
     chosen: Vec<bool>,
 }
 
-/// The order in which residents become detailed, the lowest first, for somebody at this squared
-/// distance from the eye. None beyond the range of the figures.
-fn rank_for_a_rig(distance_squared: f32, has_a_rig: bool, range: &FigureRange) -> Option<f32> {
-    // A small preference for existing rigs avoids churn at the budget boundary.
-    let (range_m, preference) = if has_a_rig {
-        (range.kept_m, 0.85)
-    } else {
-        (range.new_m, 1.0)
-    };
-    (distance_squared < range_m * range_m).then_some(distance_squared * preference)
+fn rig_range(range: FigureRange) -> RigRange {
+    RigRange {
+        enter: range.new_m,
+        keep: range.kept_m,
+        // Favor existing rigs so a small camera movement rarely replaces one.
+        keep_weight: 0.85,
+    }
 }
 
 impl RigSelection {
     fn choose(&mut self) {
-        if self.candidates.len() > MAX_RIGS {
-            self.candidates
-                .select_nth_unstable_by(MAX_RIGS, |a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            self.candidates.truncate(MAX_RIGS);
-        }
         self.chosen.fill(false);
-        for (_, id) in self.candidates.drain(..) {
+        for id in select_rigs(&mut self.candidates, MAX_RIGS) {
             let index = usize::from(id);
             if index >= self.chosen.len() {
                 self.chosen.resize(index + 1, false);
@@ -938,22 +931,23 @@ fn show(
     };
     let picture = picture_of(camera, eye);
     let metre = sight.rules.metres(1.0);
+    let range = rig_range(sight.rules.figure_range);
     let near = &mut *sight.near;
     for person in &residents {
         let point = person.transform.translation;
-        let rank = rank_for_a_rig(
+        let candidate = range.candidate(
+            person.walker.id.0,
             eye.translation().distance_squared(point),
             person.actor.rig.is_some(),
-            &sight.rules.figure_range,
         );
         let surface_can_be_drawn = person.walker.role == Role::Dog || sight.cloth_lost.is_none();
-        if let Some(rank) = rank
+        if let Some(candidate) = candidate
             && *person.visibility != Visibility::Hidden
             && surface_can_be_drawn
             && !person.actor.failed
             && holds_some_of(&picture, point, person.walker.height_m)
         {
-            near.candidates.push((rank, person.walker.id.0));
+            near.candidates.push(candidate);
         }
     }
     near.choose();
@@ -1492,12 +1486,17 @@ mod tests {
     #[test]
     fn rig_selection_matches_the_sorted_budget_and_forgets_the_last_picture() {
         let mut selection = RigSelection::default();
+        let range = rig_range(ResidentRules::as_written().figure_range);
         for count in [MAX_RIGS + 37, 1, MAX_RIGS, 0] {
             let mut reference: Vec<_> = (0..count as u16)
                 .rev()
                 .map(|id| (f32::from(id % 5), id))
                 .collect();
-            selection.candidates.extend_from_slice(&reference);
+            for &(squared, id) in &reference {
+                selection
+                    .candidates
+                    .push(range.candidate(id, squared, false).unwrap());
+            }
             selection.choose();
             reference.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             reference.truncate(MAX_RIGS);
@@ -1550,10 +1549,12 @@ mod tests {
                 .filter(|(walker, feet)| holds_some_of(&self.picture, *feet, walker.height_m))
                 .map(|(walker, feet)| (walker.id.0, self.eye.distance(*feet)))
                 .collect();
+            let range = rig_range(rules.figure_range);
             for &(id, away_m) in &in_picture {
                 let has_a_rig = self.near.contains(id);
-                let rank = rank_for_a_rig(away_m * away_m, has_a_rig, &rules.figure_range);
-                self.near.candidates.extend(rank.map(|rank| (rank, id)));
+                self.near
+                    .candidates
+                    .extend(range.candidate(id, away_m * away_m, has_a_rig));
             }
             self.near.choose();
             let simple = in_picture.iter().filter(|(id, _)| !self.near.contains(*id));
@@ -1562,6 +1563,53 @@ mod tests {
             self.most_detailed = self.most_detailed.max(detailed);
             self.most_simple = self.most_simple.max(simple_m.len());
             self.nearest_simple_m = simple_m.into_iter().fold(self.nearest_simple_m, f32::min);
+        }
+    }
+
+    #[test]
+    fn the_same_rig_stays_until_the_outer_cutoff_and_returns_inside_the_inner_one() {
+        let mut street = Street::loaded();
+        let range = street.app.world().resource::<ResidentRules>().figure_range;
+        let resident = street.residents[0];
+        let rig = |street: &Street| {
+            let actor = street.app.world().get::<Actor>(resident).unwrap();
+            actor.rig.as_ref().map(|rig| rig.root)
+        };
+        let first = rig(&street).unwrap();
+        street.look_from(eye_at(0., 0., range.kept_m.next_down()));
+        assert_eq!(rig(&street), Some(first));
+        street.look_from(eye_at(0., 0., range.kept_m));
+        assert_eq!(rig(&street), None);
+        street.look_from(eye_at(0., 0., range.new_m));
+        assert_eq!(rig(&street), None);
+        street.look_from(eye_at(0., 0., range.new_m.next_down()));
+        assert_ne!(rig(&street).unwrap(), first);
+    }
+
+    #[test]
+    fn a_challenger_has_to_get_close_enough_to_take_the_last_rig() {
+        let rules = ResidentRules::as_written();
+        let mut view = View::new("crowd".to_owned(), Vec3::ZERO, Vec3::NEG_Z);
+        let adult = walker(Role::Adult, 0);
+        let last = MAX_RIGS as u16;
+        let mut crowd: Vec<_> = (0..=last)
+            .map(|id| {
+                let mut person = adult.clone();
+                person.id = WalkerId(id);
+                (person, Vec3::NEG_Z * 10.0)
+            })
+            .collect();
+        // The incumbents score 10² × 0.85 = 85. The challenger first ties
+        // on distance, then crosses that score, then goes behind the eye.
+        for (away, wins) in [(10.0, false), (9.3, false), (9.2, true), (-10.0, false)] {
+            crowd[MAX_RIGS].1.z = -away;
+            view.look(&crowd, &rules);
+            assert_eq!(view.near.contains(last), wins, "distance {away}");
+            assert_eq!(view.near.contains(last - 1), !wins, "distance {away}");
+            assert_eq!(
+                view.near.chosen.iter().filter(|&&chosen| chosen).count(),
+                MAX_RIGS
+            );
         }
     }
 
