@@ -261,6 +261,21 @@ fn climb_finish_uphill_on_a_shorter_steeper_top() {
     check_uphill_finish(0.50, 8.);
 }
 
+#[test]
+fn climb_finish_uphill_at_15_degrees() {
+    check_uphill_finish(0.55, 15.);
+}
+
+#[test]
+fn climb_finish_uphill_at_20_degrees() {
+    check_uphill_finish(0.55, 20.);
+}
+
+#[test]
+fn climb_finish_uphill_at_30_degrees() {
+    check_uphill_finish(0.55, 30.);
+}
+
 /// A shut panel rules out the stride of the walk clip. The boots and
 /// torso still fit on this sill. Moving the panel closer removes that room.
 #[test]

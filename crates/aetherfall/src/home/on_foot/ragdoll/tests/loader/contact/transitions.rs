@@ -69,6 +69,134 @@ fn climb_finish_plants_both_loaded_figures_on_a_short_top() {
     }
 }
 
+/// Use the same dominant joint as the contact trace. Toe joints beneath
+/// an ankle belong to that boot, but the shin above it does not.
+fn boot_vertices(world: &World, mesh: &Soles) -> Vec<bool> {
+    let actor = world.resource::<OnFoot>().figure;
+    let skin = world.get::<Skin>(actor).unwrap();
+    let feet = skin.layout().legs.map(|leg| skin.nodes[leg[2]]);
+    mesh.points
+        .iter()
+        .map(|point| {
+            let mut joint = rough::strongest_joint(mesh, point);
+            while !feet.contains(&joint) {
+                let Some(parent) = world.get::<ChildOf>(joint) else {
+                    return false;
+                };
+                joint = parent.parent();
+            }
+            true
+        })
+        .collect()
+}
+
+/// The end of the swing can reach higher stone than the standing spot.
+/// Check the visible surface through the pull and settlement on that slope.
+#[test]
+#[ignore = "opens the three installed skins and moves"]
+fn climb_finish_uphill_keeps_the_loaded_figures_clear() {
+    let mut failures = Vec::new();
+    for source in [Source::Tidewarden, Source::Missing, Source::CityAdult] {
+        let (mut app, _file) = loaded(source);
+        let mesh = Soles::sample(app.world_mut(), f32::INFINITY);
+        let boot = boot_vertices(app.world(), &mesh);
+        assert!(boot.contains(&true) && boot.contains(&false));
+        for (depth, degrees) in [
+            (0.55, 5_f32),
+            (0.50, 8.),
+            (0.55, 15.),
+            (0.55, 20.),
+            (0.55, 30.),
+        ] {
+            let angle = degrees.to_radians();
+            let mut faces = climb::obstacle(2.2, depth, 0.);
+            for p in faces.iter_mut().flatten().filter(|p| p.y > 0.) {
+                p.y += (-p.z - 0.79) * angle.tan();
+            }
+            for hz in [60, 20, 144] {
+                prepare(&mut app, climb::stone(&faces));
+                app.world_mut().resource_mut::<OnFoot>().walker.feet.z = -0.44;
+                let mut held = false;
+                let mut landing_boot = (0_f32, 0, 0, 0., Vec3::ZERO);
+                let mut other_boot = landing_boot;
+                let mut body = landing_boot;
+                for tick in 0..4 * hz {
+                    frame_of(
+                        &mut app,
+                        Steering {
+                            jumps: tick == hz / 4,
+                            forward: f32::from(tick == hz + hz / 2),
+                            ..default()
+                        },
+                        1. / hz as f32,
+                    );
+                    let world = app.world();
+                    let walk = world.resource::<OnFoot>();
+                    held |= crate::home::on_foot::hanging(walk);
+                    let phase = match walk.walker.posture {
+                        Posture::Climbing(c) => c.phase(),
+                        _ => 0.,
+                    };
+                    // Include the end of the swing just before touchdown
+                    // (phase 0.994 at 20 Hz) and the planted landing blend.
+                    let landing = matches!(walk.walker.posture, Posture::Climbing(c)
+                        if c.swinging_uphill() && phase >= 0.90);
+                    for (i, p) in mesh.displayed(world).enumerate() {
+                        let past = -p.z - 0.79;
+                        let under = (2.2 - p.y) * angle.cos() + past * angle.sin();
+                        let inside = past.min(depth - past).min(under).max(-p.y);
+                        let peak = if !boot[i] {
+                            &mut body
+                        } else if landing && p.y >= 2.2 && (0.0..depth).contains(&past) {
+                            &mut landing_boot
+                        } else {
+                            &mut other_boot
+                        };
+                        if inside > peak.0 {
+                            *peak = (inside, tick, i, phase, p);
+                        }
+                    }
+                }
+                let world = app.world();
+                let w = world.resource::<OnFoot>().walker;
+                let past = -w.feet.z - 0.79;
+                for (part, (inside, tick, index, phase, point)) in [
+                    ("landing boot", landing_boot),
+                    ("other boot", other_boot),
+                    ("non-boot", body),
+                ] {
+                    if inside == 0. {
+                        println!("uphill {source:?} {degrees} deg {hz} Hz {part} depth 0.00000");
+                        continue;
+                    }
+                    let joint = rough::strongest_joint(&mesh, &mesh.points[index]);
+                    let name = world.get::<Name>(joint).unwrap();
+                    println!(
+                        "uphill {source:?} {degrees} deg {hz} Hz {part} depth {inside:.5} at {tick}, phase {phase:.3}, {name} {point:?}, held {held}, feet {:?}",
+                        w.feet
+                    );
+                }
+                // Owner decision 764 applies only to uphill boot landings.
+                if !held
+                    || w.posture != Posture::Standing
+                    || w.feet.y <= 2.1
+                    || past < 0.09
+                    || past + 0.20 > depth
+                    || landing_boot.0 >= 0.060
+                    || other_boot.0 >= 0.035
+                    || body.0 >= 0.035
+                {
+                    failures.push((source, degrees, hz));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "uphill grip, landing or skin: {failures:?}"
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Move {
     Crawl,

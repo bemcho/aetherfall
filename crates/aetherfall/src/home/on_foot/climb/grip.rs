@@ -574,6 +574,13 @@ impl Climb {
         })
     }
 
+    /// Once the stride crosses the lip, the rising tread can reach the
+    /// swinging toe before the capsule lands and normal foot seating begins.
+    pub(in super::super) fn swinging_uphill(&self) -> bool {
+        self.grip.is_some_and(|grip| self.landing.y > grip.edge.y)
+            && self.stroke() * TRAVEL_M >= FRONT_M
+    }
+
     pub(in super::super) fn against_panel(&self) -> bool {
         self.grip.is_some_and(|grip| grip.compact) && self.phase() >= 0.63
     }
