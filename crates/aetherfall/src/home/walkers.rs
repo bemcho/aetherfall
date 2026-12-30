@@ -19,7 +19,7 @@ use super::{
     HomeScene, HomeSystems,
     city_scale::CityScale,
     crowd::{
-        HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers, walker_altitude_m,
+        HallCrew, distance, hall_crew, hall_loop_m, hall_point, visible_walkers, walker_altitude_m,
         walking_ways,
     },
     driver::{HomeGame, HomeLook},
@@ -41,7 +41,9 @@ use actors::{HomeCamera, holds_some_of, picture_of};
 use clothes::{ClothesRules, CoatColour, Outfit};
 use figures::ResidentRules;
 use gives_way::{GivesWay, Player, Surroundings};
-use life::{Activity, Headcount, LifeState, Role, StreetLife, Walker, crew_member, crew_state};
+use life::{
+    Activity, Headcount, LifeState, Moment, Role, StreetLife, Walker, crew_member, crew_state,
+};
 
 // The stair-street strips' height, `STAIR_STRIP_HEIGHT_M` in `scene.rs`.
 const STREET_TOP_M: f32 = 1.0;
@@ -66,6 +68,18 @@ const DOG_PARTS: [(Vec3, Vec3); 6] = [
     (Vec3::new(0.1, 0.6, 0.12), Vec3::new(-0.12, 0.3, 0.4)),
     (Vec3::new(0.1, 0.6, 0.12), Vec3::new(0.12, 0.3, 0.4)),
 ];
+
+// How a dog lies on the ground: along the line that fits the ground under it best.
+/// How far before and behind its middle the ground counts, as a share of its reach to a side. The
+/// paws stand within three quarters of that.
+const LIES_OVER: f32 = 1.6;
+/// How many places are looked at on each side of the middle.
+const LIES_ON: i8 = 8;
+/// Ground this much higher or lower than a slope may be is a wall, a drop or another storey: a tall
+/// kerb. In real metres.
+const TALLEST_STEP_M: f32 = 0.15;
+/// The steepest that a dog lies, as rise over run. The great stair has 0.3.
+const STEEPEST: f32 = 0.6;
 
 /// A person or a dog of the street life.
 #[derive(Component)]
@@ -449,7 +463,17 @@ fn place_street_walkers(
         visibility.set_if_neq(shown_if(
             is_out && parties.shown[streets.party_of(walker.id)],
         ));
-        let stood = stood_at(*transform, moment.at, altitude).with_rotation(facing(moment.facing));
+        let facing = facing(moment.facing);
+        // Only the old Table has no walk map, and its deck is level.
+        let stood = if walker.role == Role::Dog && table.street_grid.is_some() {
+            let tallest_step_m = residents.metres(TALLEST_STEP_M);
+            let over_m = walker.reach_m * LIES_OVER;
+            let lies = Lies::in_street(table, &streets, &moment, altitude, over_m, tallest_step_m);
+            stood_at(*transform, moment.at, altitude + lies.rise_m)
+                .with_rotation(facing * Quat::from_rotation_x(lies.grade.atan()))
+        } else {
+            stood_at(*transform, moment.at, altitude).with_rotation(facing)
+        };
         transform.set_if_neq(stood);
     }
 }
@@ -515,6 +539,120 @@ fn figure_scale(walker: &Walker) -> Vec3 {
 /// A walker's transform with its feet at a map point.
 fn stood_at(transform: Transform, [east, south]: [f32; 2], altitude: f32) -> Transform {
     transform.with_translation(Vec3::new(east, altitude, south))
+}
+
+/// How something long lies on the ground under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lies {
+    /// Of its middle over the ground there.
+    rise_m: f32,
+    /// Its rise over its run, more than 0 where it looks up.
+    grade: f32,
+}
+
+/// Whether ground `rise_m` over that under the middle can carry something `away_m` from it.
+fn carries(rise_m: f32, away_m: f32, tallest_step_m: f32) -> bool {
+    rise_m.abs() <= tallest_step_m + STEEPEST * away_m
+}
+
+impl Lies {
+    /// Along its way where it is at this `moment`, on ground that is at `altitude` there: the drawn
+    /// steps of the great stair, else the walk map.
+    fn in_street(
+        table: &TableLayout,
+        streets: &StreetLife,
+        moment: &Moment,
+        altitude: f32,
+        over_m: f32,
+        tallest_step_m: f32,
+    ) -> Self {
+        // A wall or another storey beside its way must not lift the ground between the cells.
+        let cell_m = |cell| {
+            walker_altitude_m(table, cell, || 0.0).filter(|height_m| {
+                carries(
+                    height_m - altitude,
+                    distance(cell, moment.at),
+                    tallest_step_m,
+                )
+            })
+        };
+        let rise_m = |along_m: f32| {
+            let at = [0, 1].map(|axis| moment.at[axis] + moment.facing[axis] * along_m);
+            let height_m = match streets.step_height_m(at) {
+                Some(height_m) => table.root_height_m() + height_m,
+                None => between_cells(at, cell_m)?,
+            };
+            Some(height_m - altitude)
+        };
+        Self::on(rise_m, over_m, tallest_step_m)
+    }
+
+    /// Along the line nearest to the ground up to `over_m` before and behind its middle.
+    /// `ground_m` gives the ground's height over that at the middle, None where there is none. The
+    /// nearer ground counts the more, so that none that comes under it or leaves it moves it at once.
+    fn on(ground_m: impl Fn(f32) -> Option<f32>, over_m: f32, tallest_step_m: f32) -> Self {
+        let places = (-LIES_ON..=LIES_ON).map(|place| {
+            let share = f32::from(place) / f32::from(LIES_ON);
+            (share * over_m, 1.0 - share * share)
+        });
+        let (mut weight, mut along, mut height) = (0.0, 0.0, 0.0);
+        let (mut along_squared, mut along_height) = (0.0, 0.0);
+        let (mut whole_weight, mut whole_squared) = (0.0, 0.0);
+        for (at_m, counts) in places {
+            whole_weight += counts;
+            whole_squared += counts * at_m * at_m;
+            let Some(height_m) = ground_m(at_m) else {
+                continue;
+            };
+            if !carries(height_m, at_m.abs(), tallest_step_m) {
+                continue;
+            }
+            weight += counts;
+            along += counts * at_m;
+            height += counts * height_m;
+            along_squared += counts * at_m * at_m;
+            along_height += counts * at_m * height_m;
+        }
+        if weight == 0.0 {
+            return Self {
+                rise_m: 0.0,
+                grade: 0.0,
+            };
+        }
+        let [along, height] = [along, height].map(|sum| sum / weight);
+        let spread = along_squared / weight - along * along;
+        // Half the ground under it tells the grade with a quarter of the spread. Less tells less.
+        let least_spread = whole_squared / whole_weight * 0.25;
+        let grade = (along_height / weight - along * height) / spread.max(least_spread);
+        let grade = grade.clamp(-STEEPEST, STEEPEST);
+        Self {
+            rise_m: height - grade * along,
+            grade,
+        }
+    }
+}
+
+/// The height at a map point from those in the middles of the four cells of 1 m round it, the nearer
+/// the more, so that the walk map's cells are no steps. Cells without ground do not count.
+fn between_cells(at: [f32; 2], height_m: impl Fn([f32; 2]) -> Option<f32>) -> Option<f32> {
+    let first = at.map(|metres| (metres - 0.5).floor() + 0.5);
+    let share = [0, 1].map(|axis| at[axis] - first[axis]);
+    let mut nearest: Option<f32> = None;
+    let (mut weight, mut higher) = (0.0, 0.0);
+    for [east, south] in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+        let counts = (1.0 - (share[0] - east).abs()) * (1.0 - (share[1] - south).abs());
+        if counts == 0.0 {
+            continue;
+        }
+        let Some(height_m) = height_m([first[0] + east, first[1] + south]) else {
+            continue;
+        };
+        // Over one of them, so that level ground keeps its height to the bit.
+        let from_m = *nearest.get_or_insert(height_m);
+        weight += counts;
+        higher += counts * (height_m - from_m);
+    }
+    nearest.map(|from_m| from_m + higher / weight)
 }
 
 /// The turn that points a figure's -Z along a way on the map.
@@ -1344,6 +1482,260 @@ mod tests {
         }
     }
 
+    const DOG_OVER_M: f32 = 1.4;
+    const KERB_M: f32 = 0.45;
+
+    fn lies_on(ground_m: impl Fn(f32) -> Option<f32>) -> Lies {
+        Lies::on(ground_m, DOG_OVER_M, KERB_M)
+    }
+
+    /// How a dog lies `along_m` up ground of this height.
+    fn lies_along(height_m: impl Fn(f32) -> f32, along_m: f32) -> (f32, f32) {
+        let middle_m = height_m(along_m);
+        let lies = lies_on(|by_m| Some(height_m(along_m + by_m) - middle_m));
+        (middle_m + lies.rise_m, lies.grade)
+    }
+
+    fn assert_lies(lies: Lies, rise_m: f32, grade: f32) {
+        assert!(
+            (lies.rise_m - rise_m).abs() < 1e-4 && (lies.grade - grade).abs() < 1e-4,
+            "{lies:?}, not {rise_m} m and {grade}"
+        );
+    }
+
+    #[test]
+    fn a_dog_lies_level_on_paving_and_along_a_slope_up_and_down() {
+        let level = Lies {
+            rise_m: 0.0,
+            grade: 0.0,
+        };
+        assert_eq!(lies_on(|_| Some(0.0)), level);
+        for grade in [0.1, 0.3, -0.1, -0.3] {
+            assert_lies(lies_on(|along_m| Some(along_m * grade)), 0.0, grade);
+        }
+    }
+
+    /// The great stair's steps, 0.3 up in each 1.0.
+    #[test]
+    fn a_dog_lies_along_a_stair_and_goes_on_and_off_it_without_a_jump() {
+        const STEPS: u16 = 6;
+        // A picture's way at 60 a second, and the most it may turn by in one.
+        const PICTURE_M: f32 = 0.07;
+        const MOST_TURN_DEG: f32 = 1.2;
+        let stair_m = |along_m: f32| {
+            let steps = (0..STEPS).map(|step| {
+                // Feet go over an edge on a slope 0.3 long.
+                ((along_m - f32::from(step)) / 0.3 + 0.5).clamp(0.0, 1.0)
+            });
+            steps.sum::<f32>() * 0.3
+        };
+        let mut before = lies_along(stair_m, -3.0);
+        assert_eq!(before, (0.0, 0.0));
+        for picture in 1..=160_u16 {
+            let along_m = f32::from(picture) * PICTURE_M - 3.0;
+            let (height_m, grade) = lies_along(stair_m, along_m);
+            let turned_deg = (grade.atan() - before.1.atan()).abs().to_degrees();
+            assert!(turned_deg <= MOST_TURN_DEG, "{turned_deg}° at {along_m}");
+            assert!((height_m - before.0).abs() < 0.06, "a jump at {along_m}");
+            if (1.5..=3.5).contains(&along_m) {
+                assert!((grade - 0.3).abs() < 0.03, "{grade} at {along_m}");
+                for paw_m in [-1.0, -0.6, 0.7] {
+                    let off_m = height_m + grade * paw_m - stair_m(along_m + paw_m);
+                    assert!(off_m.abs() < 0.2, "a paw {off_m} off at {along_m}");
+                }
+            }
+            before = (height_m, grade);
+        }
+        assert!((before.0 - 1.8).abs() < 1e-4 && before.1.abs() < 1e-4);
+    }
+
+    #[test]
+    fn where_ground_ends_a_dog_keeps_to_what_carries_it() {
+        // The slope ends under it, before or behind, in a drop or in a wall.
+        for end in [None, Some(-6.0), Some(4.0)] {
+            for side in [-1.0, 1.0] {
+                let slope = |along_m: f32| {
+                    if along_m * side > 0.0 {
+                        end
+                    } else {
+                        Some(along_m * 0.2)
+                    }
+                };
+                assert_lies(lies_on(slope), 0.0, 0.2);
+            }
+        }
+        // With no more than its middle carried it lies level, and with nothing too.
+        assert_lies(lies_on(|along_m| (along_m == 0.0).then_some(0.0)), 0.0, 0.0);
+        assert_lies(lies_on(|_| None), 0.0, 0.0);
+        // It never lies steeper than a dog can stand.
+        let steep = lies_on(|along_m| Some(along_m.clamp(-0.5, 0.5) * 1.4));
+        assert!(steep.grade <= STEEPEST, "{steep:?}");
+    }
+
+    #[test]
+    fn between_the_walk_maps_cells_the_ground_has_no_steps() {
+        let slope = |[east, south]: [f32; 2]| Some(east.floor() * 0.1 - south.floor() * 0.2);
+        for at in [[3.5, 8.5], [3.9, 8.2], [4.1, 8.0], [-2.3, -7.7]] {
+            let height_m = between_cells(at, slope).unwrap();
+            let expected_m = (at[0] - 0.5) * 0.1 - (at[1] - 0.5) * 0.2;
+            assert!((height_m - expected_m).abs() < 1e-4, "{height_m} at {at:?}");
+        }
+        assert_eq!(between_cells([3.3, 4.9], |_| Some(1601.7)), Some(1601.7));
+        assert_eq!(between_cells([3.3, 4.9], |_| None), None);
+        // Beside ground that ends the rest keeps its height.
+        let ends = |[east, _]: [f32; 2]| (east < 4.0).then_some(2.5);
+        assert_eq!(between_cells([3.9, 6.0], ends), Some(2.5));
+    }
+
+    /// On a hill every dog lies along its own way, also when it walks across or stands turned, with the
+    /// ground at its middle. People stay upright on their cells. The hill falls the other way after,
+    /// so that whoever went up it goes down it.
+    #[test]
+    fn on_a_hill_dogs_lie_along_their_way_and_people_stay_upright() {
+        const SIDE: usize = 1200;
+        let mut app = day_one_app();
+        app.update();
+        let level = street_transforms(&mut app);
+        app.insert_resource(SettingsOpen);
+        let half = SIDE as i32 / 2;
+        let (mut up, mut down) = (0, 0);
+        for rises in [Vec2::new(0.1, 0.2), Vec2::new(-0.1, -0.2)] {
+            let cells: Vec<Option<f32>> = (0..SIDE * SIDE)
+                .map(|cell| Some(rises.dot(Vec2::new((cell % SIDE) as f32, (cell / SIDE) as f32))))
+                .collect();
+            let mut look = app.world_mut().resource_mut::<HomeLook>();
+            look.table.street_grid = Some(StreetGrid::new([-half; 2], SIDE, &cells).unwrap());
+            let root_m = look.table.root_height_m();
+            app.update();
+
+            for ((walker, was), (_, is)) in level.iter().zip(street_transforms(&mut app)) {
+                let context = format!("{:?} {is:?}", walker.id);
+                assert_eq!(was.translation.xz(), is.translation.xz(), "{context}");
+                if is_person(walker) {
+                    assert_eq!(was.rotation, is.rotation, "{context}");
+                    continue;
+                }
+                let way = was.forward().xz();
+                let grade = way.dot(rises);
+                let ahead = is.forward();
+                assert!((ahead.y - grade.atan().sin()).abs() < 1e-3, "{context}");
+                assert!(ahead.xz().perp_dot(way).abs() < 1e-3, "{context}");
+                assert!(is.right().y.abs() < 1e-3, "it leans over: {context}");
+                let from_corner = is.translation.xz() + Vec2::splat(half as f32 - 0.5);
+                let ground_m = root_m + rises.dot(from_corner);
+                assert!((is.translation.y - ground_m).abs() < 1e-2, "{context}");
+                up += usize::from(ahead.y > 0.02);
+                down += usize::from(ahead.y < -0.02);
+            }
+        }
+        assert!(up > 0 && down > 0, "{up} up, {down} down");
+    }
+
+    /// Every dog of the installed city through ten minutes, twice a second.
+    #[test]
+    fn on_the_citys_great_stair_dogs_lie_along_the_steps_both_ways() {
+        const HALF_SECONDS: u16 = 10 * 60 * 2;
+        /// The stair's rise over its run.
+        const STAIR: f32 = 0.3;
+        // Where the paws stand along the way, and how far each may be from its step. In city units.
+        const PAWS_M: [f32; 3] = [-1.05, -0.57, 0.69];
+        const MOST_OFF_M: f32 = 0.2;
+        // At its sides the walk map joins the drawn steps, and rounds them off.
+        const WELL_ON_IT_M: std::ops::RangeInclusive<f32> = -10.0..=15.0;
+        let Some(table) = life::city_table() else {
+            return;
+        };
+        let residents = ResidentRules::shipped();
+        let ways = walking_ways(&table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
+        let mut streets =
+            StreetLife::on(&table, ways, &residents).unwrap_or_else(|error| panic!("{error}"));
+        let dogs: Vec<(WalkerId, f32)> = streets
+            .walkers()
+            .filter(|walker| walker.role == Role::Dog)
+            .map(|walker| (walker.id, walker.reach_m))
+            .collect();
+        let (mut up, mut down) = (0, 0);
+        for step in 0..HALF_SECONDS {
+            let clock_s = f32::from(step) * 0.5;
+            streets.advance(clock_s);
+            for &(id, reach_m) in &dogs {
+                let moment = streets.moment(id, clock_s);
+                if !WELL_ON_IT_M.contains(&moment.at[0]) {
+                    continue;
+                }
+                let Some(step_m) = streets.step_height_m(moment.at) else {
+                    continue;
+                };
+                let altitude = table.root_height_m() + step_m;
+                let lies = Lies::in_street(
+                    &table,
+                    &streets,
+                    &moment,
+                    altitude,
+                    reach_m * LIES_OVER,
+                    residents.metres(TALLEST_STEP_M),
+                );
+                let context = format!("{id:?} at {clock_s} s, {:?}: {lies:?}", moment.at);
+                assert!(lies.grade.abs() < STAIR + 0.03, "{context}");
+                for paw_m in PAWS_M {
+                    let at = [0, 1].map(|axis| moment.at[axis] + moment.facing[axis] * paw_m);
+                    let Some(under_m) = streets.step_height_m(at) else {
+                        continue;
+                    };
+                    let off_m = step_m + lies.rise_m + lies.grade * paw_m - under_m;
+                    assert!(off_m.abs() < MOST_OFF_M, "a paw {off_m} off, {context}");
+                }
+                up += usize::from(lies.grade > STAIR * 0.8);
+                down += usize::from(lies.grade < -STAIR * 0.8);
+            }
+        }
+        assert!(up > 0 && down > 0, "{up} up, {down} down");
+    }
+
+    /// Each dog on one low cell, with walls six units high all round it.
+    #[test]
+    fn a_dog_beside_a_wall_keeps_to_the_ground_it_walks_on() {
+        const SIDE: usize = 1200;
+        let mut app = day_one_app();
+        app.update();
+        let half = SIDE as i32 / 2;
+        let dogs: Vec<(Walker, Transform)> = street_transforms(&mut app)
+            .into_iter()
+            .filter(|(walker, _)| !is_person(walker))
+            .collect();
+        assert!(!dogs.is_empty());
+        let mut cells = vec![Some(8.0); SIDE * SIDE];
+        for (_, stands) in &dogs {
+            let [column, row] = [stands.translation.x, stands.translation.z]
+                .map(|metres| (metres.floor() as i32 + half) as usize);
+            cells[row * SIDE + column] = Some(2.0);
+        }
+        let mut look = app.world_mut().resource_mut::<HomeLook>();
+        look.table.street_grid = Some(StreetGrid::new([-half; 2], SIDE, &cells).unwrap());
+        let ground_m = look.table.root_height_m() + 2.0;
+        app.insert_resource(SettingsOpen);
+        app.update();
+
+        for (walker, is) in street_transforms(&mut app) {
+            if !is_person(&walker) {
+                assert_eq!(is.translation.y, ground_m, "{:?}", walker.id);
+                assert_eq!(is.forward().y, 0.0, "{:?}", walker.id);
+            }
+        }
+    }
+
+    /// The street's walkers and where they stand, by their numbers.
+    fn street_transforms(app: &mut App) -> Vec<(Walker, Transform)> {
+        let world = app.world_mut();
+        let mut walkers: Vec<(Walker, Transform)> = world
+            .query_filtered::<(&Walker, &Transform), With<StreetWalker>>()
+            .iter(world)
+            .map(|(walker, transform)| (walker.clone(), *transform))
+            .collect();
+        walkers.sort_by_key(|(walker, _)| walker.id.0);
+        walkers
+    }
+
     // Raise only the cell under the feet of a walker whom Settings hold. Clear the previous position
     // so sampling it instead of the newly computed point would miss the cell.
     fn check_raised_cell(app: &mut App, entity: Entity) {
@@ -1414,7 +1806,7 @@ mod tests {
 
     #[test]
     fn a_group_member_crosses_a_gap_beside_a_supported_lane_centre() {
-        use crate::home::crowd::{Streets, distance};
+        use crate::home::crowd::Streets;
         use std::f32::consts::SQRT_2;
 
         let mut app = day_one_app();
