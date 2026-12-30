@@ -128,6 +128,30 @@ pub(super) fn finish(
     standing_place(stone, edge, forward, (past, down), rules)
 }
 
+/// Check each sole on its own surface. The two boots may take different
+/// treads, and the top may slope away from either handhold.
+fn supports_boots(stone: &Stone, at: Vec3, forward: Vec3, heel: f32, rules: &WalkRules) -> bool {
+    let m = |v| rules.scale.metres(v);
+    let side = Vec3::Y.cross(forward);
+    let stand = rules.limits();
+    let floor = |p: Vec3| {
+        stone
+            .floor(p, m(DIP_M), m(DIP_M))
+            .filter(|(_, normal)| normal.y >= stand.steepest_rad.cos())
+            .map(|(y, _)| y)
+    };
+    [-BOOT_ASIDE_M, BOOT_ASIDE_M].into_iter().all(|aside| {
+        let ankle = at + side * m(aside);
+        let Some(y) = floor(ankle) else { return false };
+        [heel, 0.11, TOE_AHEAD_M].into_iter().all(|along| {
+            let there = ankle.with_y(y) + forward * m(along);
+            floor(there).is_some_and(|ground| {
+                (ground - y).abs() <= m(FIT_M + along.abs() * stand.steepest_rad.tan())
+            })
+        })
+    })
+}
+
 /// The standing place `past` real metres beyond the lip, on a floor at most
 /// `down` under it.
 fn standing_place(
@@ -206,18 +230,6 @@ fn has_floor(stone: &Stone, edge: Vec3, forward: Vec3, past: f32, rules: &WalkRu
 /// Keep room to swing the legs: a wall behind it is not an open drop.
 fn room_on_top(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> Option<f32> {
     let m = |v| rules.scale.metres(v);
-    let side = Vec3::Y.cross(forward);
-    let held = |past: f32| {
-        let at = edge + forward * m(past);
-        [-BOOT_ASIDE_M, BOOT_ASIDE_M].into_iter().all(|aside| {
-            let boot = at + side * m(aside);
-            [-HEEL_M, 0., 0.11, TOE_AHEAD_M].into_iter().all(|along| {
-                stone
-                    .floor(boot + forward * m(along), m(FIT_M), m(FIT_M))
-                    .is_some_and(|(_, normal)| normal.y >= rules.limits().steepest_rad.cos())
-            })
-        })
-    };
     // Keep a margin beyond the toe where possible, then allow a close fit.
     let past = [0.09, 0.].into_iter().find_map(|margin| {
         (1_u8..)
@@ -225,7 +237,8 @@ fn room_on_top(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> O
             .take_while(|&past| past > HEEL_M + margin)
             .chain([HEEL_M + margin])
             .find(|&past| {
-                has_floor(stone, edge, forward, past + TOE_AHEAD_M + margin, rules) && held(past)
+                has_floor(stone, edge, forward, past + TOE_AHEAD_M + margin, rules)
+                    && supports_boots(stone, edge + forward * m(past), forward, -HEEL_M, rules)
             })
     })?;
     let over = |past: f32| edge + forward * m(past) + Vec3::Y * m(CLEAR_M);
