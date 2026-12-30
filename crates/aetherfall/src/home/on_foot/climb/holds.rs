@@ -61,10 +61,11 @@ pub(super) fn palm(
     (low_y, high_y): (f32, f32),
     side: f32,
     rules: &WalkRules,
+    fits: impl Fn(Vec3, f32) -> bool,
 ) -> Option<(Vec3, f32)> {
     let m = |v| rules.scale.metres(v);
     let mut sloped = None;
-    let holds = PALM_DEPTHS_M.into_iter().filter_map(|depth| {
+    let holds = PALM_DEPTHS_M.map(|depth| {
         let at = face + forward * m(depth);
         let (y, normal) = stone.floor(at.with_y(high_y), 0., high_y - low_y)?;
         // A fingertip approaching from above needs room for its pad.
@@ -88,7 +89,10 @@ pub(super) fn palm(
         let clear = stone.ball_way(above, at.with_y(centre), pad) >= 1.;
         clear.then_some((at.with_y(y), depth))
     });
-    holds
+    let first = holds
+        .iter()
+        .flatten()
+        .copied()
         .reduce(|held, next| {
             // Prefer a distinct higher ledge, retaining the first patch
             // of a continuous slope within the palm.
@@ -100,7 +104,17 @@ pub(super) fn palm(
                 Some(normal_y) => Refusal::SlopedTop { normal_y },
                 None => Refusal::NoPalmTop { side },
             })
-        })
+        })?;
+    // At an outside corner the far side of the glove may be over air.
+    // Try farther in on this same shelf before moving the hand sideways.
+    if fits(first.0, first.1) {
+        return Some(first);
+    }
+    let deeper = holds.into_iter().flatten().find(|&(at, depth)| {
+        depth > first.1 && (at.y - first.0.y).abs() <= m(FIT_M) && fits(at, depth)
+    });
+    // A partial contact still tells the lateral search which way to move.
+    Some(deeper.unwrap_or(first))
 }
 
 /// Where the walker goes once the arms have it: `exit` is over the standing

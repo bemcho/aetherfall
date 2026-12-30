@@ -169,6 +169,14 @@ impl ArmReach {
             .grip_distance_m
             .max(self.length_m + WRIST_BEHIND_M));
         let close = scale.real(rules.body().radius_m) + 0.025;
+        let support = move |at: Vec3| {
+            [-1., 1.].map(|edge| {
+                let p = at + side * m(edge * PALM_HALF_M);
+                stone
+                    .floor(p, m(PALM_HALF_M), m(PALM_HALF_M))
+                    .is_some_and(|(_, normal)| normal.y > 0.)
+            })
+        };
         let try_at = move |offset: f32| {
             let width = self.half_m + offset;
             if width < PALM_HALF_M || self.palm_range(close, offset).is_none() {
@@ -187,6 +195,11 @@ impl ArmReach {
             }
             let face = nearest_face(stone, column, forward, high, range, rules)?;
             let distance = scale.real((face - column).dot(forward));
+            let reachable = |at: Vec3, depth: f32| {
+                let stretch = distance.max(close) + depth - FIRST_PALM_M;
+                self.palm_range(stretch, offset)
+                    .is_some_and(|(_, up)| at.y <= feet.y + m(up))
+            };
             let (at, depth) = palm(
                 stone,
                 face.with_y(feet.y),
@@ -194,10 +207,9 @@ impl ArmReach {
                 (low, high),
                 sign,
                 rules,
+                |at, depth| reachable(at, depth) && support(at) == [true, true],
             )?;
-            let stretch = distance.max(close) + depth - FIRST_PALM_M;
-            let (_, up) = self.palm_range(stretch, offset)?;
-            if at.y > feet.y + m(up) {
+            if !reachable(at, depth) {
                 return None;
             }
             Some(Hold {
@@ -206,20 +218,12 @@ impl ArmReach {
                 offset,
             })
         };
-        let support = move |hold: Hold| {
-            [-1., 1.].map(|edge| {
-                let p = hold.at + side * m(edge * PALM_HALF_M);
-                stone
-                    .floor(p, m(PALM_HALF_M), m(PALM_HALF_M))
-                    .is_some_and(|(_, normal)| normal.y > 0.)
-            })
-        };
         // A 70 mm palm has only 10 mm of play on an 80 mm post.
         // If a pad straddles the boundary, refine toward the supported
         // side in quarter steps. Recheck the face and both edges there.
         let fit = move |offset| {
             let hold = try_at(offset)?;
-            let shift = match support(hold) {
+            let shift = match support(hold.at) {
                 [true, true] => return Some(hold),
                 [true, false] => -sign,
                 [false, true] => sign,
@@ -227,7 +231,7 @@ impl ArmReach {
             };
             (1..=3).find_map(|i| {
                 let next = try_at(offset + shift * PALM_HALF_M * (i as f32 / 4.))?;
-                (support(next) == [true, true]).then_some(next)
+                (support(next.at) == [true, true]).then_some(next)
             })
         };
         let steps = (self.length_m / PALM_HALF_M).ceil() as u16;
