@@ -2,7 +2,9 @@
 //! leg or offer a palm in flight. Only an external impact can kick the whole player.
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use gt_ragdoll::{JointLimit, MotionRules, PartKind};
+use gt_ragdoll::{
+    BallArc, JointDriveRules, JointLimit, JointTarget, MotionRules, PartKind, Ragdoll,
+};
 
 use super::{
     Launch, RULES,
@@ -14,17 +16,13 @@ use super::{
 struct Segment {
     entity: Entity,
     mass: f32,
-    parent: Option<usize>,
-    rest: Quat,
     role: Role,
     side: f32,
     kind: PartKind,
-    hinge: Option<Entity>,
 }
 
 pub(super) struct Drive {
     links: Vec<Segment>,
-    torques: Vec<Vec3>,
     duration: f32,
     incoming: Vec2,
 }
@@ -46,8 +44,6 @@ impl Drive {
             .map(|p| role(p.bone).mass_share(skin.roadside))
             .sum();
         let weight = RULES.mass_kg;
-        let mut hinges = world.query::<(Entity, &RevoluteJoint)>();
-        let hinges: Vec<_> = hinges.iter(world).map(|(e, j)| (e, j.body2)).collect();
         let links: Vec<_> = body
             .bodies()
             .zip(&model.parts)
@@ -76,15 +72,9 @@ impl Drive {
                     ConstantTorque::default(),
                     SweptCcd::new().with_threshold(0.18),
                 ));
-                let hinge = match part.limit {
-                    JointLimit::Ball { .. } => None,
-                    JointLimit::Hinge { .. } => hinges.iter().find(|h| h.1 == e).map(|h| h.0),
-                };
                 Segment {
                     entity: e,
                     mass,
-                    parent: part.parent,
-                    rest: skin.bind[part.bone].rotation,
                     role,
                     side: if model.bones[part.bone].ends_with(".L") {
                         1.
@@ -92,7 +82,6 @@ impl Drive {
                         -1.
                     },
                     kind: part.kind,
-                    hinge,
                 }
             })
             .collect();
@@ -110,7 +99,6 @@ impl Drive {
         }
         let incoming = root.inverse() * (launch.velocity + launch.shove / weight);
         let mut drive = Self {
-            torques: vec![Vec3::ZERO; links.len()],
             links,
             duration: 0.,
             incoming: incoming.xz().normalize_or_zero(),
@@ -140,7 +128,14 @@ impl Drive {
     }
 
     /// Current support weights the choice of targets, not the centre velocity.
-    pub fn step(&mut self, world: &mut World, intent: Vec3, supported: bool, seconds: f32) {
+    pub fn step(
+        &mut self,
+        world: &mut World,
+        rig: &Ragdoll,
+        intent: Vec3,
+        supported: bool,
+        seconds: f32,
+    ) {
         self.duration += seconds;
         let pelvis = world.get::<Rotation>(self.links[0].entity).unwrap().0;
         let keys = (pelvis.inverse() * intent).xz();
@@ -151,45 +146,17 @@ impl Drive {
         } else {
             protect.max(0.35)
         };
-        let torques = &mut self.torques;
-        torques.fill(Vec3::ZERO);
-        for (i, link) in self.links.iter().enumerate().skip(1) {
-            let parent = link.parent.expect("not the pelvis");
-            let above = self.links[parent].entity;
-            let (pitch, roll, limit) = target(link, toward);
-            if let Some(hinge) = link.hinge {
-                let mut joint = world.get_mut::<RevoluteJoint>(hinge).unwrap();
-                joint.motor = if effort > 0. {
-                    AngularMotor::new(MotorModel::DEFAULT)
-                        .with_target_position(pitch)
-                        .with_max_torque(limit * effort)
-                } else {
-                    AngularMotor::new_disabled(MotorModel::DEFAULT)
-                };
-                continue;
-            }
-            if effort == 0. {
-                continue;
-            }
-            let a = world.get::<Rotation>(above).unwrap().0;
-            let b = world.get::<Rotation>(link.entity).unwrap().0;
-            let desired = a * link.rest * Quat::from_euler(EulerRot::XZY, pitch, roll, 0.);
-            let relative = world.get::<AngularVelocity>(link.entity).unwrap().0
-                - world.get::<AngularVelocity>(above).unwrap().0;
-            let error = (desired * b.inverse()).normalize().to_scaled_axis();
-            let scale = limit / RULES.trunk_nm;
-            let torque = ((error * RULES.stiffness - relative * RULES.damping) * scale)
-                .clamp_length_max(limit)
-                * effort;
-            torques[i] += torque;
-            torques[parent] -= torque;
-        }
-        for (link, &torque) in self.links.iter().zip(torques.iter()) {
-            world
-                .get_mut::<ConstantTorque>(link.entity)
-                .unwrap()
-                .set_if_neq(ConstantTorque(torque));
-        }
+        let gains = JointDriveRules {
+            stiffness: RULES.stiffness,
+            damping: RULES.damping,
+            reference_torque: RULES.trunk_nm,
+            // Both installed rigs were tuned with the signed rotation error.
+            // Taking the short arc can reverse a brace on the same input.
+            ball_arc: BallArc::Signed,
+        };
+        rig.drive_joints(world, gains, effort, |i, joint| {
+            target(&self.links[i], toward, joint)
+        });
     }
 
     pub fn core_quiet(&self, world: &World) -> bool {
@@ -246,11 +213,11 @@ impl Drive {
 }
 
 /// The local bend is relative to each rig's own bind rotation.
-fn target(link: &Segment, toward: Vec2) -> (f32, f32, f32) {
+fn target(link: &Segment, toward: Vec2, joint: JointLimit) -> JointTarget {
     use Role::*;
     let side = link.side;
     let lead = (side * toward.x).max(0.);
-    match link.role {
+    let (pitch, roll, max_torque) = match link.role {
         Spine => (0.25 + toward.y * 0.1, -0.21 * toward.x, RULES.trunk_nm),
         Chest => (0.16 + toward.y * 0.09, -0.15 * toward.x, RULES.trunk_nm),
         Neck => (0.15, 0.07 * toward.x, RULES.extremity_nm),
@@ -265,5 +232,15 @@ fn target(link: &Segment, toward: Vec2) -> (f32, f32, f32) {
         Thigh => (-0.60 - 0.23 * lead, side * 0.10, RULES.trunk_nm),
         Shin => (1.12 - 0.22 * lead, 0., RULES.limb_nm),
         Hand | Boot | Pelvis => (0., 0., RULES.extremity_nm),
+    };
+    match joint {
+        JointLimit::Hinge { .. } => JointTarget::Hinge {
+            angle: pitch,
+            max_torque,
+        },
+        JointLimit::Ball { .. } => JointTarget::Ball {
+            bend: Quat::from_euler(EulerRot::XZY, pitch, roll, 0.),
+            max_torque,
+        },
     }
 }
