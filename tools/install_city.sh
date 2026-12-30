@@ -30,11 +30,15 @@ release_of_the_game() {
 }
 
 check_sums() {
+    # A complete walk needs both the surveyor and its movement library.
+    awk '$2 == "figures/Tidewarden-Bevy.glb" { skin = 1 }
+         $2 == "figures/m04-moves.glb" { moves = 1 }
+         END { exit !(skin && moves) }' "$1/walk/SHA256SUMS" || return 1
     for part in city gardens greenhouse walk; do
         if [ ! -f "$1/$part/SHA256SUMS" ]; then
-            # Older archives came without these two, or without their lists.
+            # Some archives came without a greenhouse list.
             case $part in
-                greenhouse | walk) continue ;;
+                greenhouse) continue ;;
                 *) return 1 ;;
             esac
         fi

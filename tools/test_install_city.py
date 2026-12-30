@@ -15,11 +15,12 @@ SCRIPT = ROOT / "tools/install_city.sh"
 CITY_SOURCE = ROOT / "crates/aetherfall/src/home/art/city.rs"
 RELEASE = re.search(r'folder_in_data: "([^"/]+)/city"', CITY_SOURCE.read_text())[1]
 FILES = {"city": {"table city.ron": b"table", "modules/wall.glb": b"wall"},
-         "gardens": {"garden-layout.json": b"{}"}}
+         "gardens": {"garden-layout.json": b"{}"},
+         "walk": {"figures/Tidewarden-Bevy.glb": b"surveyor", "figures/m04-moves.glb": b"moves"}}
 
 
 LATER_FILES = {"greenhouse": {"greenhouse.glb": b"glass"},
-               "walk": {"square.solid": b"paving", "figures/walker.glb": b"figure"}}
+               "walk": FILES["walk"] | {"square.solid": b"paving", "figures/walker.glb": b"figure"}}
 
 
 def write_archive(path, release=RELEASE, damaged=None, parts=FILES):
@@ -155,6 +156,14 @@ esac
         with zipfile.ZipFile(self.archive, "a") as archive:
             archive.writestr(f"{RELEASE}/greenhouse/greenhouse.glb", b"glass")
         self.assert_installed(self.install(), self.data)
+
+    def test_a_city_without_the_surveyor_or_its_motion_set_is_incomplete(self):
+        for missing in FILES["walk"]:
+            with self.subTest(missing=missing):
+                walk = {name: data for name, data in FILES["walk"].items() if name != missing}
+                write_archive(self.archive, parts=FILES | {"walk": walk})
+                self.assert_refused(self.install(), "the archive is damaged")
+                self.assertFalse((self.data / RELEASE).exists())
 
     def test_the_gardens_must_have_their_list(self):
         write_archive(self.archive, parts={"city": FILES["city"]})

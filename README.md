@@ -30,7 +30,7 @@ On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
 The script says what is missing and asks before it installs any tool. R22 is a
-5.4 GB download and 8.3 GB unpacked. Keep about 20 GB free for the city while
+5.6 GB download and 8.4 GB unpacked. Keep about 21 GB free for the city while
 its pieces are joined and unpacked. Allow several GB more for the first build,
 which can take a while. At the end the script
 asks, one by one, whether to delete downloaded city archives, other city versions
@@ -101,13 +101,18 @@ arguments after `--` with any of these commands.
 ### The city files
 
 This checkout requires the R22 pack. It includes the city, gardens, greenhouse,
-walking surfaces and character animations. R22 adds stairs to the west-facing
+walking surfaces, Tidewarden field surveyor and character animations. R22 adds stairs to the west-facing
 terrace entrance, replaces the blocky tree in the Orchard Court pot with an
 olive and low planting, and blends the exposed ground strips into the bank.
 
-Use the archive supplied with your build or the
-[city-r22 release](https://github.com/bemcho/aetherfall/releases/tag/city-r22)
-once published. The one-line installer above follows public main.
+All game features are enabled by default. On desktop the surveyor uses the
+active ragdoll and the city's movement set. No special launch flags or separate
+character download are needed. To play as a different adult, set
+`AETHERFALL_WALKER` to a resident code such as `f03` or `m02`, or choose
+`m04` for the original walker. Unset it to return to the surveyor.
+
+The one-line installer follows public main. For a manual install, use the
+[city-r22 release](https://github.com/bemcho/aetherfall/releases/tag/city-r22).
 
 Download `aetherfall-city-r22.zip.1`, `aetherfall-city-r22.zip.2` and
 `aetherfall-city-r22.zip.3` into your Downloads folder. Join them in that order.
@@ -239,7 +244,7 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
 | F8 | Open or close the Science Bench: what each Bench does and what comes next, with buttons to stop it, to find it a job, to see the Trial's leads, to choose a seal and to read a finding. On foot the walker stops and the pointer is free while you see it. Close it, minimize it or hide it with F1 to walk on. |
-| G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
+| G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), hold Z to fall and release it to get up, the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
 
 Walking needs the city's `walk` folder, which this version's city archive holds beside
 `city`: `walk/cells` is the ground of the whole city, `walk/square.solid` only the square
@@ -377,7 +382,7 @@ keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 Rock City. **Auto** follows the active GPU preset. The same trees, large plants,
 rare species and garden beds stay in place as you move to lower presets.
 Each larger preset keeps the plants from the smaller ones and adds more.
-The percentages below count the 130,378 outdoor plants in the layout used since r15.
+The percentages below count the 130,385 outdoor plants in R22.
 How many you see depends on the camera.
 
 **Low**, **High** and **Ultra** keep the full planting at any GPU preset.
@@ -427,11 +432,11 @@ the texture quality selected below.
 
 | GPU preset | Available memory on Auto | City / garden texture limit | Auto plants | Finest plant models | Clouds | Live sun | Real waterfall |
 |---|---|---|---|---|---|---|---|
-| 4 GB | Below 5 GiB, or no usable GPU budget | 512 / 512 | 15% · 19,556 | Detail on 55 species | Off | Off | Off |
-| 6 GB | 5 to under 7 GiB | 1024 / 1024 | 20% · 26,075 | Detail plus 29 packed close-ups | Low | 1024 | Off |
-| 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,189 | All packed plant close-ups | High | 2048 | On |
-| 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,302 | All original plant close-ups | Ultra | 4096 | On |
-| 16 GB | 14 GiB or more | Original | 100% · 130,378 | Full release including close-up beds | Ultra | 4096 | On |
+| 4 GB | Below 5 GiB, or no usable GPU budget | 512 / 512 | 15% · 19,557 | Detail on 55 species | Off | Off | Off |
+| 6 GB | 5 to under 7 GiB | 1024 / 1024 | 20% · 26,077 | Detail plus 29 packed close-ups | Low | 1024 | Off |
+| 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,192 | All packed plant close-ups | High | 2048 | On |
+| 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,308 | All original plant close-ups | Ultra | 4096 | On |
+| 16 GB | 14 GiB or more | Original | 100% · 130,385 | Full release including close-up beds | Ultra | 4096 | On |
 
 All five presets keep the 92 ground sheets. At 4–12 GB, Auto uses the fitted
 earth surface at every distance. The distant earth model includes

@@ -81,10 +81,10 @@ python3 -B -m unittest discover -s tools -p 'test_check_soldier_matrix.py'
 M3 combat, fog, golden fixtures and the firefight walk must pass before the M3R
 measurement gate. This checkout contains the probe config and clock pieces and
 the walker. The live probe feature, app flag `--soldier-probe` and `pwq` verify
-selector are unavailable. On 13/12/2026 the owner approved Avian for the native B031
-presentation trial only. Gate it behind the app’s opt-in `soldier-probe`
-feature. Keep default builds and simulation crates free of Avian. This
-exception does not authorize B036 production physics. Dark Factory owns branch checks and runs builds, tests and playtests on
+selector are unavailable. The soldier probe remains a separate presentation
+trial. Native builds now use Avian by default for the on-foot ragdoll. This
+does not enable battle physics or change simulation crates. Dark Factory
+owns branch checks and runs builds, tests and playtests on
 integration. B031 live trials and the capacity decision remain pending.
 
 A future live walk needs `PWQ_TREE` pointing to the committed snapshot with a
