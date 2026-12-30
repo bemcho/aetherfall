@@ -142,6 +142,43 @@ fn grip_fit_an_aimed_jump_can_take_the_next_wall_through_an_open_gap() {
 }
 
 #[test]
+fn grip_fit_takes_two_narrow_posts_between_probe_steps() {
+    for shift in [0., -0.005, 0.005, -0.010, 0.010] {
+        let inner = 0.17 + shift;
+        let outer = inner + 0.08;
+        let on = stone(&isolated_holds(&[
+            (-outer, -inner, 0., 2.2),
+            (-0.135, 0.135, 0., 1.5),
+            (inner, outer, 0., 2.2),
+        ]));
+        goes_over(&on, 0.42);
+    }
+}
+
+#[test]
+fn grip_fit_passes_over_a_low_hold_for_a_reachable_pair() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(&[(0., 0.), (0., 2.2), (BACK, 2.2)], -0.16, 4.));
+    faces.extend(extruded(
+        &[(0., 0.), (0., 1.2), (0.32, 1.2), (0.32, 2.2), (BACK, 2.2)],
+        -4.,
+        -0.16,
+    ));
+    faces.extend(upright((-0.16, -FRONT), (-0.16, -FRONT - 0.32), 1.2, 2.2));
+    climbs_from_the_front(&stone(&faces), 2.2);
+}
+
+#[test]
+fn grip_fit_one_glove_cannot_carry_two_hands() {
+    // The ground behind is open. The only possible catch is a single
+    // 10 cm post, too narrow to seat two 7 cm palms side by side.
+    let on = stone(&isolated_holds(&[(-0.05, 0.05, 0., 2.2)]));
+    let w = jump_from(&on, SHORT_OF_THE_FACE, 0.);
+    assert_eq!(w.posture, Posture::Standing);
+    assert!(w.feet.y.abs() < 0.01 && -w.feet.z < FRONT);
+}
+
+#[test]
 fn grip_fit_brings_both_hands_inside_the_shoulders() {
     let faces = grip_stones(&[(-0.13, 0.13, 0., 2.2)]);
     climbs_from_the_front(&stone(&faces), 2.2);

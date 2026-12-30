@@ -5,22 +5,26 @@ const FRONT: f32 = 0.79;
 const HEIGHT: f32 = 2.2;
 const RECESS: f32 = 0.42;
 
-fn ledge(strips: &[(f32, f32)]) -> Stone {
+// Left and right extents, setback from the face, top height.
+type Strip = (f32, f32, f32, f32);
+
+fn ledge(strips: &[Strip]) -> Stone {
     let mut faces = climb::obstacle(HEIGHT, 3., 0.);
     for p in faces.iter_mut().skip(4).flatten() {
         p.z -= RECESS;
     }
-    for &(lo, hi) in strips {
-        let mut projection = climb::obstacle(HEIGHT, RECESS, 0.);
+    for &(lo, hi, setback, top) in strips {
+        let mut projection = climb::obstacle(top, RECESS - setback, 0.);
         for p in projection.iter_mut().skip(4).flatten() {
             p.x = p.x.clamp(lo, hi);
+            p.z -= setback;
         }
         faces.extend(projection.into_iter().skip(4));
     }
     climb::stone(&faces)
 }
 
-fn on_holds(world: &World, strips: &[(f32, f32)]) -> bool {
+fn on_holds(world: &World, strips: &[Strip]) -> bool {
     let skin = world
         .get::<Skin>(world.resource::<OnFoot>().figure)
         .unwrap();
@@ -33,9 +37,12 @@ fn on_holds(world: &World, strips: &[(f32, f32)]) -> bool {
     println!("grip_fit wrists {wrists:?}");
     wrists[0].x * wrists[1].x < 0.
         && wrists.iter().all(|w| {
-            strips.iter().any(|&(lo, hi)| w.x > lo && w.x < hi)
-                && (w.y - HEIGHT).abs() < 0.105
-                && (w.z + FRONT).abs() < 0.10
+            strips.iter().any(|&(lo, hi, setback, top)| {
+                w.x > lo
+                    && w.x < hi
+                    && (w.y - top).abs() < 0.105
+                    && (w.z + FRONT + setback).abs() < 0.10
+            })
         })
 }
 
@@ -46,7 +53,11 @@ fn loaded_wrists_take_the_real_holds_and_the_body_clears_the_pull() {
     for source in [Source::Tidewarden, Source::Missing, Source::CityAdult] {
         let (mut app, _file) = loaded(source);
         let mesh = Soles::sample(app.world_mut(), f32::INFINITY);
-        for strips in [&[(-0.13, 0.13)][..], &[(-0.46, -0.28), (0.29, 0.47)]] {
+        for strips in [
+            &[(-0.13, 0.13, 0., HEIGHT)][..],
+            &[(-0.46, -0.28, 0., HEIGHT), (0.29, 0.47, 0., HEIGHT)],
+            &[(-0.14, 0., 0., HEIGHT), (0.28, 0.46, 0.055, 2.13)],
+        ] {
             for hz in [20, 60, 144] {
                 prepare(&mut app, ledge(strips));
                 app.world_mut().resource_mut::<OnFoot>().walker.feet.z = -0.44;
@@ -69,11 +80,13 @@ fn loaded_wrists_take_the_real_holds_and_the_body_clears_the_pull() {
                     }
                     for (i, p) in mesh.displayed(world).enumerate() {
                         let past = -p.z - FRONT;
-                        let mut inside = past - RECESS;
-                        for &(lo, hi) in strips {
-                            inside = inside.max(past.min(p.x - lo).min(hi - p.x));
+                        let mut inside = (past - RECESS).min(HEIGHT - p.y);
+                        for &(lo, hi, setback, top) in strips {
+                            let projection =
+                                (past - setback).min(p.x - lo).min(hi - p.x).min(top - p.y);
+                            inside = inside.max(projection);
                         }
-                        let depth = inside.min(HEIGHT - p.y).max(-p.y);
+                        let depth = inside.max(-p.y);
                         if depth > worst.0 {
                             worst = (depth, tick, i, p);
                         }
