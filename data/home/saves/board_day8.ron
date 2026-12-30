@@ -1,7 +1,7 @@
 (
     format: 1,
     game: "aetherfall-home",
-    data_hash: 12991750977707999723,
+    data_hash: 13682210140459659619,
     setup: (
         age_seed: 1,
         fast_from_start: false,
@@ -117,6 +117,9 @@
             pending: [],
             events_done: [],
             quiet_says: [],
+            trial_manners: {
+                "PLA-2c": Closed,
+            },
         ),
     ),
 )

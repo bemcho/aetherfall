@@ -152,7 +152,7 @@ Echo, the fixed jobs (Mending nets), the Trial check, shelves that are due,
 the Tender keepers and rival, the Weighing call, the Say, the Burn and the
 Month's close. At dusk it banks the income, credits Bench jobs and then
 completes them. The hashed layout is
-[`HOME_LAYOUT_VERSION`](crates/af_home/src/trace.rs) 9 on this base.
+[`HOME_LAYOUT_VERSION`](crates/af_home/src/trace.rs) 10. The ledger records each Trial choice and any rival bid on a later finding. An unanswered Trial closes at the next dawn, proof or Weighing.
 In the app, [`pick.rs`](crates/aetherfall/src/home/pick.rs) picks places on
 the Table, selects them and stops selected Benches,
 [`views.rs`](crates/aetherfall/src/home/views.rs) draws the hall rings and
