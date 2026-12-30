@@ -18,6 +18,7 @@ use crate::convert::mix;
 use crate::driver::{LookAt, Match};
 use crate::home::{
     HomeMode, ShownHouse,
+    cards::QuietSayCard,
     cover_map::{self, CoverMap, HeightMap},
     driver::{HomeGame, HomeLook},
     layout::{Roof, TableLayout},
@@ -33,6 +34,12 @@ pub(crate) const PITCH_DEG: f32 = 60.0; // L3942
 const MIN_PITCH_DEG: f32 = 35.0;
 const MAX_PITCH_DEG: f32 = 80.0;
 const ROTATION_OFF: MouseButton = MouseButton::Other(255);
+const PAN_KEYS: PanKeys = PanKeys {
+    forward: KeyCode::ArrowUp,
+    back: KeyCode::ArrowDown,
+    left: KeyCode::ArrowLeft,
+    right: KeyCode::ArrowRight,
+};
 pub(crate) const MIN_ZOOM_M: f32 = 5.0; // Owner, 2026-12-12
 const START_DISTANCE_M: f32 = 300.0;
 const STRATEGY_DISTANCE_M: f32 = 200.0;
@@ -194,12 +201,7 @@ pub(crate) fn controls(no_edge_pan: bool) -> OrbitControls {
         rotate_button: ROTATION_OFF,
         grab_cursor: true,
         pan_button: Some(MouseButton::Middle),
-        pan_keys: Some(PanKeys {
-            forward: KeyCode::ArrowUp,
-            back: KeyCode::ArrowDown,
-            left: KeyCode::ArrowLeft,
-            right: KeyCode::ArrowRight,
-        }),
+        pan_keys: Some(PAN_KEYS),
         edge_pan: (!no_edge_pan).then_some(EDGE_PX),
         drag_pan: DragPan::Ground,
         ..default()
@@ -260,6 +262,21 @@ fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>
     }
 }
 
+/// The arrows pick a seal while the Quiet Say card is on screen; the mouse still moves the camera.
+/// It runs in `Last`, where a card that F1 or F3 hides from the player is hidden.
+fn lend_the_arrows_to_the_quiet_say_card(
+    cards: Query<&Visibility, With<QuietSayCard>>,
+    mut cameras: Query<&mut OrbitControls>,
+) {
+    let on_screen = cards.iter().any(|shown| *shown != Visibility::Hidden);
+    let pan_keys = (!on_screen).then_some(PAN_KEYS);
+    for mut controls in &mut cameras {
+        if controls.pan_keys != pan_keys {
+            controls.pan_keys = pan_keys;
+        }
+    }
+}
+
 fn configure_edge_pan(
     buttons: Res<ButtonInput<MouseButton>>,
     mut cameras: Query<(&OrbitCamera, &mut OrbitControls)>,
@@ -295,6 +312,10 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
         |mut bounds: ResMut<CameraBounds>, look: Res<HomeLook>| {
             *bounds = CameraBounds::table(&look.table);
         },
+    )
+    .add_systems(
+        Last,
+        lend_the_arrows_to_the_quiet_say_card.run_if(in_state(AppState::Home)),
     )
     .add_systems(
         PostUpdate,
@@ -1064,7 +1085,8 @@ pub(crate) mod wheel_tests {
 mod tests {
     use std::time::Duration;
 
-    use af_home::ids::BenchId;
+    use af_cards::use_row::Area;
+    use af_home::{command::HomeAction, ids::BenchId};
     use bevy::asset::AssetApp;
     use bevy::input::ButtonState;
     use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
@@ -1079,6 +1101,7 @@ mod tests {
 
     use super::*;
     use crate::home::{
+        cards::card_homes::quiet_say_sim,
         ground::StreetGrid,
         layout::{Place as TablePlace, builtin_table, table_orbit},
     };
@@ -2435,6 +2458,75 @@ mod tests {
         app.update();
         let resumed = orbit(&mut app);
         assert!(resumed.focus[0] < panned.focus[0], "the edge pans again");
+    }
+
+    fn quiet_say_cards(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), With<QuietSayCard>>()
+            .iter(world)
+            .count()
+    }
+
+    /// Where the camera looks on the map: the height eases to the ground by itself.
+    fn looks_at(app: &mut App) -> [f32; 2] {
+        let [x, _, z] = orbit(app).focus;
+        [x, z]
+    }
+
+    fn assert_the_arrows_pan(app: &mut App) {
+        for code in ARROWS {
+            let before = looks_at(app);
+            hold_key(app, code);
+            assert_ne!(looks_at(app), before, "{code:?} pans");
+        }
+    }
+
+    fn assert_the_arrows_leave_the_view(app: &mut App) {
+        let before = looks_at(app);
+        for code in ARROWS {
+            hold_key(app, code);
+            assert_eq!(looks_at(app), before, "{code:?} belongs to the card");
+        }
+    }
+
+    const ARROWS: [KeyCode; 4] = [
+        KeyCode::ArrowLeft,
+        KeyCode::ArrowRight,
+        KeyCode::ArrowUp,
+        KeyCode::ArrowDown,
+    ];
+
+    #[test]
+    fn the_arrows_leave_the_view_while_the_quiet_say_card_is_on_screen() {
+        let scratch = Scratch::new("camera-quiet-say");
+        let mut app = home_app(&scratch);
+        assert_the_arrows_pan(&mut app);
+
+        app.world_mut().resource_mut::<HomeGame>().sim = quiet_say_sim();
+        app.update();
+        app.update();
+        assert_eq!(quiet_say_cards(&mut app), 1);
+        assert_the_arrows_leave_the_view(&mut app);
+
+        let far = orbit(&mut app).distance;
+        wheel(&mut app, 3.0);
+        assert!(orbit(&mut app).distance < far, "the wheel still zooms");
+
+        tap(&mut app, KeyCode::F1);
+        assert_the_arrows_pan(&mut app);
+        tap(&mut app, KeyCode::F1);
+        assert_the_arrows_leave_the_view(&mut app);
+
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::NameQuietArea { area: Area::War });
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(quiet_say_cards(&mut app), 0);
+        assert_the_arrows_pan(&mut app);
     }
 
     #[test]

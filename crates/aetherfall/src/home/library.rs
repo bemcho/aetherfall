@@ -12,6 +12,7 @@
 use af_cards::card::Card;
 use af_home::{
     command::{HomeAction, Prompt},
+    data::HomeData,
     ledger::{Ledger, Project},
     question::QuestionJob,
     sim::HomeSim,
@@ -869,7 +870,7 @@ fn show_the_page(
     mut commands: Commands,
     panels: Query<&LibraryPanel>,
     mut pages: Query<(Entity, &mut LibraryPage, &mut ScrollPosition)>,
-    pack: Res<HomePack>,
+    (pack, game): (Res<HomePack>, Res<HomeGame>),
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
 ) {
@@ -896,7 +897,7 @@ fn show_the_page(
             theme: &theme,
             text: &look.text,
         };
-        column.with_children(|column| spawn_page(column, &look, card));
+        column.with_children(|column| spawn_page(column, &look, card, game.sim.data()));
     }
 }
 
@@ -913,8 +914,8 @@ fn opened_line(card: &str) -> String {
 
 /// `card_page`'s lines in their order, with one heading over the terms and the uses side by side
 /// (MOCK Library).
-fn spawn_page(column: &mut ChildSpawnerCommands, look: &CardLook, card: &Card) {
-    let page = card_page(card, look.text);
+fn spawn_page(column: &mut ChildSpawnerCommands, look: &CardLook, card: &Card, data: &HomeData) {
+    let page = card_page(card, look.text, data);
     let first_use = page
         .iter()
         .position(|line| matches!(line, PageLine::Use { .. }))
@@ -2047,7 +2048,7 @@ mod panel_tests {
     /// The words of a page with its abstract folded. The test pack's cards have one term each.
     fn folded_page_words(pack: &SlicePack, id: &str) -> Vec<String> {
         let text = HomeText::builtin().unwrap();
-        let page = card_page(pack.card(id).unwrap(), &text);
+        let page = card_page(pack.card(id).unwrap(), &text, &HomeData::builtin().unwrap());
         page.into_iter().flat_map(line_words).collect()
     }
 
@@ -2870,6 +2871,27 @@ mod panel_tests {
             );
         }
         assert_eq!(shown_card(&mut app).as_deref(), Some("test:p1"));
+    }
+
+    #[test]
+    fn a_page_names_storm_salts_pattern_from_the_months_data() {
+        let sim = day_one();
+        let war = sim.data().use_row("PLA-2d.War").unwrap().clone();
+        let mut pack = test_pack();
+        let card = pack.cards.iter_mut().find(|card| card.id == "test:w1");
+        card.unwrap().game.as_mut().unwrap().uses = vec![war];
+        let mut app = library_app(sim);
+        app.insert_resource(HomePack(Ok(pack)));
+
+        open_on(&mut app, Some("test:w1"));
+
+        let page = words::<LibraryPage>(&mut app);
+        assert!(
+            page.iter()
+                .any(|line| line == "WAR: PATTERN SALT-PACKED SEALS"),
+            "{page:?}"
+        );
+        assert!(!page.iter().any(|line| line.contains("P-PLA-2D")));
     }
 
     #[test]
