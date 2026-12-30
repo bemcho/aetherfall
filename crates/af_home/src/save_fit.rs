@@ -129,7 +129,7 @@ fn discoveries_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
     let tendered = tenders(ledger).map(|tender| &tender.discovery);
     let settled = ledger.quiet_says.iter().map(|quiet| &quiet.discovery);
     let asked_for = ledger.prompts.iter().filter_map(|prompt| match prompt {
-        Prompt::QuietSay { discovery } => Some(discovery),
+        Prompt::QuietSay { discovery } | Prompt::Trial { discovery } => Some(discovery),
         _ => None,
     });
     ledger
@@ -140,6 +140,7 @@ fn discoveries_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
         .chain(tendered)
         .chain(settled)
         .chain(asked_for)
+        .chain(ledger.trial_manners.keys())
 }
 
 fn uses_named(ledger: &Ledger) -> impl Iterator<Item = String> {
@@ -343,7 +344,7 @@ mod tests {
         command::Prompt,
         data::HomeData,
         ids::{BenchId, PlotId, ProjectId},
-        ledger::{Ledger, QuietSay, Shelf},
+        ledger::{Ledger, QuietSay, Shelf, TrialManner},
         save::SaveFile,
         sim::{HomeSetupError, HomeSim},
         testkit,
@@ -405,7 +406,7 @@ mod tests {
     #[test]
     fn a_save_naming_what_does_not_exist_is_refused_under_any_rules() {
         type Damage = fn(&mut Ledger);
-        let damages: [(Damage, &str); 5] = [
+        let damages: [(Damage, &str); 7] = [
             (
                 |ledger| ledger.benches[1].project = Some(ProjectId(99)),
                 "the save has Bench 2 at work on project 99, which it does not hold",
@@ -439,9 +440,26 @@ mod tests {
                         area: Area::War,
                         use_id: "PLA-2d.Horizon".into(),
                         day: 1,
+                        bid: None,
                     });
                 },
                 "the save holds use PLA-2d.Horizon, which this game does not have",
+            ),
+            (
+                |ledger| {
+                    ledger.prompts.push(Prompt::Trial {
+                        discovery: "PLA-9z".into(),
+                    });
+                },
+                "the save holds discovery PLA-9z, which this game does not have",
+            ),
+            (
+                |ledger| {
+                    ledger
+                        .trial_manners
+                        .insert("PLA-9z".into(), TrialManner::Open);
+                },
+                "the save holds discovery PLA-9z, which this game does not have",
             ),
         ];
         for (damage, refused) in damages {

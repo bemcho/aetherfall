@@ -45,6 +45,7 @@
         favours: [(Tidewardens, Planet), (Ironcrown, War)],     // V2 L606, L601
         wary: [(Tidewardens, Horizon), (Ironcrown, Horizon)],   // V2 L606, L601
         kept_covenant: 1,                            // V2 L1975, L1578, L1995; owner call F2
+        open_trial: (faction: Ironcrown, trust: 1),  // owner 30/12/2026 (V2 L1732 pays Share)
     ),
     covenant: (
         length_days: 30, shorten_days: 15, segments: 30, burn_from_day: 17,  // V2 L1544, L1569, L1526, L1577 (C7: rings burn at the dawns of days 17 to 46)
