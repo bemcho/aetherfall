@@ -1115,6 +1115,7 @@ class TheWalksViews(unittest.TestCase):
             ("20c0b6b2d102ca9e351440c1fd49ed5c821a106317848abf0365eeae921355b2", (26058, 212, 29, 344)),
             ("1fc6508b9635ad9baeb0f1aaf4380bb42bf2823191c05f7091b3d0d87d79d6e7", (26075, 212, 29, 343)),
             ("b2fceeb8f851ba97a3e8d1b28797a585a8d7067480c98c53f803430442a6dc5b", (26075, 212, 29, 343)),
+            ("6fa77a5e8cddd5596a9b460ddb26a372c9e0c330df61f590d00c7ff6c2c6ab2c", (26075, 212, 29, 343)),
         ]:
             check("new-player", "Compact", digest, expected)
             for index in range(len(expected)):

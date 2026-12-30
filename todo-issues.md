@@ -1,5 +1,13 @@
 # Open issues
 
+## The installer and README still name city R19 while the game asks for R20
+
+Found by the independent review of city R20 on 30/12/2026.
+`crates/aetherfall/src/home/art/city.rs` names the folder `release-2c4e6706-r20`, but
+`tools/city_archive.txt` and `README.md` still name the public R19 archive. A fresh install
+from this version would download 5.4 GB that the game refuses. Before main is pushed, upload
+the R20 archive with the owner's consent, then name its parts, sizes and sums in both files.
+
 ## Compare all paths before accepting a pocket behind furniture
 
 On 29/12/2026 the west pond bench change exposed a gap in
