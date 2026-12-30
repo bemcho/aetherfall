@@ -629,6 +629,56 @@ fn most_people_find_a_way_past_a_player_who_stands() {
     count.check_the_others();
 }
 
+/// Compare two revisions on the same crossings. Time only the work of
+/// stepping aside, including the frames between looks. Hash what is shown
+/// separately so a faster run cannot hide a change of position or facing.
+#[test]
+#[ignore = "timing probe for the installed city, run alone with --show-output"]
+fn walking_through_the_square_give_way_cost() {
+    use sha2::{Digest, Sha256};
+    use std::time::Instant;
+
+    let mut scene = Scene::of_the_city().expect("installed Rock City");
+    let places = scene.places_on_their_ways(24);
+    assert_eq!(places.len(), 24);
+    let mut frames = Vec::new();
+    let mut digest = Sha256::new();
+    let before = ways_counted();
+    for place in places {
+        let turn = (place[0] + place[1]).rem_euclid(TAU);
+        let velocity = Vec2::from_angle(turn) * scene.residents.metres(1.4);
+        for picture in 0..8 * PICTURES_HZ {
+            let at = Vec2::from(place) + velocity * (f32::from(picture) * PICTURE_S - 4.0);
+            let player = scene.player_at(at.into(), velocity);
+            scene.clock_s += PICTURE_S;
+            scene.life.advance(scene.clock_s);
+            let around = Surroundings {
+                table: &scene.table,
+                streets: &scene.life,
+                residents: &scene.residents,
+                shown: &scene.shown_parties,
+            };
+            let start = Instant::now();
+            scene.gives_way.bring_to(scene.clock_s, around, player);
+            frames.push(start.elapsed().as_nanos());
+            for value in bits(&scene.shown()).into_iter().flatten() {
+                digest.update(value.to_le_bytes());
+            }
+        }
+    }
+    frames.sort_unstable();
+    let ways = ways_counted() - before;
+    assert!(ways > 0);
+    println!(
+        "Crowd crossings: {} frames, {ways} ways, {} ns total, {} ns p95, {} ns p99, {:x}",
+        frames.len(),
+        frames.iter().sum::<u128>(),
+        frames[frames.len() * 95 / 100],
+        frames[frames.len() * 99 / 100],
+        digest.finalize()
+    );
+}
+
 /// The player comes to the place straight at `pace_m_s`, in real metres, from each side in turn.
 fn count_a_player_who_comes_through(pace_m_s: f32) -> Option<Count> {
     const LASTS_S: u16 = 8;
