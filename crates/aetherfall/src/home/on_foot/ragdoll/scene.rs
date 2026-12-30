@@ -237,7 +237,10 @@ pub(super) fn pose(
         if !on_stone {
             stage.sunk_m = 0.;
         }
-        if (on_stone || reaching)
+        let braced = matches!(posture, Posture::Climbing(c) if c.bracing_feet());
+        let panel = matches!(posture, Posture::Climbing(c) if c.against_panel());
+        let uphill = matches!(posture, Posture::Climbing(c) if c.swinging_uphill());
+        if (on_stone || reaching || braced || panel || uphill)
             && let Some(stone) = view.stone.as_deref()
         {
             let actor = super::super::figure_place(
@@ -246,6 +249,9 @@ pub(super) fn pose(
                 walk.walker.slope,
                 walk.rules.scale.metres(1.),
             );
+            if braced {
+                skin.brace_toes(&mut clip, actor, stone);
+            }
             if on_stone {
                 let wanted = stage.climbed_to.map_or(0., |_| {
                     skin.drop_to_the_lower_boot(&clip, stone, &walk.rules, actor)
@@ -258,7 +264,9 @@ pub(super) fn pose(
                 } else {
                     skin.seat_boots(&mut clip, stone, &walk.rules, actor);
                 }
-            } else {
+            } else if uphill {
+                skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor, None);
+            } else if reaching {
                 // The jump blend opens the stance before both boots
                 // clear a neighbouring step. Keep the takeoff floor fixed.
                 if let Posture::InTheAir(jump) = posture
@@ -268,6 +276,9 @@ pub(super) fn pose(
                     skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor, Some(jump.from.y));
                 }
                 skin.tuck_at_wall(&mut clip, actor, stone);
+            }
+            if panel {
+                skin.clear_panel(&mut clip, actor, stone);
             }
         }
         if let Some(brace) = walk.walker.balance.brace {

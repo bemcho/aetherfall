@@ -19,8 +19,9 @@ curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh |
 ```
 
 If you already have this checkout, run `sh install.sh` from its folder.
-It downloads and checks the [R21 city files](https://github.com/bemcho/aetherfall/releases/tag/city-r21)
-automatically. You can also [install the city by hand](#the-city-files).
+The script checks the city version required by that checkout and downloads
+the matching files when they are published. For a preview build, use the
+[matching city archive](#the-city-files) supplied with the build.
 
 On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 `sudo apt-get install curl` first.
@@ -28,7 +29,7 @@ On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
-The script says what is missing and asks before it installs any tool. R21 is a
+The script says what is missing and asks before it installs any tool. R22 is a
 5.4 GB download and 8.3 GB unpacked. Keep about 20 GB free for the city while
 its pieces are joined and unpacked. Allow several GB more for the first build,
 which can take a while. At the end the script
@@ -99,22 +100,25 @@ arguments after `--` with any of these commands.
 
 ### The city files
 
-The [city-r21 release](https://github.com/bemcho/aetherfall/releases/tag/city-r21)
-contains the city, gardens, greenhouse, walking surfaces and character animations.
-R21 lowers raised paving and rock at five sites, fits four garden edges into
-the banks and moves the elder tree with its ledge. It keeps the three moved
-benches and the hand-assisted climb.
+This checkout requires the R22 pack. It includes the city, gardens, greenhouse,
+walking surfaces and character animations. R22 adds stairs to the west-facing
+terrace entrance, replaces the blocky tree in the Orchard Court pot with an
+olive and low planting, and blends the exposed ground strips into the bank.
 
-Download `aetherfall-city-r21.zip.1`, `aetherfall-city-r21.zip.2` and
-`aetherfall-city-r21.zip.3` into your Downloads folder. Join them in that order.
-The release also includes `aetherfall-city-r21.sha256` for checking all three
+Use the archive supplied with your build or the
+[city-r22 release](https://github.com/bemcho/aetherfall/releases/tag/city-r22)
+once published. The one-line installer above follows public main.
+
+Download `aetherfall-city-r22.zip.1`, `aetherfall-city-r22.zip.2` and
+`aetherfall-city-r22.zip.3` into your Downloads folder. Join them in that order.
+The release also includes `aetherfall-city-r22.sha256` for checking all three
 pieces and the joined ZIP.
 
 On macOS and Linux, run
-`cat aetherfall-city-r21.zip.1 aetherfall-city-r21.zip.2 aetherfall-city-r21.zip.3 > aetherfall-city-r21.zip`.
+`cat aetherfall-city-r22.zip.1 aetherfall-city-r22.zip.2 aetherfall-city-r22.zip.3 > aetherfall-city-r22.zip`.
 
 In the Windows Command Prompt, run
-`copy /b aetherfall-city-r21.zip.1+aetherfall-city-r21.zip.2+aetherfall-city-r21.zip.3 aetherfall-city-r21.zip`.
+`copy /b aetherfall-city-r22.zip.1+aetherfall-city-r22.zip.2+aetherfall-city-r22.zip.3 aetherfall-city-r22.zip`.
 
 With the joined archive in your Downloads folder, return to this checkout's folder
 and run `sh tools/install_city.sh`. On Windows, run
@@ -123,7 +127,7 @@ is elsewhere, add its path. The script checks every file and refuses a city
 that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
-keep the single `release-2c4e6706-r21` folder intact. It contains `city`,
+keep the single `release-2c4e6706-r22` folder intact. It contains `city`,
 `gardens`, `greenhouse`, `walk` and the release seal.
 
 | System | Data folder |
@@ -157,7 +161,7 @@ playtest is still needed.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r21.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r22.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -187,10 +191,10 @@ These keys work with Pause and Settings closed.
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
 | F6 | Toggle the sky and the cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
 | F7 | Toggle the Home overview. |
-| F8 | Toggle the Science Bench. |
+| F8 | Toggle the read-only Science Bench. |
 | F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to the view you left, then press it again to resume the same battle. |
 
-The read-only Home and Science panels share one simulation. Closing
+In the `--rock-city` preview F7 and F8 are read-only and share one simulation. Closing
 or switching panels keeps their progress for the current visit. Returning from
 battle resets the panels and restores the original lighting and sky setting. The battle has its own in-memory session. The battle and
 the `--rock-city` Month start fresh on restart.
@@ -234,6 +238,7 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
+| F8 | Open or close the Science Bench: what each Bench does and what comes next, with buttons to stop it, to find it a job, to see the Trial's leads, to choose a seal and to read a finding. On foot the walker stops and the pointer is free while you see it. Close it, minimize it or hide it with F1 to walk on. |
 | G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
 
 Walking needs the city's `walk` folder, which this version's city archive holds beside

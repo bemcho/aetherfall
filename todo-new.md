@@ -123,19 +123,18 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### Startup diagnostics
+
+- [ ] **[DF-orc-1] Identify the installed game in the startup log.** S. Owner, 30 December. As soon as logging starts, print the game version, full Git commit used to build the executable, build profile, OS, CPU architecture and whether `walk-ragdoll` is enabled. For a build from main this is the exact main commit. Reuse Bevy's GPU and graphics backend log. Keep new lines free of usernames, local paths and machine IDs.
+  Once the city is checked in Home or the preview, log its release name and whether it loaded. Preserve the existing readiness lines used by the walks. Set `AETHERFALL_REVISION` at build time for startup, captures and slow-spot reports. Both installers, local builds and the build queue need the same result.
+  Test a linked worktree, detached queue snapshot, local edits marked dirty, and a source copy without Git metadata even inside another repository. Use `unknown` when the revision cannot be determined. Rebuilding after a commit should update the hash. Moving an older executable outside the checkout should preserve its original hash without Git installed.
+
 ### The second topic's screens, what stays open (agent4, 24/12/2026)
 
 - [ ] **[agent4]** **Look at the new words in place.** S. Two names can stand over one place (Weighed Salt and Season
   Tables over Bench 1's hall, Salt-packed Seals over the Watch Stair), and the Tender card's footer is longer and
   stands below the fold at 1280x720. No picture of the walk shows either. A picture of both → nothing is cut and the
   owner approves the draft texts in `data/home/text.ron`.
-- [ ] **[agent4]** **"A finding waits for its use" stays as the newest alert after the use is named.** `hud_alerts.rs`.
-  S. Seen in the walk of 24/12/2026 (shot war-built, day 26). `pwq test` → the line goes, or a named use answers it.
-- [ ] **[agent4]** **The Library still names Storm Salt's War use by its pattern id.** `home/reading.rs`. S. It shows
-  "Pattern P-PLA-2d" where the screens of H2 say Salt-packed Seals. `pwq test` → the page shows the name.
-- [ ] **[agent4]** **The arrows on the Quiet Say card also move the camera.** `camera.rs`, `home/cards.rs`. S. The
-  card takes Left and Right for its seals and the camera still pans on them. `pwq test` → the camera holds while the
-  card is open.
 
 ### Stair edge flips from run to run (agent2, 23/12/2026)
 
@@ -176,11 +175,13 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 - [ ] **[agent3]** **One shared type for the On/Off rows of the Game tab.** `home/art/stone/{joints,grain}.rs` and about seven more repeat the enum, its stored words, the unknown value's warning, the row and its condition almost word for word. M. Found by the review of `stone-grain`.
 
-### Movement and city checks held on 29/12/2026
+### Player movement and city defects after R21
+
+- [ ] **[agent3] Let the hands find holds to either side of the shoulders.** L. The two hands already find different heights and depths. Vary their spacing when real holds are narrower or wider than the shoulders. Check each arm's full reach, palm contact and the swept path against the stone. Revisit the fixed 35 cm rise behind the grip and the walking slope test currently used for palms. Keep the standing feet supported and reject an overhang that leaves no room. Test the narrow sill, oblique rail, rounded rock, rising lip, unreachable holds and the [raised door](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/after-r21-motion/raised-door.png). The owner allows 60 mm of boot contact during an uphill landing. Keep the other 35 mm checks. Leave the parked rock experiment separate.
 
 - [ ] **[DF-orc-1] Review the remaining ridges after R21.** R21 repairs five paving and rock sites and fits four soil returns into the bank. Check the west dome ledge under the dogrose, the distant slot at east 268.09, south −240.3, the remaining high wall north of the vault and the next group of houses. Keep supporting slopes and the held east house intact. Compare both models, roots, camera views and all walking links. The R21 evidence is in [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r21](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r21).
 
-- [ ] **[DF-orc-1] Next wave, the tree in the raised planter.** Locate the blocky crown under the high stone wall and check the thin ground strips to the left against the owner's 30 December view. Compare the close and distant plant models before changing the planter. [Original screenshot at /home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r21/view-726/owner.png](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r21/view-726/owner.png).
+- [ ] **[3d_assets] Check the narrow edge outside the right stair rail.** The added backing closes the gap to door 021. About 40 cm of its upright end can be seen through the bars, and an older joint 1.7 cm wide remains below it. Check the two views in [the independent review](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/earth-repair-r22/review-backing/RESULT.md) against playtest 54. Keep the walkable width of the landing and the footpath around the base.
 
 - [ ] **[DF-orc-1] Hairline in the rock floor near the old west pond seat.** Moving 08-B1-2 lets a low camera see an existing seam near east −64.33, south 277.81. The R18 and R19 floor triangles there are identical. The opening measures about 0.35 mm across from that view. Check for a flickering pixel before the next ground update and preserve both clear paths. See [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/delivery.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/delivery.md).
 
@@ -197,7 +198,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[agent4, agent2]** **The greenhouse row on the grey box plot.** Settled by the owner on 24/12/2026: level 1 is reference 14 (40 x 20 x 8.8 m), level 2 is 49.7 x 32 m, two houses in one row with a heated passage, the tool house moved behind it (plan: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/garden-shelf/two-levels/PLAN-ROW.png`). Replaces `PROP_GREY` in `home/views.rs`. L. needs: the Tripo pieces, each only after its picture is liked. `pwq verify` → the plot by day and by night, built and unbuilt.
 - [ ] **[owner, desktop] Separate R13 garden vegetation from distance earth.** The 4 GB preview at East Exchange on `c11abfe7` showed blue and green faceted shapes where plants had been thinned. The 46 `bed-earth-*` distance models contain 77,886 repeated 11-vertex patches. Trace them to the source before removing any. Keep all real supporting soil, paving, moss and plant positions. Compare all tiers and recheck the sealed release. Reduced Auto uses the fitted detail earth in the meantime. See the 29 December desktop ground packet in the worktree reports.
 - [ ] **[agent2]** **Seams where two surfaces meet.** City files and maybe the stone and moss shaders. L. The owner, 24/12/2026: "see those textures how meet". Single paving triangles in the rock, straight borders between sand and grey rock, moss that ends at mesh edges, garden soil like a cut-out carpet. Order with places: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/seams-24-12/ORDER.md`. needs: agent5's count and the owner's yes to the sample.
-- [ ] **[agent2]** **Check the 16 border marks in a live city.** `tools/walk_city_stone.sh` counts 312 marked primitives in r21. The real-island regression passed on 29/12/2026 in queue job `882c4068`. The owner still needs to compare 312 with the game's “City border: meshes with the border material” line on a city whose register names `island-seams.glb`.
+- [ ] **[agent2]** **Check the 16 border marks in a live city.** `tools/walk_city_stone.sh` counts 313 marked primitives in R22, up from 312 in R21. The real-island regression passed on 29/12/2026 in queue job `882c4068`. The owner still needs to compare 313 with the game's “City border: meshes with the border material” line on a city whose register names `island-seams.glb`.
 - [ ] **[agent5, agent4]** **Check the great gate and the tall shrub for black specks.** On 29/12/2026 the r17 release check found 3,327 out-of-range samples across three mip levels of `walk/house/gate-maps/front-great-gate-normal.ktx2`. Both tall shrub normal maps have earlier out-of-range samples. All three are unchanged from r16. Repair the affected samples in a separate city patch, preserve colour and placement, and check every mip level. The owner can compare the gate and shrub at close range. No visible fault has been confirmed in the game.
 - [ ] **[agent3]** **The pilaster caps at the corners of the 25 barrel roof houses do not meet.** City files. S. 1.2 m under the roof's foot each of the two pilasters at a corner has its own short brass ledge, and between them stays a ragged notch. All four corners of all 30 roofs in `2c4e6706-r8e1`. One cap round each corner, in the step that brings the new roofs. Pictures: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/close-up/barrel-roof/calm/corner.jpg`.
 - [ ] **[agent3]** **The canal's shore foam is smooth milk at Render scale 1 and fine lace at 2**, under SMAA and TAA alike (118 m, 2560x1440). `fine_foam_share` in `assets/shaders/city_flow_prepass.wesl` fades the fine foam out as a pixel grows from 2 to 6 cm of water. S. Belongs to the clear canal water. Pictures: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/taa-new-stone/`.
@@ -275,7 +276,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Low priority
 
-- [ ] **[agent4]** **Tooltips: the F7 and F8 windows and the read-only city names have none.** `home/preview.rs`, `home/art/city/names.rs`. S. Found in task `tooltips-city`.
+- [ ] **[Home] Add tooltips to the read-only panels and city names.** S. Check F7, the F8 preview and the city names in `home/preview.rs` and `home/art/city/names.rs`. The live Science Bench has button help.
 
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
@@ -322,9 +323,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Bench panel and walk tests, follow-up (agent4, 23/12/2026)
 
-- [ ] **[agent4]** The Bench panel judges its picks when it opens, not again at Assign (`home/cards.rs`).
-  Aether spent meanwhile, for example on a shelf, gives an order that the rules refuse. Nothing is lost.
-  Judge them again at Assign, or build the panel anew when the ledger changes. S.
 - [ ] **[agent4]** One shared list of the settings lines a walk is expected to write, instead of a copy in
   each of seventeen `tools/test_walk_*.py`. A new default setting now changes them all. S.
 
@@ -406,6 +404,16 @@ Wave 1 delivered Pause (`0d150c9`), click and box selection, the playtest stack 
 
 ## High priority
 
+### [Home and research after R21](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-24-research-and-home-next.md)
+
+As of 30 December, pre `73e7391a` has the two research topics, the Quiet Say, the interactive Science Bench and the choice of exact or formatted symbols for an abstract. F8 shows both jobs and can open the tree wall, assignments, Trial, Tender and Library. Assign checks both picks and the purse again. F3 and the standalone city keep their read-only panels. The [owner checklist](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/PLAYTEST-PRE.md) covers these changes in steps 49–51. The game still ships with no real research cards.
+
+- [ ] **[Home] H1 Find a suitable starter paper.** M. Keep the existing Tier 2 rule and the checks in R035–R040. The free [simulated lightning draft](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/h1-lightning/reading.html) passed the local checker and 13 quotation checks, but came out Tier 4. It has no independent approval. Review the gap between shortlist screening and the draft's prerequisites before asking for another production run. The December 30 permission covered one free draft only.
+- [ ] **[Home] H3 Give the Trial a decision.** M. At the halfway point of research let the player choose an open or closed Trial. Test both outcomes and save and reload across the decision. Follow the [Home plan](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-24-research-and-home-next.md) for what changes.
+- [ ] **[Home] H8 Carry a Month forward.** L. Keep findings, Library entries and built uses in the following Month. Give the next Month varied events. Prove the transition with two consecutive Months, old saves and replay. Keep the completed Month available in Load.
+
+The citywide residents and animal tasks are under M17. Building visits are under R-LIFE, the greenhouse row and upgrade under the new city work, and the Braid bench and keepsakes under M20 and M21.
+
 ### [M15](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m15-content-pipeline.md) · 5 Library · [packsmith review](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/launch-m15-workshop-attempt1-111430-79dgf4bd/result.md) · [workshop status](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/m15-workshop-a.md)
 
 Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `5d5a1e0` includes the R035–R037 offline implementation, retry and approval protection, and mixed-encoding and split-field checks. Run `python3 preflight.py --config "$HOME/.config/packsmith/config.toml"` from the workshop, then pass the same profile to each script. Keep the profile and ledger private. OpenAI may process licensed material. Keep the reviewer independent of the drafter. Respect the shared $15 budget, including any external jobs, with $5 maximum per paid attempt. Ask the owner at exhaustion. The installed CLIs passed isolated tests with synthetic responses. Verify live runtime receipts and session isolation before production. Ambiguous embedded keys and other workshop follow-ups remain in Packsmith's issue queue. [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/packsmith-fixes2.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/packsmith-fixes2.md) · [/home/bemcho/Projects/RustWorld/packsmith/todo-issues.md](/home/bemcho/Projects/RustWorld/packsmith/todo-issues.md)
@@ -431,7 +439,6 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 
 - [ ] **[agent4]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M. Coordinate Home call sites with [agent2].
 - [ ] **[agent4]** **The way into and out of the Weighing has no fade, and the gate reads day 16.** `home/travel.rs`, `home/hud.rs` (`clock_text`). S. The scene cuts from Home to the battle and back. While the result is awaited the date reads "day 16, Dawn", and the Docket agrees; the plan of M12 T13 wanted "day 15, Night". Ask the owner whether the fade is wanted, and keep or drop the date rule. Say on the result card when the result could not be saved. Source: review 2 of `a3-there-and-back`, 23/12/2026.
-- [ ] **[agent2]** **More residents need more streets.** `data/home/streets.ron`, `tools/find_city_ways.py`. M. 121 people walk in six areas: the square 60, the north-west field 30, the west field 15, the north-east terrace 6, the court before the Cradle 3, the south-west water side 7. The last three have 4, 3 and 5 places for groups, so more people there stand for minutes or find no place: the lead wanted 12 on the north-east terrace, which leaves it empty. The north-west field has room for 16 more (a replay: 57 s the longest stay), but another number there gives the four areas after it other people: count the stays of all again. More in the small areas, the gardens and the gazebos needs ways narrower than 10 city units (step 2 of `WHOLE-CITY-PEOPLE.md`). When r15 is installed: run the tool again with its heights, gardens and furniture (a test says so until then), then all `home::` tests. At most 80 people and dogs are detailed; the test in `walkers/actors.rs` prints who is not. Not proven yet: people stepping aside for the player in the new areas, and the cost of 121 people in one picture. The lead's order of 26/12/2026 still stands: then measure 0, 280 and 560 more, with the people's shadow in, and show the owner two short films to choose from.
 - [ ] **[agent4]** **R065 Expose visor lights and avatar text via B.** `readout.rs`, `data/text.ron`. `pwq verify` → visor. M12 T14 · 3 Tender. M. Coordinate Home call sites with [agent2].
 
 **M12 deferred battle scope.** Retain R053's `af_home/report.rs` work (`AnchorTally` and `report_from_match` on a real finished `Sim`), R058's `home-run --bots SEED` with a real bot Weighing, R059's standard East start and menu-start hash comparison, R065's visor work, and R066's full live `home-call` walk through surrender and return. Keep the real end-to-end proofs open, including the two result lines, exactly-once recording at day 16, live app log versus headless replay hashes, and the bot proof through tick 3,840. Test and staged Home reports are explicit fixtures. Never substitute fixture outcomes for a real battle or a live report, including on ordinary startup, at the Call or when continuing a real save.
@@ -449,6 +456,10 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 ### [M22](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m22-news-digest.md) · 2 Tree wall
 
 ### [M17](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m17-town-life-events.md) · 1 Home HUD
+
+- [ ] **[Home] Check the outer steps and turns with both dogs.** The gait follows the slope along the route. At the side of the great stair, a turning dog's paw can still sit about 11 cm above its step. The downhill end of the collision shape can stop the player around 15 cm early near the ground. Check [playtest 56](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/PLAYTEST-PRE.md) before tuning either. Keep all existing contacts on flat paving and the central stair. See [measurements](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/animal-movement/SLOPES.md).
+- [ ] **[Home] Let NPCs walk throughout Rock City.** L. R21 assigns 121 residents to six areas, with 60 on the square, 30 in the north-west field, 15 in the west field, 6 on the north-east terrace, 3 before the Cradle and 7 by the south-west water. Extend `data/home/streets.ron`, `tools/find_city_ways.py` and `home/crowd/city` to cover the remaining walkable districts, including narrow garden paths, courtyards, gazebos and quays. Connect adjoining streets where the ground permits. Show destinations on each disconnected area and report any unreachable ones. Check the installed city's ground, furniture and plants, two-way traffic on narrow paths, people giving way and a ten-minute replay with no trapped parties. Preserve the existing routes. Owner, 30 December. See the [street survey](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/people-places/WHOLE-CITY-PEOPLE.md) and [capacity checks](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/people-streets/RESULT-2-SHORT.md).
+  There are only 4, 3 and 5 waiting places in the last three areas. Raising the terrace to 12 emptied it. Adding 16 in the north-west affected later parties, so check every area after any count change. Keep the separate performance comparison of 0, 280 and 560 extra residents with shadows and two short films for the owner. At most 80 residents and dogs use detailed figures today.
 
 - [ ] **[agent2]** **R119b Pin the Echo events.** `af_home` tests. `pwq test` → each event answers the choices made before it. M17 T6 · 1 Home HUD. S. The replay of every choice is in main `7d6f4ce1`.
 - [ ] **[agent2]** **R-GROUND-2 People and the call banner stand on the ground height.** `home/walkers.rs` (street people and hall crews still use the flat deck), `home/ground.rs` (say whether a point lies on a street, so that nobody is drawn off the streets), `home/cards.rs` (the call banner's door), `home/art/layout.rs` (anchors of the table art). `pwq test` → a raised street carries its people, banner and art. S. Before the new city's streets come in.

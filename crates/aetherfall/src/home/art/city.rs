@@ -137,18 +137,21 @@ struct FilePin<'a> {
 /// ground. One house's foot in the table is 0.1 city units lower. The floor, maps and water still match R19.
 /// R21 lowers five paving and rock ridges, fits four garden edges into the banks and moves
 /// one elder with its ledge. The floor, table, maps and water still match R20.
+/// R22 adds the stair to door 021 and repairs the Orchard Court planter and rock strips.
+/// RC31's lower edge now meets the stair. Its picking bounds follow the new stone.
+/// Street heights, water, maps and quays still match R21.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r21/city",
+    folder_in_data: "release-2c4e6706-r22/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "57d79ef4906533fd6368dc6cc11c43a279e6252f247f7eccd64da7872e037935",
-        register_pin: "22126d8095d7edaf3aa9ef9b3efe6941277e9c7891dcb698fc461b9d0f75bebe",
+        placement_pin: "5bd49d16bbe8a54a0f3c3c89bfc736a5cf819949065c11908dafa84c9edb7256",
+        register_pin: "2cb0d013003c26a3116dee3942c12c01c61bb5b6e401553dec6db9fa08e5d1c4",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "4ec54850855f86dfe85df7fb6cca5eebda8b77e2f30f5df94bae77ffc213ae00",
+    table_pin: "486995b8a0c71f65a785959658bb5c1cc6db53bd6f027c18b7819c79d1a3d21b",
     heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 
