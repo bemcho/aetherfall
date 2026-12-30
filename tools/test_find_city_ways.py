@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 import numpy as np
 
+from bake_walk_tiles import file_name, packed
 import find_city_ways as ways
+from walk_water import RUN, WATER_HEADER, WATER_MAGIC
 
 ORIGIN = (-100, -50)
 
@@ -321,6 +323,198 @@ class NetTests(unittest.TestCase):
 
     def test_the_same_ground_gives_the_same_ways(self):
         self.assertEqual(runs_on(ground()), runs_on(ground()))
+
+
+TILE = 32
+REGISTER = bytes(range(32))
+
+
+def quad(a, b, c, d):
+    return [(a, b, c), (a, c, d)]
+
+
+def floor(west, north, east, south):
+    """Triangles of level stone that face up."""
+    return quad((west, 0, north), (west, 0, south), (east, 0, south), (east, 0, north))
+
+
+def wall(start, end, height=3.0):
+    """Triangles of an upright wall from one point (east, south) to another."""
+    (west, north), (east, south) = start, end
+    return quad((west, 0, north), (east, 0, south), (east, height, south), (west, height, north))
+
+
+def write_tiles(folder, faces_of_cells, water_runs=()):
+    """A walking tile for each cell (east, south) and deep water on the runs (south, east, points)."""
+    cells = []
+    for cell, faces in faces_of_cells.items():
+        name = file_name(cell)
+        raw = packed(np.array(faces, float), REGISTER, cell, name)
+        (folder / name).write_bytes(raw)
+        cells.append({"east": cell[0], "south": cell[1], "file": name})
+    index = {"cell_units": TILE, "register_sha256": REGISTER.hex(), "cells": cells}
+    (folder / "cells.json").write_text(json.dumps(index))
+    runs = np.array(list(water_runs), RUN)
+    points = int(runs["points"].sum())
+    header = WATER_HEADER.pack(WATER_MAGIC, REGISTER, REGISTER, 1, 0.0, 128, len(runs), points)
+    (folder / "deep.water").write_bytes(header + runs.tobytes())
+    return ways.Stone(folder)
+
+
+def level_land(rows, columns):
+    return ways.Ground(np.zeros((rows, columns), np.int32), (0, 0))
+
+
+class NarrowWayTests(unittest.TestCase):
+    def test_a_full_way_has_the_measures_it_always_had(self):
+        full = ways.FULL
+        self.assertEqual(full.side(ways.PARTY_REACH), 9.5)
+        measures = full.clear_of_a_corner, full.least_trip, full.least_trip_to_a_corner
+        self.assertEqual(measures, (11, 20, 10))
+        self.assertAlmostEqual(full.waits_within, 14.9)
+
+    def test_a_narrow_way_measures_from_its_own_width(self):
+        narrow = ways.Width(2)
+        self.assertEqual(narrow.side(ways.PARTY_REACH), 9.0)
+        self.assertAlmostEqual(narrow.side(ways.ALONE_REACH), 2 + ways.ALONE_REACH)
+        measures = narrow.clear_of_a_corner, narrow.least_trip, narrow.least_trip_to_a_corner
+        self.assertEqual(measures, (5, 8, 4))
+
+    def test_single_file_keeps_room_for_the_whole_body_off_centre(self):
+        land = level_land(40, 40)
+        narrow = ways.Width(2)
+        for gap, expected in ((2.5, False), (2.52, True)):
+            with self.subTest(gap=gap):
+                obstacle = ways.Circle(20., 20. + gap + .5, .5)
+                site = ways.Site.of(land, [obstacle], narrow)
+                self.assertEqual(site.open[20, 20], expected)
+
+    def test_only_a_narrow_area_is_written_with_its_half_width(self):
+        def of(name, width):
+            area = ways.Area(name, 1, width=width)
+            return ways.AreaWays(area, [((0, 0), (20, 0))], [], (2, 0))
+
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "heights.bin"
+            source.write_bytes(b"")
+            text = ways.streets_ron([of("wide", ways.FULL), of("thin", ways.Width(2))], [source])
+        wide, thin = text.split('name: "thin"')
+        self.assertNotIn("half_width:", wide.split('name: "wide"')[1])
+        self.assertIn("half_width: 2,", thin)
+
+    def test_areas_whose_people_could_meet_are_refused(self):
+        def of(name, south):
+            return ways.AreaWays(ways.Area(name, 1), [((0, south), (20, south))], [], (2, 0))
+
+        apart = ways.LEAST_BETWEEN_AREAS
+        ways.keep_apart([of("one", 0), of("other", apart)])
+        with self.assertRaisesRegex(ways.CannotFindWays, "one and other are too near"):
+            ways.keep_apart([of("one", 0), of("other", apart - 1)])
+
+
+class StoneTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def test_a_cell_is_blocked_without_a_floor_at_a_post_and_in_deep_water(self):
+        # The floor ends at east 24, a post stands in the cell (10, 10), and three cells of the
+        # row 5 lie under water.
+        faces = floor(0, 0, 24, TILE) + wall((10.5, 10.0), (10.5, 11.0))
+        stone = write_tiles(self.folder, {(0, 0): faces}, [(5, 3, 3)])
+        land = level_land(TILE, TILE)
+        land.heights_cm[20, 28] = ways.MISSING
+        blocked = stone.blocked(land, (0, 0, TILE - 1, TILE - 1))
+        for east, south, is_blocked in (
+            (10, 10, True),
+            (8, 10, False),
+            (27, 20, True),
+            (28, 20, False),
+            (22, 20, False),
+            (3, 5, True),
+            (5, 5, True),
+            (6, 5, False),
+        ):
+            with self.subTest(cell=(east, south)):
+                self.assertEqual(bool(blocked[south, east]), is_blocked)
+
+    def test_only_the_edge_of_blocked_ground_becomes_things(self):
+        blocked = np.zeros((5, 5), bool)
+        blocked[1:4, 1:4] = True
+        circles = ways.stone_circles(blocked, level_land(5, 5))
+        self.assertEqual(len(circles), 8)
+        self.assertNotIn((2.5, 2.5), [(one.east, one.south) for one in circles])
+
+    def test_ways_on_stone_keep_off_it_and_name_it_as_things(self):
+        # A wall across the whole ground that the walk map does not know of.
+        cells = [(east, south) for east in (0, 1) for south in (0, 1)]
+        faces = {
+            (east, south): floor(east * TILE, south * TILE, (east + 1) * TILE, (south + 1) * TILE)
+            for east, south in cells
+        }
+        for east in (0, 1):
+            faces[(east, 1)] += wall((east * TILE, 40.5), ((east + 1) * TILE, 40.5))
+        stone = write_tiles(self.folder, faces)
+        area = ways.Area("the yard", 1, (0, 0, 63, 63), width=ways.Width(2), on_stone=True)
+        (found,) = ways.find_ways(level_land(64, 64), [], (area,), stone)
+        for (_, north), (_, south) in found.runs:
+            self.assertFalse(north - 2 <= 40 <= south + 2, found.runs)
+        self.assertGreater(len(found.in_the_way), 0)
+
+    def test_an_area_on_stone_without_walking_tiles_is_an_error(self):
+        area = ways.Area("the yard", 1, (0, 0, 39, 39), on_stone=True)
+        with self.assertRaisesRegex(ways.CannotFindWays, "the yard"):
+            ways.find_ways(level_land(40, 40), [], (area,))
+
+
+class GameSiteTests(unittest.TestCase):
+    PLACE = ways.Place((30, 30), (30, 39), ways.PARTY_REACH)
+
+    def carries(self, land, circles=()):
+        seen = ways.Site.of(land, list(circles))
+        site = ways.GameSite(land, seen.circles, seen.width, seen.open, seen.footings)
+        return site.carries(self.PLACE)
+
+    def test_open_level_ground_carries_a_place(self):
+        self.assertTrue(self.carries(level_land(60, 60)))
+
+    def test_a_place_must_be_level_to_its_reach(self):
+        for rise, is_carried in ((ways.LEVEL_CM, True), (ways.LEVEL_CM + 1, False)):
+            with self.subTest(rise=rise):
+                land = level_land(60, 60)
+                # Two steps that a person can take, both under the waiting party.
+                land.heights_cm[39:, :] = rise // 2
+                land.heights_cm[42:, :] = rise
+                self.assertEqual(self.carries(land), is_carried)
+
+    def test_the_way_in_is_supported_to_the_side_without_a_step(self):
+        land = level_land(60, 60)
+        land.heights_cm[33, 35] = ways.MAX_STEP_CM + 1
+        self.assertFalse(self.carries(land))
+
+    def test_nothing_may_reach_into_the_way_in(self):
+        land = level_land(60, 60)
+        self.assertFalse(self.carries(land, [ways.Circle(35.0, 33.0, 1.0)]))
+        self.assertTrue(self.carries(land, [ways.Circle(36.0, 33.0, 1.0)]))
+
+    def test_a_step_is_also_seen_across_a_corner(self):
+        for corner in ((1, 1), (1, 0)):
+            with self.subTest(corner=corner):
+                heights = np.zeros((2, 2), np.int32)
+                heights[0, 1 - corner[1]] = -20
+                heights[corner] = 20
+                self.assertTrue(ways.has_a_step(heights))
+        self.assertFalse(ways.has_a_step(np.full((2, 2), 5, np.int32)))
+
+    def test_only_it_asks_for_places_at_all_dead_ends_at_once(self):
+        narrow = ways.Width(2)
+        net = [ways.Line(0, 2, 10, 50, narrow)]
+        # Ground just as wide as the way: nobody can wait at either end.
+        seen = ways.Site.of(level_land(5, 60), [], narrow)
+        game = ways.GameSite(seen.ground, seen.circles, narrow, seen.open, seen.footings)
+        self.assertTrue(seen.has_room_for_all(net))
+        self.assertFalse(game.has_room_for_all(net))
 
 
 class ProgramTests(unittest.TestCase):

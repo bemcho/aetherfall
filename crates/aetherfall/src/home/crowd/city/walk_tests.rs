@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     super::{Area, Berth, BerthSize, Point, Stop, Streets, distance, off_path_m},
-    CITY_NORTH_WEST, WaysError,
+    CITY_NORTH_WEST, HALF_WIDTH_M, WaysError,
     areas::{self, AreaPlan},
     benches::Benches,
     berths, city_areas, proven_areas, proven_lanes, proven_ways, stair,
@@ -535,7 +535,7 @@ fn people_sit_on_the_benches_of_a_flat_map_and_keep_their_rules() {
     let table = builtin_table();
     let (grid, origin) = square_map(|_| false);
     let residents = with_visits(100);
-    let lanes = proven_lanes(&grid, origin, &square_runs()).unwrap();
+    let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
     let streets = with_places(&grid, origin, lanes, &residents.berth, &Benches::shipped()).unwrap();
     let life = StreetLife::on(&table, vec![Area::whole(streets)], &residents)
         .expect("room for every party");
@@ -669,6 +669,12 @@ fn every_shipped_area_has_its_people_in_the_installed_city() {
     }
     let residents = ResidentRules::shipped();
     let life = StreetLife::on(&table, areas_on(&table), &residents).expect("people in the city");
+    let totals = life.headcount();
+    say(&format!(
+        "Home life: people {} dogs {} groups {}",
+        totals.people, totals.dogs, totals.groups
+    ));
+    assert_eq!(totals.people, 141);
     let mut people: BTreeMap<&str, u16> = BTreeMap::new();
     for walker in life.walkers().filter(|walker| walker.role != Role::Dog) {
         *people.entry(life.area_of(walker.id)).or_default() += 1;
@@ -960,7 +966,13 @@ fn the_ways_were_made_from_the_installed_citys_ground_and_gardens() {
         return;
     };
     let gardens = city.with_file_name("gardens");
-    for path in [city.join("heights.bin"), gardens.join("garden-layout.json")] {
+    let cells = city.with_file_name("walk").join("cells");
+    for path in [
+        city.join("heights.bin"),
+        gardens.join("garden-layout.json"),
+        cells.join("cells.json"),
+        cells.join("deep.water"),
+    ] {
         let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
         let name = path.file_name().expect("a file").to_string_lossy();
         let source = format!("// {name} {:x}", Sha256::digest(&bytes));

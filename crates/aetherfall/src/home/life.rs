@@ -22,6 +22,8 @@ mod tests_give_way;
 mod tests_steps;
 #[path = "life/track.rs"]
 mod track;
+#[path = "life/visits.rs"]
+pub(super) mod visits;
 
 #[cfg(test)]
 pub(in crate::home) use self::tests_steps::city_table;
@@ -139,7 +141,6 @@ pub struct Walker {
     pub gait_offset: f32,
 }
 
-#[allow(dead_code, reason = "LIFE-06 routes the visits through the doors")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     Walk,
@@ -148,10 +149,10 @@ pub enum Activity {
     Play,
     /// On a bench.
     Sit,
-    /// For the last companion, at a junction.
+    /// Waiting for a companion or for the way to clear.
     Wait,
     Enter,
-    /// Never shown.
+    /// Pausing within a room.
     Inside,
     Exit,
 }
@@ -2366,6 +2367,7 @@ pub struct StreetLife {
     areas: Vec<AreaLife>,
     /// Of how many people the number to show is said.
     counted_of: u16,
+    visits: visits::HouseVisits,
 }
 
 impl StreetLife {
@@ -2406,6 +2408,7 @@ impl StreetLife {
         match without_room {
             Some(error) if settled.is_empty() => Err(error),
             _ => Ok(Self {
+                visits: visits::HouseVisits::on(table, &settled),
                 areas: settled,
                 counted_of: residents.people,
             }),
