@@ -20,7 +20,7 @@ use super::{
         BOARD_MEASURES, BoardCause, BoardValue, HomeHud, HudState, fly, sync_board, sync_text,
         update_hud_state, write_text,
     },
-    hud_model::{Alert, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
+    hud_model::{Alert, AlertKind, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
     layout::Place,
     text::{HomeText, faction_name, measure_name},
 };
@@ -177,7 +177,7 @@ pub(crate) fn add(app: &mut App) {
 }
 
 /// Fill the alert list from the frame's events, one home step at a time: a step's events decide
-/// where its alerts stand.
+/// where its alerts stand. A named use answers the alert that asked for it.
 fn collect_alerts(
     mut events: MessageReader<HomeEventMsg>,
     game: Res<HomeGame>,
@@ -193,6 +193,9 @@ fn collect_alerts(
             step.push(next.event.clone());
         }
         for event in step.iter() {
+            if matches!(event, HomeEvent::QuietSayNamed { .. }) {
+                take_the_answered_quiet_say(&mut alerts.0, &look.text);
+            }
             if let Some(alert) = alert_for(
                 event,
                 &step,
@@ -208,6 +211,26 @@ fn collect_alerts(
         }
         step.clear();
     }
+}
+
+/// Takes the oldest "A finding waits for its use" off the list: findings are named in the order
+/// they asked.
+fn take_the_answered_quiet_say(alerts: &mut Alerts, text: &HomeText) {
+    let answered = alerts
+        .list()
+        .iter()
+        .rposition(|alert| asks_for_a_use(alert, text));
+    if let Some(index) = answered {
+        alerts.take(index);
+    }
+}
+
+fn asks_for_a_use(alert: &Alert, text: &HomeText) -> bool {
+    alert.kind == AlertKind::Prompt
+        && alert.text
+            == text
+                .line("alerts.prompt.quiet_say")
+                .replace("{d}", &alert.day.to_string())
 }
 
 /// Tab shows the next alert and flies to it, leaving the alert in the list.
@@ -820,9 +843,11 @@ fn sync_place_lines(state: Res<HudState>, mut labels: Query<(&PlaceLine, &mut Te
 
 #[cfg(test)]
 mod tests {
+    use af_cards::use_row::Area;
     use af_home::{
-        command::HomeEvent,
+        command::{HomeEvent, Prompt},
         ids::{BenchId, PlotId},
+        sim::HomeSim,
         testkit::{Staged, staged},
     };
     use bevy::{ecs::message::MessageCursor, input::ButtonState};
@@ -830,7 +855,9 @@ mod tests {
     use super::*;
     use crate::{
         home::{
-            KeyHint, home_app_mounting,
+            KeyHint,
+            cards::card_homes::quiet_say_sim,
+            home_app_mounting,
             hud::{add_hud, fly_line, fly_to},
             input::isolate_walk_events,
             layout::builtin_table,
@@ -849,7 +876,11 @@ mod tests {
     }
 
     fn alert_app(which: Staged) -> App {
-        home_app_mounting(staged(which), |app| {
+        alert_app_on(staged(which))
+    }
+
+    fn alert_app_on(sim: HomeSim) -> App {
+        home_app_mounting(sim, |app| {
             isolate_walk_events(app);
             add_hud(app);
         })
@@ -1080,6 +1111,45 @@ mod tests {
                 (1, Some(Place::Plot(PlotId(0)))),
             ]
         );
+    }
+
+    fn alert_words(app: &App) -> Vec<String> {
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        alerts.iter().map(|alert| alert.text.clone()).collect()
+    }
+
+    #[test]
+    fn naming_the_use_takes_its_alert_off_the_bar_and_leaves_the_others() {
+        let mut app = alert_app_on(quiet_say_sim());
+        app.update();
+        let sim = &app.world().resource::<HomeGame>().sim;
+        let (tick, asked) = (sim.tick(), sim.ledger().prompts[0].clone());
+        assert!(matches!(asked, Prompt::QuietSay { .. }));
+        for event in [
+            HomeEvent::ShelfBuilt { plot: PlotId(0) },
+            HomeEvent::PromptOpened(asked),
+        ] {
+            app.world_mut().write_message(HomeEventMsg { tick, event });
+        }
+        app.update();
+        app.update();
+        let before = alert_words(&app);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0], "A finding waits for its use, day 26");
+
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::NameQuietArea { area: Area::War });
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let quiet_says = &app.world().resource::<HomeGame>().sim.ledger().quiet_says;
+        assert_eq!(quiet_says.len(), 1, "the use is named");
+        assert_eq!(alert_words(&app), before[1..]);
+        assert_eq!(count::<AlertButton>(&mut app), 1);
+        assert_eq!(texts::<NotificationText>(&mut app), before[1..]);
     }
 
     #[test]
