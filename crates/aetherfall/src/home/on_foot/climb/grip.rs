@@ -149,6 +149,21 @@ impl ArmReach {
         self.palm_range(gap, 0.).map(|(_, high)| high)
     }
 
+    fn arm_clear(
+        self,
+        stone: &Stone,
+        shoulders: Vec3,
+        forward: Vec3,
+        sign: f32,
+        palm: Vec3,
+        rules: &WalkRules,
+    ) -> bool {
+        let m = |v| rules.scale.metres(v);
+        let shoulder = shoulders + Vec3::Y.cross(forward) * m(sign * self.half_m);
+        let wrist = palm - forward * m(FIRST_PALM_M + WRIST_BEHIND_M) + Vec3::Y * m(self.glove_m);
+        stone.ball_way(shoulder, wrist, m(0.025)) >= 1.
+    }
+
     /// Look first along the shoulder, then inward and outward by half a
     /// palm. A candidate needs a shelf under both sides of the glove and
     /// enough arm left after the sideways reach to reach it vertically.
@@ -200,6 +215,9 @@ impl ArmReach {
                 self.palm_range(stretch, offset)
                     .is_some_and(|(_, up)| at.y <= feet.y + m(up))
             };
+            // A wall behind a narrow cap can support the whole glove but
+            // block the forearm. Keep the cap for sideways refinement then.
+            let shoulders = feet + Vec3::Y * m(self.shoulder_m);
             let (at, depth) = palm(
                 stone,
                 face.with_y(feet.y),
@@ -207,7 +225,12 @@ impl ArmReach {
                 (low, high),
                 sign,
                 rules,
-                |at, depth| reachable(at, depth) && support(at) == [true, true],
+                |at, depth| {
+                    reachable(at, depth)
+                        && support(at) == [true, true]
+                        && (depth <= FIRST_PALM_M
+                            || self.arm_clear(stone, shoulders, forward, sign, at, rules))
+                },
             )?;
             if !reachable(at, depth) {
                 return None;
@@ -482,10 +505,7 @@ impl Climb {
         }
         let clear_arms = |shoulders: Vec3| {
             for (sign, palm) in [(1., left), (-1., right)] {
-                let shoulder = shoulders + lateral * m(sign * reach.half_m);
-                let wrist =
-                    palm - forward * m(FIRST_PALM_M + WRIST_BEHIND_M) + Vec3::Y * m(reach.glove_m);
-                if stone.ball_way(shoulder, wrist, m(0.025)) < 1. {
+                if !reach.arm_clear(stone, shoulders, forward, sign, palm, rules) {
                     return refuse(|| Refusal::ArmThroughStone { side: sign });
                 }
             }
