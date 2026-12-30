@@ -518,6 +518,9 @@ pub(super) fn pose(
             cycles,
             eased(for_s, left_s),
         ),
+        Gait::OnPaws { strides, share } => {
+            over_rest(Clip::Walk, (cycles + strides).rem_euclid(CYCLE_S), share)
+        }
         Gait::Follows => {
             let (clip, at_s) = following(role, state, cycles, seconds, reduced);
             alone(clip, at_s)
@@ -1308,6 +1311,21 @@ mod tests {
             (walk.clip, walk.seconds, walk.share),
             (Clip::Walk, 0.25, 0.75)
         );
+    }
+
+    #[test]
+    fn a_dog_steps_past_or_short_of_its_way_and_eases_between_walk_and_rest() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        for (strides, phase) in [(0.5, 0.75), (-0.5, 0.75), (1.0, 0.25)] {
+            state.gait = Gait::OnPaws {
+                strides,
+                share: 0.25,
+            };
+            assert_eq!(
+                pose(Role::Dog, &state, 3.25, 0.0, false),
+                over_rest(Clip::Walk, phase, 0.25)
+            );
+        }
     }
 
     #[test]
