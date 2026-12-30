@@ -548,7 +548,8 @@ impl Fall {
         let space = self.terrain.space;
         let world = self.app.world_mut();
         let supported = self.body.support(world);
-        self.drive.step(world, intent, supported, STEP);
+        self.drive
+            .step(world, &self.body.rig, intent, supported, STEP);
         let mut impact = None;
         for _ in 0..CONTACTS_PER_STEP {
             self.app.update();
