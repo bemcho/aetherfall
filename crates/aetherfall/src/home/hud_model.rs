@@ -25,10 +25,11 @@ use af_home::{
     data::{HomeData, ShelfRules},
     docket::{CovenantView, PegMark, projected_end},
     ids::{BenchId, PlotId, ProjectId},
-    ledger::{Bench, DiscoveryState, HomeState, Job, Ledger, Project},
+    ledger::{Bench, DiscoveryState, HomeState, Job, Ledger, Project, TrialManner},
     measures::cause_of,
     sim::HomeSim,
     time::Day,
+    trial::manner_of,
 };
 use af_sim::{
     fixed::{Aether60, PerMille},
@@ -603,6 +604,7 @@ pub enum AlertKind {
     BenchFree,
     ShelfBuilt,
     Echo,
+    OpenTrial,
 }
 
 impl AlertKind {
@@ -614,6 +616,7 @@ impl AlertKind {
             Self::BenchFree => "bench_free",
             Self::ShelfBuilt => "shelf_built",
             Self::Echo => "echo",
+            Self::OpenTrial => "open_trial",
         }
     }
 }
@@ -718,6 +721,9 @@ pub fn alert_for(
             day,
         }),
         HomeEvent::EchoFired => Some(echo_alert(day, data, text)),
+        HomeEvent::TrustMoved { faction, delta } if proves_an_open_trial(step, ledger) => {
+            Some(open_trial_alert(*faction, *delta, day, text))
+        }
         // Each milestone that appends a `HomeEvent` variant adds its arm here (HOME 3.14).
         HomeEvent::Refused { .. }
         | HomeEvent::DayBegan { .. }
@@ -745,7 +751,8 @@ pub fn alert_for(
         | HomeEvent::BenchAway { .. }
         | HomeEvent::BenchBack { .. }
         // The card's alert comes from its `PromptOpened`.
-        | HomeEvent::QuietSayNamed { .. } => None,
+        | HomeEvent::QuietSayNamed { .. }
+        | HomeEvent::TrialChosen { .. } => None,
     }
 }
 
@@ -762,6 +769,31 @@ fn echo_alert(day: Day, data: &HomeData, text: &HomeText) -> Alert {
         kind: AlertKind::Echo,
         text: words,
         place: Some(Place::WeighHouse),
+        day,
+    }
+}
+
+/// The proof of a finding whose Trial was open is the one step that moves Trust with a proof.
+fn proves_an_open_trial(step: &[HomeEvent], ledger: &Ledger) -> bool {
+    step.iter().any(|event| match event {
+        HomeEvent::ProjectDone {
+            job: Job::Research { discovery },
+            ..
+        } => manner_of(ledger, discovery) == TrialManner::Open,
+        _ => false,
+    })
+}
+
+fn open_trial_alert(faction: Faction, delta: i32, day: Day, text: &HomeText) -> Alert {
+    let words = text
+        .line("alerts.open_trial")
+        .replace("{faction}", faction_name(faction, text))
+        .replace("{delta}", &signed(delta.into()))
+        .replace("{d}", &day.to_string());
+    Alert {
+        kind: AlertKind::OpenTrial,
+        text: words,
+        place: None,
         day,
     }
 }
@@ -808,7 +840,14 @@ fn prompt_parts<'a>(
         Prompt::FreeUse => ("free_use", Some(Place::CovenantLamp), None),
         Prompt::Event { id } => ("event", Some(event_place(id, layout)), Some(id.as_str())),
         Prompt::Leads { project } => ("leads", project_hall(ledger, *project), None),
-        Prompt::QuietSay { .. } => ("quiet_say", Some(Place::WeighHouse), None),
+        Prompt::QuietSay { discovery } => {
+            let key = match manner_of(ledger, discovery) {
+                TrialManner::Open => "quiet_say_bid",
+                TrialManner::Closed => "quiet_say",
+            };
+            (key, Some(Place::WeighHouse), None)
+        }
+        Prompt::Trial { discovery } => ("trial", research_hall(ledger, discovery), None),
     };
     Some(parts)
 }
@@ -828,6 +867,18 @@ fn project_hall(ledger: &Ledger, project: ProjectId) -> Option<Place> {
         .get(&project)
         .unwrap_or_else(|| panic!("ledger: projects: missing {project:?}"));
     worked.bench.map(Place::BenchHall)
+}
+
+/// The hall of the Bench that works on `discovery`; none while its research is stopped.
+pub(super) fn research_hall(ledger: &Ledger, discovery: &str) -> Option<Place> {
+    let works_on_it =
+        |job: &Job| matches!(job, Job::Research { discovery: worked } if worked == discovery);
+    ledger
+        .projects
+        .values()
+        .find(|project| works_on_it(&project.job))
+        .and_then(|project| project.bench)
+        .map(Place::BenchHall)
 }
 
 /// The Bench that earned a finished job: the step credits it just before it completes (HOME 3.6).

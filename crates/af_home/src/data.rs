@@ -307,6 +307,7 @@ impl HomeData {
         data.free_use.validate()?;
         data.covenant.validate()?;
         data.quiet_say.validate()?;
+        data.trust.open_trial.validate()?;
         data.echo.validate(&data.mark)?;
         data.lit_boxes.validate()?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
@@ -851,6 +852,27 @@ pub struct TrustRules {
     pub wary: Vec<(Faction, Area)>,
     /// Paid at lamp-out to each faction that did not hold the use first (V2 L1975).
     pub kept_covenant: i32,
+    pub open_trial: OpenTrialRules,
+}
+
+/// The Trust an open Trial earns at its topic's proof, and with whom.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenTrialRules {
+    pub faction: Faction,
+    pub trust: i32,
+}
+
+impl OpenTrialRules {
+    fn validate(&self) -> Result<(), HomeDataError> {
+        if self.trust < 0 {
+            return Err(HomeDataError::new(
+                "trust.open_trial.trust",
+                "expected a nonnegative Trust",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A finding that no Weighing takes is settled with no battle: a Quiet Say (V2 L402).
@@ -1251,6 +1273,10 @@ mod tests {
     fn home_data_holds_the_aims_and_the_kept_covenant_trust() {
         let d = HomeData::builtin().unwrap();
         assert_eq!(d.trust.kept_covenant, 1); // V2 L1975, owner call F2
+        assert_eq!(
+            (d.trust.open_trial.faction, d.trust.open_trial.trust),
+            (Faction::Ironcrown, 1)
+        ); // owner 30/12/2026
         assert_eq!(
             (d.aims.hearth, d.aims.guard, d.aims.purse_aether),
             (58, 60, 800)

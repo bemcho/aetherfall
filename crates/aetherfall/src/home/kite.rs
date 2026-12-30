@@ -87,6 +87,7 @@ mod tests {
     use af_cards::testkit::test_pack;
     use af_home::{
         ids::ProjectId,
+        ledger::TrialManner,
         sim::HomeSim,
         testkit::{home, run_to_tick, start_day1},
         time::dawn_of,
@@ -213,6 +214,12 @@ mod tests {
         assert!(world.query::<&Mesh3d>().iter(world).next().is_none());
     }
 
+    /// How Long Count's Trial was held, once that is settled.
+    fn long_count_manner(app: &App) -> Option<TrialManner> {
+        let ledger = app.world().resource::<HomeGame>().sim.ledger();
+        ledger.trial_manners.get("PLA-2c").copied()
+    }
+
     #[test]
     fn long_count_trial_tracks_until_dawn_without_meshes() {
         let mut sim = home();
@@ -224,10 +231,16 @@ mod tests {
 
         reach_tick(&mut app, 961);
         assert_trial_state(&mut app, true);
+
+        // The Trial asks whether it is open to all, and pauses the clock for the answer (H3).
+        assert_eq!(app.world().resource::<HomeGame>().speed, HomeSpeed::Paused);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
         reach_tick(&mut app, 1_200);
         assert_trial_state(&mut app, true);
+        assert_eq!(long_count_manner(&app), None);
         reach_tick(&mut app, 1_201);
         assert_trial_state(&mut app, false);
+        assert_eq!(long_count_manner(&app), Some(TrialManner::Closed));
     }
 
     #[test]

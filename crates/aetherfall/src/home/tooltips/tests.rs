@@ -38,6 +38,7 @@ use crate::{
         time_buttons::TimeButton,
         travel::ResultCard,
         tree_wall::TreeWallOpen,
+        trial_card::trial_homes::trial_sim,
     },
     pause::MatchPhase,
     scene::HomeCover,
@@ -219,6 +220,15 @@ fn every_control_of_an_open_card_has_words() {
     stand(&mut app, staged_at(dawn_of(11)));
     app.world_mut().write_message(OpenTenderCard);
     settle(&mut app);
+
+    assert_eq!(speechless(&mut app), Vec::<String>::new());
+}
+
+#[test]
+fn every_control_of_a_trial_has_words() {
+    let scratch = Scratch::new("tooltips-trial");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, trial_sim());
 
     assert_eq!(speechless(&mut app), Vec::<String>::new());
 }

@@ -13,7 +13,7 @@ use crate::{
     sim::starting_discoveries,
     time::dawn_of,
 };
-use std::fmt::Display;
+use std::{collections::BTreeSet, fmt::Display};
 
 /// `state` is one that a Month can stand at, whatever rules it was saved under. A damaged save file
 /// may hold any other.
@@ -23,6 +23,7 @@ use std::fmt::Display;
 pub(crate) fn check_state(state: &HomeState, data: &HomeData) -> Result<(), String> {
     check_clock(state, data)?;
     check_names(&state.ledger, data)?;
+    check_the_trials(&state.ledger, data)?;
     check_the_projects_at_work(&state.ledger)
 }
 
@@ -88,6 +89,31 @@ fn check_names(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
     refuse_missing("Plot", plot.map(|id| shown_number(id.0)))
 }
 
+/// Only a research topic's Trial asks how it is held, and it is asked or answered, never both.
+fn check_the_trials(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for discovery in trials_asked(ledger).chain(ledger.trial_manners.keys()) {
+        if data.jobs.research.topic(discovery).is_none() {
+            return Err(format!(
+                "the save holds a Trial of discovery {discovery}, which this game's Month does not research"
+            ));
+        }
+        if !seen.insert(discovery) {
+            return Err(format!(
+                "the save holds the Trial of discovery {discovery} more than once"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn trials_asked(ledger: &Ledger) -> impl Iterator<Item = &String> {
+    ledger.prompts.iter().filter_map(|prompt| match prompt {
+        Prompt::Trial { discovery } => Some(discovery),
+        _ => None,
+    })
+}
+
 /// A Bench is at work on a project of the save's own.
 fn check_the_projects_at_work(ledger: &Ledger) -> Result<(), String> {
     let mut at_work = ledger
@@ -128,7 +154,7 @@ fn discoveries_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
     let covenanted = ledger.covenant.iter().map(|covenant| &covenant.discovery);
     let tendered = tenders(ledger).map(|tender| &tender.discovery);
     let settled = ledger.quiet_says.iter().map(|quiet| &quiet.discovery);
-    let asked_for = ledger.prompts.iter().filter_map(|prompt| match prompt {
+    let quiet_cards = ledger.prompts.iter().filter_map(|prompt| match prompt {
         Prompt::QuietSay { discovery } => Some(discovery),
         _ => None,
     });
@@ -139,7 +165,9 @@ fn discoveries_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
         .chain(covenanted)
         .chain(tendered)
         .chain(settled)
-        .chain(asked_for)
+        .chain(quiet_cards)
+        .chain(trials_asked(ledger))
+        .chain(ledger.trial_manners.keys())
 }
 
 fn uses_named(ledger: &Ledger) -> impl Iterator<Item = String> {
@@ -343,7 +371,7 @@ mod tests {
         command::Prompt,
         data::HomeData,
         ids::{BenchId, PlotId, ProjectId},
-        ledger::{Ledger, QuietSay, Shelf},
+        ledger::{Ledger, QuietSay, Shelf, TrialManner},
         save::SaveFile,
         sim::{HomeSetupError, HomeSim},
         testkit,
@@ -405,7 +433,7 @@ mod tests {
     #[test]
     fn a_save_naming_what_does_not_exist_is_refused_under_any_rules() {
         type Damage = fn(&mut Ledger);
-        let damages: [(Damage, &str); 5] = [
+        let damages: [(Damage, &str); 7] = [
             (
                 |ledger| ledger.benches[1].project = Some(ProjectId(99)),
                 "the save has Bench 2 at work on project 99, which it does not hold",
@@ -439,9 +467,26 @@ mod tests {
                         area: Area::War,
                         use_id: "PLA-2d.Horizon".into(),
                         day: 1,
+                        bid: None,
                     });
                 },
                 "the save holds use PLA-2d.Horizon, which this game does not have",
+            ),
+            (
+                |ledger| {
+                    ledger.prompts.push(Prompt::Trial {
+                        discovery: "PLA-9z".into(),
+                    });
+                },
+                "the save holds discovery PLA-9z, which this game does not have",
+            ),
+            (
+                |ledger| {
+                    ledger
+                        .trial_manners
+                        .insert("PLA-9z".into(), TrialManner::Open);
+                },
+                "the save holds discovery PLA-9z, which this game does not have",
             ),
         ];
         for (damage, refused) in damages {
@@ -450,6 +495,52 @@ mod tests {
             assert_eq!(refusal(save.clone()), refused);
             save.data_hash ^= 1;
             assert_eq!(refusal(save), refused, "under earlier rules");
+        }
+    }
+
+    fn ask_the_trial_of(ledger: &mut Ledger, discovery: &str) {
+        let discovery = discovery.to_owned();
+        ledger.prompts.push(Prompt::Trial { discovery });
+    }
+
+    fn answer_the_trial_of(ledger: &mut Ledger, discovery: &str) {
+        let manners = &mut ledger.trial_manners;
+        manners.insert(discovery.to_owned(), TrialManner::Open);
+    }
+
+    #[test]
+    fn a_trial_of_a_discovery_that_is_no_research_topic_is_refused() {
+        for hold in [ask_the_trial_of, answer_the_trial_of] {
+            let mut save = testkit::home().save();
+            hold(&mut save.state.ledger, "PLA-2b");
+            let refused = "the save holds a Trial of discovery PLA-2b, which this game's Month does not research";
+            assert_eq!(refusal(save.clone()), refused);
+            save.data_hash ^= 1;
+            assert_eq!(refusal(save), refused, "under earlier rules");
+        }
+    }
+
+    #[test]
+    fn a_trial_held_twice_is_refused() {
+        for again in [ask_the_trial_of, answer_the_trial_of] {
+            let mut save = testkit::home().save();
+            ask_the_trial_of(&mut save.state.ledger, "PLA-2c");
+            again(&mut save.state.ledger, "PLA-2c");
+            assert_eq!(
+                refusal(save),
+                "the save holds the Trial of discovery PLA-2c more than once"
+            );
+        }
+    }
+
+    #[test]
+    fn a_topics_trial_loads_asked_or_answered_and_so_do_two_topics_at_once() {
+        for hold in [ask_the_trial_of, answer_the_trial_of] {
+            let mut save = testkit::home().save();
+            hold(&mut save.state.ledger, "PLA-2c");
+            ask_the_trial_of(&mut save.state.ledger, "PLA-2d");
+            let kept = save.state.ledger.clone();
+            assert_eq!(load(save).unwrap().ledger(), &kept);
         }
     }
 

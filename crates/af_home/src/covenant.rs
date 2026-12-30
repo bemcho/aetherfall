@@ -6,11 +6,12 @@ use crate::{
     data::{CovenantRules, FreeUseRules, HomeData, MarkRules, TrustRules, WeighRules},
     ledger::{
         BuiltUse, Covenant, DiscoveryState, EchoState, HomeState, Job, Ledger, QuietSay, Rider,
-        TallyLine, Weighing,
+        TallyLine, TrialManner, Weighing,
     },
     measures::{self, BuildFrom, Cause, TrustReason},
     purse,
     tender::{self, TenderOption},
+    trial,
     weighing::{ResultName, WeighingReport, aether_home, dissent_to, notes_earned},
 };
 use af_cards::use_row::{Area, Discount, DiscountTarget, Effect, Field, Measure, Use};
@@ -573,6 +574,32 @@ pub fn quiet_options(state: &HomeState, data: &HomeData) -> Vec<TenderOption> {
         .unwrap_or_default()
 }
 
+/// The rival's bid for a finding that no Weighing takes: `aether` if it is first used for `area`,
+/// and nothing for any other use (owner 30/12/2026).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct QuietBid {
+    pub faction: Faction,
+    pub area: Area,
+    pub aether: i32,
+}
+
+/// The bid an open Trial of `discovery` has drawn; none after a closed one.
+pub fn quiet_bid(ledger: &Ledger, data: &HomeData, discovery: &str) -> Option<QuietBid> {
+    match trial::manner_of(ledger, discovery) {
+        TrialManner::Open => bid_after_an_open_trial(data, discovery),
+        TrialManner::Closed => None,
+    }
+}
+
+/// The bid that opening the Trial of `discovery` would draw; none for one that is no topic.
+pub fn bid_after_an_open_trial(data: &HomeData, discovery: &str) -> Option<QuietBid> {
+    data.jobs.research.topic(discovery).map(|topic| QuietBid {
+        faction: data.tender.rival,
+        area: topic.rival_names,
+        aether: data.quiet_say.aether,
+    })
+}
+
 /// The quiet Say that naming `area` today would make: `NotOffered` with no card open, or for an
 /// area its finding has no use for.
 fn quiet_say_naming(
@@ -589,6 +616,7 @@ fn quiet_say_naming(
         area,
         use_id: row.id.clone(),
         day: state.ledger.day,
+        bid: quiet_bid(&state.ledger, data, discovery).map(|bid| bid.area),
     })
 }
 
@@ -602,7 +630,8 @@ pub(crate) fn check_quiet_say(
 }
 
 /// A Quiet Say (V2 L402, L1975, L2055): the named use is built at its full Say gains and the
-/// dividend is paid, once. No Trust moves and nobody holds the Say.
+/// dividend is paid, once, unless the use refuses the rival's bid. No Trust moves and nobody holds
+/// the Say.
 pub(crate) fn name_quiet_area(
     state: &mut HomeState,
     data: &HomeData,
@@ -618,7 +647,9 @@ pub(crate) fn name_quiet_area(
     build_by_say(state, events, &quiet.discovery, &quiet.use_id);
     move_board_for(state, data, events, &quiet.use_id, BuildFrom::Say);
     set_mark_of(state, data, events, &quiet.use_id);
-    pay_quiet_dividend(state, data, events);
+    if !quiet.refuses_the_bid() {
+        pay_quiet_dividend(state, data, events);
+    }
     Ok(())
 }
 
@@ -2068,7 +2099,8 @@ mod tests {
                 discovery: SALT.into(),
                 area: Area::War,
                 use_id: "PLA-2d.War".into(),
-                day: 26
+                day: 26,
+                bid: None,
             }]
         );
         assert!(!sim.blocked());

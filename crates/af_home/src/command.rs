@@ -1,7 +1,7 @@
 use crate::{
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
-    ledger::Job,
+    ledger::{Job, TrialManner},
     measures::{BuildFrom, CauseLine},
     time::{Day, HomeTick},
     weighing::{ResultName, WeighingReport},
@@ -52,6 +52,11 @@ pub enum HomeAction {
     NameQuietArea {
         area: Area,
     },
+    /// How the Trial of `discovery` is held, while its card is open.
+    ChooseTrial {
+        discovery: String,
+        manner: TrialManner,
+    },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -71,6 +76,10 @@ pub enum Prompt {
     Close,
     /// A finding the Weighing does not take asks what it is used for.
     QuietSay {
+        discovery: String,
+    },
+    /// A research topic's Trial asks whether it is open to all. The clock runs on.
+    Trial {
         discovery: String,
     },
 }
@@ -100,6 +109,9 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         HomeAction::CloseMonth => *prompt == Prompt::Close,
         HomeAction::NameQuietArea { .. } => matches!(prompt, Prompt::QuietSay { .. }),
         HomeAction::PickLead { .. } => matches!(prompt, Prompt::Leads { .. }),
+        HomeAction::ChooseTrial { discovery, .. } => {
+            matches!(prompt, Prompt::Trial { discovery: open } if open == discovery)
+        }
         HomeAction::AnswerEvent { id, .. } => {
             matches!(prompt, Prompt::Event { id: open } if open == id)
         }
@@ -236,5 +248,11 @@ pub enum HomeEvent {
     QuietSayNamed {
         discovery: String,
         area: Area,
+    },
+    // H3: the choice at a topic's Trial; its card opens with `PromptOpened`.
+    TrialChosen {
+        discovery: String,
+        manner: TrialManner,
+        by_default: bool,
     },
 }
