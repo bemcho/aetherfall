@@ -51,10 +51,6 @@ impl Shoves {
         }
     }
 
-    pub fn piece(&self) -> Piece {
-        self.piece
-    }
-
     /// What the riders do at `clock_s` to keep it moving.
     pub fn keep_up(&mut self, equipment: &mut impl Equipment, clock_s: f32) {
         let speed_rad_s = equipment.speed_rad_s(self.piece);

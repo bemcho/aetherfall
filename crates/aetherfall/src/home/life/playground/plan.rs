@@ -171,7 +171,7 @@ impl PlayPlace {
     }
 
     /// The way of the crew's number `index` from its gate to `place`, where it gets on.
-    pub fn from_gate(&self, index: usize, place: Point) -> Vec<Point> {
+    pub fn way_from_gate(&self, index: usize, place: Point) -> Vec<Point> {
         let gate = self.gate(index);
         match self {
             Self::Swings(seats) | Self::Seesaw(seats) => {
@@ -191,15 +191,15 @@ impl PlayPlace {
     }
 
     /// The way home from `here`, where the crew's number `index` got off or waits to get on.
-    pub fn from_seat_home(&self, index: usize, here: Point, home: Point) -> Vec<Point> {
-        let mut way = self.from_gate(index, here);
+    pub fn way_home_from_seat(&self, index: usize, here: Point, home: Point) -> Vec<Point> {
+        let mut way = self.way_from_gate(index, here);
         way.reverse();
-        way.extend(self.from_gate_home(index, home).into_iter().skip(1));
+        way.extend(self.way_home_from_gate(index, home).into_iter().skip(1));
         way
     }
 
     /// The way home from the gate of the crew's number `index`.
-    pub fn from_gate_home(&self, index: usize, home: Point) -> Vec<Point> {
+    pub fn way_home_from_gate(&self, index: usize, home: Point) -> Vec<Point> {
         let back = self.ways()[index].iter().rev().copied();
         back.chain([home]).collect()
     }

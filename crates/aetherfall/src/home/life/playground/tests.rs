@@ -5,7 +5,7 @@ use std::{
     f32::consts::{FRAC_PI_2, FRAC_PI_4},
 };
 
-use super::{shoves::Kind, *};
+use super::{plan::PlayPlanError, shoves::Kind, *};
 use crate::home::{
     art::city::INSTALLED,
     crowd::distance,
@@ -208,6 +208,11 @@ impl Afternoon {
         }
     }
 
+    fn piece_named(&self, name: &str) -> Piece {
+        let mut pieces = self.playgrounds.pieces().iter();
+        Piece(pieces.position(|piece| piece == name).unwrap())
+    }
+
     fn walkers(&self) -> Vec<Walker> {
         self.playgrounds.walkers().cloned().collect()
     }
@@ -352,35 +357,32 @@ fn a_group_that_is_not_shown_any_more_gives_every_seat_back_at_once() {
 #[test]
 fn a_seat_that_the_player_holds_stays_theirs_and_its_crew_waits_in_the_group() {
     let mut afternoon = Afternoon::begins();
-    let taken = afternoon.playgrounds.pieces().iter();
-    let taken = taken.position(|name| name == "13-P1-1 west").unwrap();
+    let taken = afternoon.piece_named("13-P1-1 west");
     let seat = Seat {
-        piece: Piece(taken),
+        piece: taken,
         number: 0,
     };
     assert!(afternoon.stands.claim(seat, PLAYER));
-    let other = afternoon.playgrounds.pieces().iter();
-    let other = other.position(|name| name == "13-P1-1 east").unwrap();
+    let other = afternoon.piece_named("13-P1-1 east");
     while afternoon.picture < PICTURES / 3 {
         afternoon.next_picture();
         assert_eq!(afternoon.stands.holder(seat), Some(PLAYER));
-        assert_eq!(afternoon.stands.0[other].holders[0], None);
+        assert_eq!(afternoon.stands.0[other.0].holders[0], None);
     }
 }
 
 #[test]
 fn whoever_waits_too_long_for_a_piece_goes_back_and_leaves_it_free() {
     let mut afternoon = Afternoon::begins();
-    let seesaw = afternoon.playgrounds.pieces().iter();
-    let seesaw = seesaw.position(|name| name == "02-P4-1").unwrap();
-    let is_held = |afternoon: &Afternoon| afternoon.stands.0[seesaw].holders[0].is_some();
+    let seesaw = afternoon.piece_named("02-P4-1");
+    let is_held = |afternoon: &Afternoon| afternoon.stands.0[seesaw.0].holders[0].is_some();
     let keep_it_going = |afternoon: &mut Afternoon| {
-        afternoon.stands.0[seesaw].speed_rad_s = 0.5;
+        afternoon.stands.0[seesaw.0].speed_rad_s = 0.5;
         afternoon.next_picture();
         let mut walkers = afternoon.playgrounds.walkers();
         let rides = walkers.any(|one| {
             let ride = afternoon.ride(one.id);
-            ride.is_some_and(|(seat, _)| seat.piece == Piece(seesaw))
+            ride.is_some_and(|(seat, _)| seat.piece == seesaw)
         });
         assert!(!rides, "somebody got on while it went");
         assert!(afternoon.picture < PICTURES);
