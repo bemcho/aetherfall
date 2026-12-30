@@ -89,10 +89,11 @@ use super::{
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, QuietSayCardText, SayCardText,
         TenderCardText, TenderColumn, UseButtonText, area_name, bench_panel,
-        checked_panel_commands, field_name, filed_line, picks_after, quiet_say_card_text, say_card,
-        sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
-        use_object_name, was_fixed_line,
+        checked_panel_commands, field_name, filed_line, picks_after,
+        quiet_say_card_after_the_trial, say_card, sealing_lines, summary_dialog_lines,
+        summary_v3_lines, tender_card_text, use_button_lines, use_object_name, was_fixed_line,
     },
+    trial_card::{TrialPutAside, trial_on_screen},
     ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
     views::confirm_label,
 };
@@ -161,7 +162,7 @@ pub(super) struct HomeCard;
 
 /// The button Enter presses on its card (HA 3.26 Keys).
 #[derive(Component)]
-struct DefaultButton;
+pub(super) struct DefaultButton;
 
 #[derive(Component)]
 pub struct TenderCard;
@@ -384,7 +385,7 @@ pub fn add_cards(app: &mut App) {
         )
         .add_systems(
             Update,
-            (close_the_call_views_once_answered, open_nadias_box)
+            (close_the_call_views_while_they_may_not_ask, open_nadias_box)
                 .chain()
                 .in_set(HomeSystems::Sync)
                 .run_if(resource_exists::<HomeGame>),
@@ -608,12 +609,12 @@ fn spawn_modal_card(
     root
 }
 
-enum CardSurface {
+pub(super) enum CardSurface {
     Panel,
     Dialog,
 }
 
-fn spawn_raised_card(
+pub(super) fn spawn_raised_card(
     commands: &mut Commands,
     width_px: f32,
     first: FirstLine,
@@ -917,7 +918,12 @@ fn enable_the_assign_button(
 }
 
 /// Rewrites the words on `button`.
-fn relabel(button: Entity, words: &str, children: &Query<&Children>, texts: &mut Query<&mut Text>) {
+pub(super) fn relabel(
+    button: Entity,
+    words: &str,
+    children: &Query<&Children>,
+    texts: &mut Query<&mut Text>,
+) {
     for label in children.iter_descendants(button) {
         if let Ok(mut text) = texts.get_mut(label) {
             words.clone_into(&mut text.0);
@@ -1108,7 +1114,7 @@ fn spawn_pick_words(commands: &mut Commands, option: Entity, theme: &UiTheme, wo
 }
 
 /// A raised card the player picks with a click; the chosen one wears the brass rim.
-fn choice_card(node: Node, chosen: bool) -> impl Bundle {
+pub(super) fn choice_card(node: Node, chosen: bool) -> impl Bundle {
     (
         bevy::ui_widgets::Button,
         Interactive,
@@ -1653,26 +1659,32 @@ type CallViews<'w, 's, D> = Query<'w, 's, D, Or<(With<StoryBox>, With<CallBanner
 type HomeCameras<'w, 's> =
     Query<'w, 's, (&'static Camera, &'static GlobalTransform), (With<Camera3d>, With<HomeScene>)>;
 
-/// Nadia's box opens while the Call waits, after a load too, unless the banner already shows.
+/// Nadia's box opens while the Call waits, after a load too, unless the banner already shows or a
+/// Trial asks first: the journey to the Weighing would end its choice.
 fn open_nadias_box(
     mut commands: Commands,
     views: CallViews<()>,
     game: Res<HomeGame>,
+    put_aside: Option<Res<TrialPutAside>>,
     look: Res<HomeLook>,
     theme: Res<UiTheme>,
 ) {
-    if views.is_empty() && call_waiting(&game) {
+    let trial_first = trial_on_screen(&game, put_aside.as_deref()).is_some();
+    if views.is_empty() && call_waiting(&game) && !trial_first {
         spawn_nadias_box(&mut commands, &theme, &look.text);
     }
 }
 
-/// Once the Call is answered (or was never open) neither Nadia's box nor the banner shows.
-fn close_the_call_views_once_answered(
+/// Neither Nadia's box nor the banner shows once the Call is answered (or was never open), nor
+/// while a Trial's card is on screen.
+fn close_the_call_views_while_they_may_not_ask(
     mut commands: Commands,
     game: Res<HomeGame>,
+    put_aside: Option<Res<TrialPutAside>>,
     views: CallViews<Entity>,
 ) {
-    if call_open(&game.sim) {
+    let trial_first = trial_on_screen(&game, put_aside.as_deref()).is_some();
+    if call_open(&game.sim) && !trial_first {
         return;
     }
     for view in &views {
@@ -2095,7 +2107,7 @@ fn spawn_tender_card(
 }
 
 /// The short brass rule over a card's title.
-fn spawn_title_accent(commands: &mut Commands, card: Entity) {
+pub(super) fn spawn_title_accent(commands: &mut Commands, card: Entity) {
     commands.spawn((
         ChildOf(card),
         Node {
@@ -2111,7 +2123,7 @@ fn spawn_title_accent(commands: &mut Commands, card: Entity) {
     ));
 }
 
-fn title_row() -> Node {
+pub(super) fn title_row() -> Node {
     Node {
         flex_shrink: 0.,
         align_items: AlignItems::Start,
@@ -2119,7 +2131,7 @@ fn title_row() -> Node {
     }
 }
 
-fn card_title(theme: &UiTheme, title: &str) -> impl Bundle {
+pub(super) fn card_title(theme: &UiTheme, title: &str) -> impl Bundle {
     widgets::wrapped_label(
         theme,
         title.to_uppercase(),
@@ -2162,7 +2174,13 @@ fn open_quiet_say_card(
     }
     let data = game.sim.data();
     let options = quiet_options(&home_state(&game.sim), data);
-    let words = quiet_say_card_text(&options, game.sim.income_per_day(), data, &look.text);
+    let words = quiet_say_card_after_the_trial(
+        &options,
+        game.sim.income_per_day(),
+        game.sim.ledger(),
+        data,
+        &look.text,
+    );
     let areas: Vec<Area> = options.iter().map(|option| option.area).collect();
     spawn_quiet_say_card(
         &mut commands,
@@ -2514,6 +2532,10 @@ fn spawn_seal_lines(
         ("tender_card.mark_label", &column.mark),
     ] {
         spawn_fact(commands, facts, theme, text.line(label_key), value);
+    }
+    if let Some(payment) = &column.payment {
+        let label = text.line("quiet_say.payment_label");
+        spawn_fact(commands, facts, theme, label, payment);
     }
     let at_home = format!(
         "{} {}",
@@ -3258,6 +3280,7 @@ mod tests {
             },
             reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
+            trial_card::trial_homes::bid_sim,
             ui_toggle::{
                 add_ui_toggle,
                 fixtures::{Showing, put_away, showing},
@@ -3371,6 +3394,38 @@ mod tests {
         let ledger = game(&app).sim.ledger();
         assert_eq!(ledger.quiet_says.len(), 1);
         assert_eq!(ledger.aether - purse, aether(100));
+    }
+
+    #[test]
+    fn a_bid_is_named_with_what_each_use_pays_before_the_pick() {
+        let mut app = quiet_app(bid_sim());
+        let shown = texts_under::<QuietSayCard>(&mut app);
+        for line in [
+            "IRONCROWN MAKES A BID",
+            "Storm Salt is proved. Ironcrown pays 100 Aether if it is first used for War. What should it be used for first?",
+            "You choose freely. Any other use pays no Aether, and every use keeps its own gains.",
+        ] {
+            assert!(shown.contains(&line.to_owned()), "{line}: {shown:?}");
+        }
+        let paid = |words: &str| shown.iter().filter(|line| *line == words).count();
+        assert_eq!((paid("100 Aether"), paid("0 Aether")), (1, 2));
+
+        let mut unopposed = quiet_app(quiet_say_sim());
+        let shown = texts_under::<QuietSayCard>(&mut unopposed);
+        assert!(shown.contains(&"NOBODY OBJECTS".to_owned()), "{shown:?}");
+        assert!(!shown.contains(&"Paid now".to_owned()), "{shown:?}");
+    }
+
+    #[test]
+    fn a_refused_bid_pays_nothing_and_the_rivals_use_pays_the_bid() {
+        for (area, paid) in [(Area::War, 100), (Area::Planet, 0)] {
+            let mut app = quiet_app(bid_sim());
+            let purse = game(&app).sim.ledger().aether;
+            name_the_quiet_area(&mut app, area);
+            let ledger = game(&app).sim.ledger();
+            assert_eq!(ledger.aether - purse, aether(paid), "{area:?}");
+            assert_eq!(ledger.quiet_says.last().unwrap().area, area);
+        }
     }
 
     #[test]

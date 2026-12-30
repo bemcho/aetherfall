@@ -135,6 +135,7 @@ mod reading;
 mod refusal;
 mod row_conditions;
 mod tree_wall;
+pub(crate) mod trial_card;
 mod ui_toggle;
 mod walkers;
 mod watch;
@@ -279,6 +280,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     crate::ui_theme::whole_rows::add_bottom_fades(app);
     tree_wall::add_tree_wall(app);
     library::add_library(app, flags);
+    trial_card::add_trial_card(app);
     watch::add_watch(app);
     app.init_resource::<city_scale::CityScale>();
     walkers::add_walkers(app);
