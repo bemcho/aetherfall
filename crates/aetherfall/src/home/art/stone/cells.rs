@@ -8,7 +8,7 @@
 //!
 //! A mesh that nothing is known of keeps its joints and its grain at every distance.
 
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{fmt, time::Duration};
 
 use bevy::{
     ecs::system::SystemParam,
@@ -224,7 +224,7 @@ pub(super) struct KnownMesh {
 /// What is known of the city's meshes that show more from close by.
 #[derive(Resource, Default)]
 pub(super) struct KnownMeshes {
-    by_mesh: BTreeMap<AssetId<Mesh>, KnownMesh>,
+    by_mesh: HashMap<AssetId<Mesh>, KnownMesh>,
     corners: HashMap<VertexLayout, Handle<Mesh>>,
     /// What taking it has cost so far.
     spent: Duration,
@@ -366,7 +366,10 @@ pub(super) fn note_worn_meshes(
 /// says that no handle is left, and a mesh handed to the card writes neither.
 fn forget_unused(mut gone: MessageReader<AssetEvent<Mesh>>, mut known: ResMut<KnownMeshes>) {
     for event in gone.read() {
-        if let &AssetEvent::Unused { id } = event {
+        // An unrelated mesh leaving must not invalidate the camera's stone sample.
+        if let &AssetEvent::Unused { id } = event
+            && known.of(id).is_some()
+        {
             known.by_mesh.remove(&id);
         }
     }
@@ -770,6 +773,26 @@ pub(super) mod tests {
 
     fn wrote(app: &App, event: AssetEvent<Mesh>) -> bool {
         app.world().resource::<MeshEvents>().0.contains(&event)
+    }
+
+    #[test]
+    fn dropping_an_unrelated_mesh_leaves_the_stone_sample_current() {
+        let (mut app, _stone) = app_with_cells();
+        let other = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(mesh_of(&[patch(80.)], RenderAssetUsages::default()));
+        let id = other.id();
+        app.update();
+        let before = app.world().resource_ref::<KnownMeshes>().last_changed();
+        drop(other);
+        app.update();
+        app.update();
+        assert!(wrote(&app, AssetEvent::Unused { id }));
+        assert_eq!(
+            app.world().resource_ref::<KnownMeshes>().last_changed(),
+            before
+        );
     }
 
     #[test]

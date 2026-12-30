@@ -37,7 +37,7 @@ steps+=' waitlog:Walk\sfigure:\sactive\sragdoll\sready:30 sleep:6 shot:standing 
 steps+=' down:w sleep:0.6 shot:walking sleep:4 shot:end up:w sleep:0.5'
 trap speed_stop_card_log EXIT
 speed_record_card "$out/card.csv"
-ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info,stone_range=debug' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 -T 300 -f \
     -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$out/save.ron" --agent-playtest
@@ -45,13 +45,31 @@ speed_stop_card_log
 grep -Fq "Walk figure: $model," "$out/game.log" || speed_fail "Did not bind $model"
 grep -Fq 'Walk figure: ClimbUp ready' "$out/game.log" || speed_fail 'Missing climb animation'
 PYTHONPATH="$here" python3 -B - "$out" "$tag" <<'PY'
+from datetime import datetime
 from pathlib import Path
+import re
+from statistics import median
 import sys
 from scene_figures import Scene, print_scene, read_trace
 
 folder, tag = Path(sys.argv[1]), sys.argv[2]
 trace = read_trace(tag, folder)
+# Match the timed system to the movement window, excluding startup and still frames.
+updates = []
+for line in (folder / "game.log").read_text().splitlines():
+    match = re.search(r"Stone detail: (\d+) meshes in (\d+) ns", line)
+    if match:
+        updates.append((datetime.fromisoformat(line.split()[0]).timestamp(), int(match[1]), int(match[2])))
 for start, stop in [('standing', 'still'), ('walking', 'end')]:
     first, last = [(folder / f'{tag}-{key}.png').stat().st_mtime for key in (start, stop)]
-    print_scene(tag, folder, trace, Scene(start, first + 0.25, last - 0.1))
+    scene = Scene(start, first + 0.25, last - 0.1)
+    print_scene(tag, folder, trace, scene)
+    if start == 'walking':
+        samples = [(meshes, ns) for t, meshes, ns in updates if scene.first_s <= t <= scene.last_s]
+        if not samples:
+            sys.exit(f"{tag}: no moving stone detail samples")
+        meshes, times = zip(*samples)
+        print(f"{tag}: stone detail median {median(times)/1000:.1f} us, "
+              f"mean {sum(times)/len(times)/1000:.1f} us, {median(meshes):.0f} median meshes "
+              f"over {len(samples)} updates")
 PY

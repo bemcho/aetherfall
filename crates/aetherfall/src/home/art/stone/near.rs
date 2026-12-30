@@ -6,7 +6,11 @@
 //! (`samples`). A mesh that nothing is known of has no sample and wears the near one everywhere.
 
 use bevy::{
-    asset::AssetEventSystems, camera::primitives::Aabb, log::warn_once, prelude::*,
+    asset::AssetEventSystems,
+    camera::primitives::Aabb,
+    ecs::{entity::EntityHashSet, query::QueryItem},
+    log::warn_once,
+    prelude::*,
     transform::TransformSystems,
 };
 
@@ -116,42 +120,90 @@ impl ReachMaterials {
     }
 }
 
-/// The nearest eye sets the detail. Without a usable scale, keep the near material.
-fn reach_of(eyes: &[Vec3], shape: &Shape, before: Reach) -> Option<Reach> {
-    if eyes.is_empty() {
-        return None;
-    }
-    let nearest = eyes
-        .iter()
-        .filter_map(|&eye| shape.distance_m(eye, grain::SEEN_WITHIN.far_m))
-        .reduce(f32::min);
-    Some(nearest.map_or(Reach::Near, |metres| Reach::at(metres, before)))
+// A mesh outside both switch bands cannot switch again until the nearest
+// eye has moved at least a whole band. Leave a metre for rounding.
+const RESAMPLE_M: f32 = 4.0;
+const _: () = {
+    assert!(joints::DEEP_WITHIN.far_m - joints::DEEP_WITHIN.near_m > RESAMPLE_M);
+    assert!(grain::SEEN_WITHIN.far_m - grain::SEEN_WITHIN.near_m > RESAMPLE_M);
+};
+
+/// Keep checking the pieces inside the bands, including after a reversal.
+/// Distances are measured from the last full sample, not the previous frame.
+#[derive(Default)]
+struct Neighborhood {
+    eyes: Vec<Vec3>,
+    pieces: EntityHashSet,
 }
 
-/// The meshes with a material for each reach. A plain material that other code put on one wins.
-type Wearers<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static ReachMaterials,
-        &'static mut MeshMaterial3d<StoneMaterial>,
-        &'static Mesh3d,
-        &'static GlobalTransform,
-        Option<&'static Aabb>,
-    ),
-    Without<MeshMaterial3d<StandardMaterial>>,
->;
+impl Neighborhood {
+    fn covers(&self, eyes: &[Vec3]) -> bool {
+        self.eyes.len() == eyes.len()
+            && self
+                .eyes
+                .iter()
+                .zip(eyes)
+                .all(|(&from, &now)| from.distance_squared(now) < RESAMPLE_M * RESAMPLE_M)
+    }
+}
+
+/// A plain material that other code put on a mesh wins.
+type Wearer = (
+    Entity,
+    &'static ReachMaterials,
+    &'static mut MeshMaterial3d<StoneMaterial>,
+    &'static Mesh3d,
+    &'static GlobalTransform,
+    Option<&'static Aabb>,
+);
+
+/// Writes only changed materials. Returns whether this piece must be
+/// measured again before the next full sample.
+fn update_reach(
+    eyes: &[Vec3],
+    known: &KnownMeshes,
+    (_, both, mut worn, mesh, placed, bounds): QueryItem<'_, '_, Wearer>,
+) -> bool {
+    let before = both.reach_of(&worn.0);
+    let distance = if let Some(mesh) = known.of(mesh.0.id()) {
+        let shape = Shape {
+            placed,
+            bounds,
+            cells: &mesh.cells,
+        };
+        // With the minimum scale applied, neither the box distance nor
+        // the nearest-cell distance can change faster than the eye moves.
+        eyes.iter()
+            .filter_map(|&eye| shape.distance_m(eye, grain::SEEN_WITHIN.far_m))
+            .reduce(f32::min)
+    } else {
+        warn_once!("City stone: nothing is known of a mesh, it keeps its joints and its grain");
+        None
+    };
+    let wanted = distance.map_or(Reach::Near, |d| Reach::at(d, before));
+    if wanted != before {
+        worn.0 = both.of(wanted).clone();
+    }
+    distance.is_some_and(|d| {
+        [joints::DEEP_WITHIN, grain::SEEN_WITHIN]
+            .iter()
+            .any(|band| d > band.near_m && d < band.far_m)
+    })
+}
 
 /// A mesh that took stone, or whose place or shape changed.
 type Restless = (
     With<ReachMaterials>,
     Or<(
         Changed<ReachMaterials>,
+        Added<MeshMaterial3d<StoneMaterial>>,
         Changed<GlobalTransform>,
         Changed<Aabb>,
         Changed<Mesh3d>,
     )>,
 );
+
+type Wearers<'w, 's> = Query<'w, 's, Wearer, Without<MeshMaterial3d<StandardMaterial>>>;
 
 /// Gives each mesh with a material for each reach the one of its own, and writes only to those that
 /// change. While neither the joints nor the grain are drawn all three show the same, and the meshes
@@ -159,31 +211,57 @@ type Restless = (
 fn wear_by_nearness(
     look: Look,
     known: Res<KnownMeshes>,
-    restless: Query<(), Restless>,
     mut cameras: ActiveEyes,
-    mut wearers: Wearers,
+    // Added reads the material's change tick. Finish that query before writing it.
+    mut pieces: ParamSet<(Query<Entity, Restless>, Wearers)>,
+    mut lost_bounds: RemovedComponents<Aabb>,
+    mut nearby: Local<Neighborhood>,
 ) {
+    let started = bevy::log::tracing::enabled!(target: "stone_range", bevy::log::Level::DEBUG)
+        .then(bevy::platform::time::Instant::now);
     let (eyes, previous) = cameras.sample();
-    let is_settled = eyes == previous && !look.close_detail_switched() && restless.is_empty();
-    if is_settled || !look.close_detail_is_drawn() {
+    if !look.close_detail_is_drawn() || eyes.is_empty() {
+        nearby.eyes.clear();
+        nearby.pieces.clear();
         return;
     }
-    for (both, mut worn, mesh, placed, bounds) in &mut wearers {
-        let before = both.reach_of(&worn.0);
-        let wanted = if let Some(mesh) = known.of(mesh.0.id()) {
-            let shape = Shape {
-                placed,
-                bounds,
-                cells: &mesh.cells,
-            };
-            reach_of(eyes, &shape, before)
-        } else {
-            warn_once!("City stone: nothing is known of a mesh, it keeps its joints and its grain");
-            Some(Reach::Near)
-        };
-        if let Some(reach) = wanted.filter(|&reach| reach != before) {
-            worn.0 = both.of(reach).clone();
+    let mut measured = 0;
+    if look.close_detail_switched() || known.is_changed() || !nearby.covers(eyes) {
+        lost_bounds.clear();
+        nearby.eyes.clear();
+        nearby.eyes.extend_from_slice(eyes);
+        nearby.pieces.clear();
+        for piece in &mut pieces.p1() {
+            measured += 1;
+            let entity = piece.0;
+            if update_reach(eyes, &known, piece) {
+                nearby.pieces.insert(entity);
+            }
         }
+    } else {
+        // A moved piece was not measured at the anchor in its new position.
+        // Keep checking it until the next full sample, even outside a band.
+        let mut changed = false;
+        for entity in pieces.p0().iter().chain(lost_bounds.read()) {
+            nearby.pieces.insert(entity);
+            changed = true;
+        }
+        if eyes == previous && !changed {
+            return;
+        }
+        let mut wearers = pieces.p1();
+        nearby.pieces.retain(|&entity| {
+            let Ok(piece) = wearers.get_mut(entity) else {
+                return false;
+            };
+            measured += 1;
+            update_reach(eyes, &known, piece);
+            true
+        });
+    }
+    if let Some(started) = started {
+        let ns = started.elapsed().as_nanos();
+        debug!(target: "stone_range", "Stone detail: {measured} meshes in {ns} ns");
     }
 }
 
@@ -353,6 +431,90 @@ pub(super) mod tests {
     pub(in super::super) fn set_joints(app: &mut App, joints: joints::DeepJoints) {
         app.insert_resource(joints);
         app.update();
+    }
+
+    #[test]
+    fn small_steps_and_reversals_match_measuring_every_frame() {
+        let mut app = near_app();
+        list_the_grain(&mut app);
+        let piece = piece(&mut app, &[ENDING_AT_TEN]);
+        let camera = camera_at(&mut app, before_it(-60.0));
+        switch(&mut app, SurfaceDetail::Procedural);
+        let mut expected = Reach::Far;
+        // Approach both thresholds from either side. Each individual step
+        // is smaller than the resample radius, but their sum crosses it.
+        let mut quarters = 280_i32;
+        for target in [212, 228, 199, 215, 83, 91, 80, 99, 100, 220, 280] {
+            while quarters != target {
+                quarters += (target - quarters).signum();
+                let distance = quarters as f32 * 0.25;
+                move_camera(&mut app, camera, before_it(10.0 - distance));
+                expected = Reach::at(distance, expected);
+                let materials = app.world().get::<ReachMaterials>(piece).unwrap();
+                assert_eq!(
+                    stone_of(&app, piece),
+                    Some(materials.of(expected).id()),
+                    "{distance} m"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_piece_stays_in_the_sample_when_the_eye_reverses() {
+        let (mut app, piece, camera) = scene(&[ENDING_AT_TEN], before_it(-80.));
+        move_camera(&mut app, camera, before_it(-77.));
+        // At the near limit now, but 23 m from the original sample.
+        app.world_mut()
+            .entity_mut(piece)
+            .insert(GlobalTransform::from_xyz(-67., 0., 0.));
+        app.update();
+        assert!(is_deep(&app, piece));
+        // Still within 4 m of the anchor, now 26 m from the piece.
+        move_camera(&mut app, camera, before_it(-83.));
+        assert!(!is_deep(&app, piece));
+    }
+
+    #[test]
+    fn reattaching_a_material_rechecks_the_piece_even_with_a_stationary_camera() {
+        let (mut app, piece, _) = scene(&[ENDING_AT_TEN], before_it(-80.0));
+        let materials = app.world().get::<ReachMaterials>(piece).unwrap().clone();
+        assert_eq!(stone_of(&app, piece), Some(materials.far.id()));
+        app.world_mut()
+            .entity_mut(piece)
+            .remove::<MeshMaterial3d<StoneMaterial>>();
+        app.update();
+        app.world_mut()
+            .entity_mut(piece)
+            .insert(MeshMaterial3d(materials.near));
+        app.update();
+        assert_eq!(stone_of(&app, piece), Some(materials.far.id()));
+    }
+
+    #[test]
+    fn removing_bounds_rechecks_a_distant_piece_with_a_stationary_eye() {
+        let (mut app, piece, _) = scene(&[ENDING_AT_TEN], before_it(0.0));
+        let away = Aabb::from_min_max(Vec3::splat(100.), Vec3::splat(110.));
+        app.world_mut().entity_mut(piece).insert(away);
+        app.update();
+        assert!(!is_deep(&app, piece));
+        app.world_mut().entity_mut(piece).remove::<Aabb>();
+        app.update();
+        assert!(is_deep(&app, piece));
+    }
+
+    #[test]
+    fn moving_either_eye_beyond_the_sample_refreshes_the_neighborhood() {
+        let first = Vec3::new(1., 2., 3.);
+        let second = Vec3::new(50., 2., 3.);
+        let nearby = Neighborhood {
+            eyes: vec![first, second],
+            ..default()
+        };
+        assert!(nearby.covers(&[first + Vec3::X, second - Vec3::Y]));
+        assert!(!nearby.covers(&[first, second + Vec3::Z * RESAMPLE_M]));
+        assert!(!nearby.covers(&[first - Vec3::X * RESAMPLE_M, second]));
+        assert!(!nearby.covers(&[first]));
     }
 
     #[test]
