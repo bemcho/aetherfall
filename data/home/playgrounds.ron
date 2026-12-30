@@ -132,8 +132,8 @@
             name: "roundabout behind the west garden",
             at: (-85.5, 173.5),
             children: 3,
-            // The floor there is from 9.65 to 9.66.
-            floor: Some((height_m: 9.65, measured_on: "release-2c4e6706-r22/city")),
+            // R24 has all 86 floor samples, from 9.65 to 9.66 city units above the root.
+            floor: Some((height_m: 9.65, measured_on: "release-2c4e6706-r24/city")),
             plays: [
                 Roundabout((
                     piece: "05-P2-1",
