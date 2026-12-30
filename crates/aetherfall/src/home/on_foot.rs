@@ -23,6 +23,7 @@ mod solid;
 mod stone;
 #[cfg(test)]
 mod tests;
+mod underside;
 mod walker;
 
 use std::path::PathBuf;
@@ -313,6 +314,7 @@ pub(super) fn add(app: &mut App) {
     city_doors::add(app);
     compass_doors::add(app);
     great_hall::add(app);
+    underside::add(app);
 }
 
 /// Whoever reads an action before `Update` comes after this, or one press does two things.
