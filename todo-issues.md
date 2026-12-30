@@ -1,13 +1,5 @@
 # Open issues
 
-## Upload the R20 city archive before main is pushed
-
-Found by the independent review of city R20 on 30/12/2026.
-`tools/city_archive.txt` and `README.md` name the release `city-r20`, which is not on GitHub yet.
-A fresh install from this version finds no city until it is there. With the owner's consent, upload
-the three pieces and their sums from
-`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/archive-r20/out`, then push main.
-
 ## Compare all paths before accepting a pocket behind furniture
 
 On 29/12/2026 the west pond bench change exposed a gap in

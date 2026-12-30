@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh |
 ```
 
 If you already have this checkout, run `sh install.sh` from its folder.
-It downloads and checks the [R20 city files](https://github.com/bemcho/aetherfall/releases/tag/city-r20)
+It downloads and checks the [R21 city files](https://github.com/bemcho/aetherfall/releases/tag/city-r21)
 automatically. You can also [install the city by hand](#the-city-files).
 
 On Debian and Ubuntu, if the terminal says that `curl` is not found, run
@@ -28,7 +28,7 @@ On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
-The script says what is missing and asks before it installs any tool. R20 is a
+The script says what is missing and asks before it installs any tool. R21 is a
 5.4 GB download and 8.3 GB unpacked. Keep about 20 GB free for the city while
 its pieces are joined and unpacked. Allow several GB more for the first build,
 which can take a while. At the end the script
@@ -99,20 +99,22 @@ arguments after `--` with any of these commands.
 
 ### The city files
 
-The [city-r20 release](https://github.com/bemcho/aetherfall/releases/tag/city-r20)
+The [city-r21 release](https://github.com/bemcho/aetherfall/releases/tag/city-r21)
 contains the city, gardens, greenhouse, walking surfaces and character animations.
-It includes the three moved benches, the hand-assisted climb and smoother ground
-round the gardens and houses.
-Download `aetherfall-city-r20.zip.1`, `aetherfall-city-r20.zip.2` and
-`aetherfall-city-r20.zip.3` into your Downloads folder. Join them in that order.
-The release also includes `aetherfall-city-r20.sha256` for checking all three
+R21 lowers raised paving and rock at five sites, fits four garden edges into
+the banks and moves the elder tree with its ledge. It keeps the three moved
+benches and the hand-assisted climb.
+
+Download `aetherfall-city-r21.zip.1`, `aetherfall-city-r21.zip.2` and
+`aetherfall-city-r21.zip.3` into your Downloads folder. Join them in that order.
+The release also includes `aetherfall-city-r21.sha256` for checking all three
 pieces and the joined ZIP.
 
 On macOS and Linux, run
-`cat aetherfall-city-r20.zip.1 aetherfall-city-r20.zip.2 aetherfall-city-r20.zip.3 > aetherfall-city-r20.zip`.
+`cat aetherfall-city-r21.zip.1 aetherfall-city-r21.zip.2 aetherfall-city-r21.zip.3 > aetherfall-city-r21.zip`.
 
 In the Windows Command Prompt, run
-`copy /b aetherfall-city-r20.zip.1+aetherfall-city-r20.zip.2+aetherfall-city-r20.zip.3 aetherfall-city-r20.zip`.
+`copy /b aetherfall-city-r21.zip.1+aetherfall-city-r21.zip.2+aetherfall-city-r21.zip.3 aetherfall-city-r21.zip`.
 
 With the joined archive in your Downloads folder, return to this checkout's folder
 and run `sh tools/install_city.sh`. On Windows, run
@@ -121,7 +123,7 @@ is elsewhere, add its path. The script checks every file and refuses a city
 that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
-keep the single `release-2c4e6706-r20` folder intact. It contains `city`,
+keep the single `release-2c4e6706-r21` folder intact. It contains `city`,
 `gardens`, `greenhouse`, `walk` and the release seal.
 
 | System | Data folder |
@@ -155,7 +157,7 @@ playtest is still needed.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r20.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r21.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
