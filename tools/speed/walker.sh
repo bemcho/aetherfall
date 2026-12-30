@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# pwq speed -- walker_m04 walker
+# Same starting point and camera on the square, with active ragdoll on both rigs.
+set -eu
+export LC_ALL=C
+here=$(cd "$(dirname "$0")" && pwd -P)
+. "$here/speed.sh"
+speed_require_the_card
+. "$here/../walk_flags.sh"
+
+case ${1:-surveyor} in
+    surveyor) unset AETHERFALL_WALKER; model=walk-trial://Tidewarden-Bevy.glb ;;
+    m04) export AETHERFALL_WALKER=m04; model=figures://m04-moves.glb ;;
+    *) speed_fail "Unknown walker: $1" ;;
+esac
+tag="speed-walker-${1:-surveyor}"
+tree=$PWQ_TREE
+out="$tree/target/playtest/walk-$tag"
+walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+mkdir -p "$out/data/aetherfall"
+rm -f -- "$out"/"$tag"-*.png "$out/game.log" "$out/frames.csv"
+cp "$tree/data/home/saves/board_day8.ron" "$out/save.ron"
+walk_settings 'display.mode = windowed' 'display.size = 1280x720' 'display.vsync = off' \
+    'game.gardens = off' 'game.steam = off' 'game.gfx_sun_shadows = off' >"$out/data/aetherfall/settings.txt"
+# The ground and figure stream independently of the opening view.
+steps='sleep:1 key:F1:0.2 waitlog:Home\swindows:\sHidden:10 key:L:0.2 waitlog:City\snames:\sHidden:10'
+steps+=' key:g:0.2 at:604:270 sleep:3 shot:paving drag:1:0:0:0.2'
+steps+=' waitlog:Walk\sfigure:\sactive\sragdoll\sready:30 sleep:6 shot:standing sleep:4 shot:still'
+steps+=' down:w sleep:0.6 shot:walking sleep:4 shot:end up:w sleep:0.5'
+trap speed_stop_card_log EXIT
+speed_record_card "$out/card.csv"
+ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+    "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 -T 300 -f \
+    -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+    --home --continue --home-save "$out/save.ron" --agent-playtest
+speed_stop_card_log
+grep -Fq "Walk figure: $model," "$out/game.log" || speed_fail "Did not bind $model"
+grep -Fq 'Walk figure: ClimbUp ready' "$out/game.log" || speed_fail 'Missing climb animation'
+PYTHONPATH="$here" python3 -B - "$out" "$tag" <<'PY'
+from pathlib import Path
+import sys
+from scene_figures import Scene, print_scene, read_trace
+
+folder, tag = Path(sys.argv[1]), sys.argv[2]
+trace = read_trace(tag, folder)
+for start, stop in [('standing', 'still'), ('walking', 'end')]:
+    first, last = [(folder / f'{tag}-{key}.png').stat().st_mtime for key in (start, stop)]
+    print_scene(tag, folder, trace, Scene(start, first + 0.25, last - 0.1))
+PY

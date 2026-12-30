@@ -507,9 +507,6 @@ Found by the two reviews of `task/bed-in-portions`; not seen in the game.
   see one short stop when it appears after a change of the Gardens row or when the fine plants arrive. Wanted, only if so:
   hand over cell by cell, which gives up "the whole garden at once" and so needs the owner's word. Waits for: the owner's
   playtest of the steps for garden beds in portions.
-- [ ] **[agent4]** **The camera's height map walks every garden plant up to three times per change of a bed.**
-  `home/cover_map.rs:911`. S. The player may notice longer pictures at that moment. Wanted: one walk, over the shown bed only.
-  Waits for: a free `cover_map.rs` (rust-perf-audit).
 - [ ] **[agent4]** **A changed camera look, for example antialiasing, hides the old garden until the new one is planted.**
   `home/art/gardens/warming.rs:419`. S. In the seconds of a takeover the player sees the city without gardens. Wanted: the
   outgoing bed shows again once the pipelines are warm. Waits for: the owner's playtest of the same steps.
