@@ -493,7 +493,7 @@ fn is_a_length(value: f32) -> bool {
 }
 
 #[cfg(test)]
-pub(super) mod walk_reach;
+pub(in crate::home) mod walk_reach;
 
 #[cfg(test)]
 mod tests {

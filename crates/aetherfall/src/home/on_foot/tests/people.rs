@@ -16,7 +16,10 @@ use super::{
 use crate::home::{
     city_scale::CityScale,
     walkers::{
-        figures::{Kind, ResidentRules},
+        figures::{
+            Kind, ResidentRules,
+            walk_reach::{Skeleton, SkinPoint},
+        },
         life::{Gait, LifeState, Role, Walker as Resident, WalkerId, crew_member, crew_state},
     },
 };
@@ -1330,5 +1333,76 @@ fn whoever_comes_down_onto_somebody_stands_and_walks_out() {
         let away = keys_for(Vec2::NEG_X);
         walk(&mut walker, &solid, |_| comes(9.), away, rate, 1.);
         assert!(walker.feet.x < -1., "{rate}: {}", walker.feet);
+    }
+}
+
+/// What the tail alone holds. Traces of its weight reach to the hind paws, so the weight does not tell
+/// by itself: a tail is also behind the hips and off the ground where the file has it.
+fn is_tail(point: &SkinPoint, tail: &[usize], hips_ahead_m: f32) -> bool {
+    point.held_by(tail) > 0.5 && point.bound_m.z < hips_ahead_m && point.bound_m.y > 0.1
+}
+
+/// From its nose to the root of its tail a dog on level ground is within the posts that stop the
+/// player, whatever it does. Only a heel of the first dog, lifted in mid-stride, is out by 1.2 mm.
+#[test]
+fn a_dogs_posts_hold_it_from_its_nose_to_the_root_of_its_tail() {
+    /// How far the skin is out of the posts at the worst key of each clip, less than 0 within them.
+    const OUT_M: [(&str, [(&str, f32); 3]); 2] = [
+        (
+            "dog01",
+            [("Walk", 0.00122), ("Play", -0.00115), ("Idle", -0.00091)],
+        ),
+        (
+            "dog02",
+            [("Walk", -0.00912), ("Play", -0.0013), ("Idle", -0.00073)],
+        ),
+    ];
+    const MEASURED_WITHIN_M: f32 = 0.0002;
+    const LIFTED_M: f32 = 0.03;
+    let rules = ResidentRules::as_written();
+    let dogs = rules
+        .figures
+        .iter()
+        .filter(|figure| figure.kind == Kind::Dog);
+    assert_eq!(dogs.count(), OUT_M.len());
+    for (file, clips) in OUT_M {
+        let figure = rules.figures.iter().find(|figure| figure.file == file);
+        let figure = figure.expect("a dog of the street life");
+        let mut dog = Somebody::dog(0., 0.);
+        dog.who.reach_m = figure.reach_m;
+        let posts = dog.posts();
+        // The models look along Z, and whoever stands unturned along -Z.
+        let past_m = |at: Vec3| {
+            let out = posts.iter().map(|post| post.past_m(-at.xz()));
+            out.fold(f32::INFINITY, f32::min)
+        };
+        let model = Skeleton::open(file);
+        let tail = ["Tail", "TailTip"].map(|name| model.joint(name));
+        let first = model.joints_m(&model.locals("Walk", 0.));
+        let hips = ["Hind.L", "Hind.R"].map(|name| first[model.joint(name)].z);
+        let hips_ahead_m = hips[0].min(hips[1]);
+        for (clip, measured_m) in clips {
+            let (mut body_m, mut tail_m) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for at_s in model.key_times_s(clip) {
+                for point in model.skin(&model.locals(clip, at_s)) {
+                    let out_m = past_m(point.at_m);
+                    if is_tail(&point, &tail, hips_ahead_m) {
+                        tail_m = tail_m.max(out_m);
+                        continue;
+                    }
+                    body_m = body_m.max(out_m);
+                    assert!(
+                        out_m <= 0. || point.at_m.y > LIFTED_M,
+                        "{file} {clip} at {at_s} s: {} is {out_m} m out near the ground",
+                        point.at_m
+                    );
+                }
+            }
+            assert!(
+                (body_m - measured_m).abs() < MEASURED_WITHIN_M,
+                "{file} {clip}: {body_m} m out of the posts, not {measured_m}"
+            );
+            assert!(tail_m > 0.05, "{file} {clip}: no tail, {tail_m}");
+        }
     }
 }

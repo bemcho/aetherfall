@@ -110,6 +110,12 @@ impl Post {
         feet_y < self.top && feet_y + body.height_m > self.soles
     }
 
+    /// How far outside this a point is, less than 0 within it.
+    #[cfg(test)]
+    pub(super) fn past_m(&self, at: Vec2) -> f32 {
+        self.room_to(at, 0.)
+    }
+
     fn room_to(&self, at: Vec2, radius: f32) -> f32 {
         self.at.distance(at) - self.radius - radius
     }
