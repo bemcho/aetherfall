@@ -49,7 +49,7 @@ use crate::{
 /// The SHA-256 of the installed house's `house.json`, which names the city it was made for: a new
 /// city needs a new list. With None every built shelf is a grey box, and nothing is looked for.
 const INSTALLED_LIST: Option<&str> =
-    Some("df36a361a265890fbd3528f0daae98eaa1f9e1bd83f41096a119bc3630491f1e");
+    Some("d1e35d231e96e83b496905f8e5ac4bd7ea85315efa44916b9f26e5b83efa803a");
 
 /// None where no house is drawn.
 pub(in crate::home) fn installed_list_digest() -> Option<&'static str> {
@@ -351,6 +351,32 @@ mod tests {
     };
 
     const HOUSE: &str = "greenhouse://level-1.glb";
+
+    #[test]
+    fn the_installed_greenhouse_and_its_walking_stone_share_the_city_pin() {
+        let Ok(city) = folder_of_this_launch() else {
+            return;
+        };
+        if !city.is_dir() {
+            return;
+        }
+        let table = TableLayout::of_installed_city(&city).expect("the installed city table");
+        let pin = installed_list_digest().expect("the greenhouse list for this city");
+        check_house(
+            &greenhouse_folder(&city),
+            &city,
+            pin,
+            smallest_plot_m(&table),
+        )
+        .expect("the greenhouse model fits the installed city");
+        let cells = city::walk_folder()
+            .expect("walking folder")
+            .join("cells/cells.json");
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(cells).expect("the installed walking cells"))
+                .expect("the walking index");
+        assert_eq!(index["greenhouse"]["list_sha256"], pin);
+    }
 
     #[test]
     fn only_the_glass_of_a_standing_house_throws_no_shadow() {

@@ -695,7 +695,7 @@ fn a_menu_key_put_on_the_crouch_opens_no_menu_while_walking() {
     assert_eq!(menus(&mut app), 1, "outside the walk it is the menu's");
 }
 
-const OWN_KEYS: [(Action, KeyCode); 7] = [
+const OWN_KEYS: [(Action, KeyCode); WALK_ACTIONS.len()] = [
     (Action::FootJump, KeyCode::Space),
     (Action::FootCrouch, KeyCode::KeyC),
     (Action::FootCrawl, KeyCode::ControlLeft),
@@ -703,7 +703,29 @@ const OWN_KEYS: [(Action, KeyCode); 7] = [
     (Action::FootRollBack, KeyCode::Digit3),
     (Action::FootRollLeft, KeyCode::KeyQ),
     (Action::FootRollRight, KeyCode::KeyE),
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    (Action::FootFall, KeyCode::KeyZ),
 ];
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+#[test]
+fn losing_balance_is_rebindable_and_a_missing_rig_keeps_walking() {
+    let scratch = Scratch::new("foot-fall-key");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    assert!(corner_words(&mut app).contains("Z fall"));
+    app.world_mut().write_message(Rebind {
+        action: Action::FootFall,
+        binding: Binding::Key(KeyCode::KeyY),
+    });
+    updates(&mut app, 2);
+    assert!(corner_words(&mut app).contains("Y fall"));
+    let from = feet(&app);
+    key(&mut app, KeyCode::KeyW, Pressed);
+    tap(&mut app, KeyCode::KeyY);
+    assert_ne!(feet(&app), from);
+    assert!(!app.world().resource::<OnFoot>().walker.balance.down());
+}
 
 /// What a settings file from before the walk's keys holds, with the default keys.
 const CITY_KEYS: [(&str, Action, KeyCode); 21] = [

@@ -3,6 +3,13 @@
 use super::super::walker::ANY_VELOCITY;
 use super::*;
 
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod grab;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod high_steps;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod shapes;
+
 type Face = [Vec3; 3];
 const FRONT: f32 = 0.79;
 
@@ -43,6 +50,8 @@ pub(in super::super) fn obstacle(height: f32, depth: f32, drop: f32) -> Vec<Face
 pub(in super::super) fn stone(faces: &[Face]) -> Stone {
     Stone::Square(Square {
         mesh: SolidMesh::new(faces).unwrap(),
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        faces: faces.to_vec(),
         bounds: Rect::from_center_size(Vec2::ZERO, Vec2::splat(12.)),
         rooms: None,
     })
@@ -150,7 +159,6 @@ fn no_fit_no_route_or_no_room_keeps_the_ordinary_jump() {
         ("too high", obstacle(1.51, 0.07, 0.)),
         ("boot still over the top", obstacle(1., 0.7, 0.)),
         ("short top", obstacle(1., 0.8, 0.)),
-        ("too deep", obstacle(1., 0.07, 3.1)),
         ("roof", roof),
         ("behind", beyond),
         ("gap", gap),
@@ -163,6 +171,8 @@ fn no_fit_no_route_or_no_room_keeps_the_ordinary_jump() {
             "{name}: {walker:?}"
         );
     }
+    // Owner, 30/12/2026: a long drop is no reason to refuse the trial.
+    past_the_limit(&stone(&obstacle(1., 0.07, 3.1)));
 }
 
 #[test]
@@ -296,9 +306,7 @@ fn rails_final_land_on_the_actual_floor_at_the_three_metre_limit() {
         }
     }
 
-    let mut walker = ready();
-    space(&mut walker, &stone(&obstacle(1., 0.07, 3.0001)));
-    assert!(matches!(walker.posture, Posture::InTheAir(_)));
+    past_the_limit(&stone(&obstacle(1., 0.07, 3.0001)));
 }
 
 /// A thin rail with ground behind it that falls away by `tilt_deg` and lies
@@ -342,9 +350,53 @@ fn rails_final_a_slope_at_the_three_metre_limit_does_not_hold_the_walker() {
         }
     }
 
+    past_the_limit(&rail_above_a_slope(1., 3.001));
+}
+
+/// Deeper than a hand-assisted crossing: the trial climbs over all the same,
+/// and everyone else keeps to three metres.
+fn past_the_limit(on: &Stone) {
     let mut walker = ready();
-    space(&mut walker, &rail_above_a_slope(1., 3.001));
-    assert!(matches!(walker.posture, Posture::InTheAir(_)));
+    space(&mut walker, on);
+    if cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))) {
+        assert!(matches!(walker.posture, Posture::Climbing(_)), "{walker:?}");
+    } else {
+        assert!(matches!(walker.posture, Posture::InTheAir(_)), "{walker:?}");
+    }
+}
+
+/// Owner, 30/12/2026: long drops are allowed, and the body then falls as it
+/// does from any other edge.
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+#[test]
+fn a_climb_over_a_long_drop_ends_in_an_ordinary_fall() {
+    // The second is past the five metres from which a fall ends in a roll.
+    for (drop, rolls) in [(3.1, false), (3.5, false), (8., true)] {
+        let on = stone(&obstacle(1., 0.07, drop));
+        for rate in [20_u16, 60, 144] {
+            let mut walker = ready();
+            space(&mut walker, &on);
+            let (mut fell, mut pictures) = (false, 0);
+            while matches!(walker.posture, Posture::Climbing(_) | Posture::InTheAir(_)) {
+                advance(&mut walker, &on, 1. / f32::from(rate));
+                fell |= matches!(walker.posture, Posture::InTheAir(_));
+                pictures += 1;
+                assert!(pictures < 6 * u32::from(rate), "stalled: {walker:?}");
+                let body = WalkRules::in_metres().body();
+                assert!(on.is_clear(walker.feet, body), "{walker:?}");
+            }
+            assert!(fell, "{rate} Hz: came down without a fall: {walker:?}");
+            assert!(
+                (walker.feet.y + drop).abs() < 0.01 && walker.feet.z < -1.6,
+                "{rate} Hz: {walker:?}"
+            );
+            assert_eq!(
+                matches!(walker.posture, Posture::Rolling(_)),
+                rolls,
+                "{walker:?}"
+            );
+        }
+    }
 }
 
 #[test]

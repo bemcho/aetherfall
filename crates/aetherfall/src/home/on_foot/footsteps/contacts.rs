@@ -119,6 +119,18 @@ impl Personal {
         out: &mut Vec<Contact>,
     ) {
         let walker = &walk.walker;
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if walker.balance.down() {
+            self.last = None;
+            if let Some((at, gain)) = walker.balance.impact {
+                out.push(Contact {
+                    at,
+                    ground: surface_at(at - root),
+                    gain,
+                });
+            }
+            return;
+        }
         let marks = walk.rules.foot_plants;
         let (phase, run) = gait.unwrap_or_default();
         let (plants_at, gain) = match walker.posture {
@@ -210,6 +222,10 @@ fn action(
                 emit(surface_at(last.feet - root), 0.62);
             }
         }
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        (Posture::InTheAir(_), Posture::Climbing(grip)) if grip.hanging() => {
+            emit(Ground::Paving, 0.34)
+        }
         (Posture::InTheAir(jump), _) => {
             if at.y <= last.feet.y + rules.scale.metres(0.01) {
                 let drop = jump.descent_m(at, rules);
@@ -230,7 +246,8 @@ fn action(
                 Posture::Climbing(previous) => (previous.phase(), previous.landed()),
                 _ => (0., false),
             };
-            if from < marks.climb_hand && climb.phase() >= marks.climb_hand {
+            if !climb.is_high_step() && from < marks.climb_hand && climb.phase() >= marks.climb_hand
+            {
                 emit(Ground::Paving, 0.24);
             }
             if from < marks.climb_heel && climb.phase() >= marks.climb_heel {

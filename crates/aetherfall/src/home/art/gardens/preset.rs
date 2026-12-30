@@ -334,7 +334,8 @@ mod tests {
     }
 
     /// Compare SHA-256 of sorted plant IDs, one per line, to a separate draw on the
-    /// installed layout. The R15 placements are shared through R19.
+    /// installed layout. R21 lowers ledge-682 into the cell below. Minimum, Compact
+    /// and Balanced each replace full-05984 with one other plant at the same budget.
     #[test]
     #[ignore = "reads the installed garden release"]
     fn installed_gardens_match_the_five_measured_plant_selections() {
@@ -350,7 +351,7 @@ mod tests {
                 101,
                 0,
                 0,
-                "a59291a0f37a9486d70dde5749268e8d42e60cbe2d51414d46269f56bf00a8df",
+                "0eb08097c1da3317020bd831cf3fc30ffea02a27c340bf42a8e27849bad96a11",
             ),
             (
                 Compact,
@@ -358,7 +359,7 @@ mod tests {
                 212,
                 29,
                 343,
-                "36aec3a325edbc1a659424e1492aa1d07f2ab2d352f411611105313bb978a3db",
+                "7eb7e7504348d94a358852eb248c077388a1359daa39b4d9372b09f56ef9e067",
             ),
             (
                 Balanced,
@@ -366,7 +367,7 @@ mod tests {
                 212,
                 120,
                 554,
-                "1ce21692fbf318366a9cfa4a540a4f95d40b73a4eb17fd0503ab8ef923c7cf11",
+                "8cbfb81068f391074c53b0506dd2646048db91651958d8d63b4da2fe77956430",
             ),
             (
                 High,

@@ -74,6 +74,7 @@ const GREY_SIDE: u32 = 2u;
 const MEETS_SIDE: u32 = 3u;
 const DARK_SIDE: u32 = 4u;
 const SANDY_DARK_SIDE: u32 = 5u;
+const SANDSTONE_SIDE: u32 = 6u;
 
 // One entry for each binding of the extension, used or not: the game fills all four.
 @if(BINDLESS)
@@ -328,6 +329,14 @@ fn floor_share(distance: f32, place: vec2<f32>, pixel: PixelSize) -> f32 {
     return mix(plain, worn, seen);
 }
 
+// A vertical wall has the same east and south coordinates from top to bottom. Floor noise would
+// repeat up the whole wall and cut stripes into the bond. Follow its measured edge in both passes.
+@if(BORDER_BLEND)
+fn sandstone_amount(alpha: f32) -> f32 {
+    let distance = (alpha - 0.5) * ALPHA_SPAN;
+    return 1.0 - smoothstep(-0.25 * BAND, 0.25 * BAND, distance);
+}
+
 // How much of the stone across a measured line shows. Where that is rock the mesh is a floor, and
 // gives up what the sum does not leave it. A rock takes floor only where it faces up.
 @if(BORDER_BLEND)
@@ -340,6 +349,9 @@ fn measured_amount(
 ) -> f32 {
     let place = city_metres(world_position, stone).xz;
     let pixel = pixel_at(world_position.xyz);
+    if stone.side == SANDSTONE_SIDE {
+        return sandstone_amount(alpha);
+    }
     let share = floor_share(line_distance(stone, alpha, mark), place, pixel);
     if stone.incoming_from_sides != 0u {
         return 1.0 - share;

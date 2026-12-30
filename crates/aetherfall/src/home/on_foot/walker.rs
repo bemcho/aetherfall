@@ -102,10 +102,47 @@ impl Default for WalkRules {
     }
 }
 
+/// Why a text holds no rules to walk by.
+#[derive(Debug)]
+pub(super) enum RulesError {
+    Syntax(ron::error::SpannedError),
+    /// A reaching jump pushes harder than an ordinary one, never less.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    ReachUnderTheJump {
+        reach_m: f32,
+        jump_m: f32,
+    },
+}
+
+impl std::fmt::Display for RulesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Syntax(error) => write!(f, "{error}"),
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            Self::ReachUnderTheJump { reach_m, jump_m } => write!(
+                f,
+                "reach_jump_m is {reach_m} m, under the jump's height of {jump_m} m"
+            ),
+        }
+    }
+}
+
 impl WalkRules {
     pub(super) fn trial() -> Self {
-        ron::from_str(include_str!("../../../../../data/home/walk_trial.ron"))
-            .expect("built-in walk trial rules")
+        Self::read(include_str!("../../../../../data/home/walk_trial.ron"))
+            .unwrap_or_else(|error| panic!("built-in walk trial rules: {error}"))
+    }
+
+    fn read(text: &str) -> Result<Self, RulesError> {
+        let rules: Self = ron::from_str(text).map_err(RulesError::Syntax)?;
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if rules.climb.reach_jump_m() < rules.jump.height_m {
+            return Err(RulesError::ReachUnderTheJump {
+                reach_m: rules.climb.reach_jump_m(),
+                jump_m: rules.jump.height_m,
+            });
+        }
+        Ok(rules)
     }
 
     /// The trial's rules where a city unit is a metre.
@@ -138,7 +175,7 @@ impl WalkRules {
         self.body_in(Posture::Standing)
     }
 
-    fn body_in(self, posture: Posture) -> BodySize {
+    pub(super) fn body_in(self, posture: Posture) -> BodySize {
         let height_m = match posture {
             Posture::Standing | Posture::InTheAir(_) | Posture::Climbing(_) => self.height_m,
             // As high as the crouch, so that whoever gets up from a roll fits there.
@@ -210,7 +247,7 @@ pub(super) fn turn_between(from: f32, to: f32) -> f32 {
 }
 
 /// The level direction that the keys mean, of length 1, or nothing.
-fn heading(steering: Steering, view_yaw: f32) -> Vec2 {
+pub(super) fn heading(steering: Steering, view_yaw: f32) -> Vec2 {
     let local = Vec2::new(steering.right, -steering.forward).normalize_or_zero();
     Vec2::from_angle(-view_yaw).rotate(local)
 }
@@ -254,6 +291,8 @@ fn changed_pace(from: Vec2, wanted: Vec2, rules: &WalkRules, seconds: f32) -> (V
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Walker {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) balance: super::ragdoll::Balance,
     pub(super) feet: Vec3,
     pub(super) facing: f32,
     pub(super) walked_m: f32,
@@ -282,6 +321,22 @@ impl Walker {
         solid: &impl Footing,
         rules: &WalkRules,
     ) {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        {
+            self.balance.forward_held = steering.forward > 0.;
+            if let Posture::Climbing(climb) = &mut self.posture
+                && climb.hanging()
+            {
+                if steering.jumps || steering.forward < 0. {
+                    let (flight, velocity) = climb.let_go(self.feet, steering.jumps, rules);
+                    self.posture = Posture::InTheAir(flight);
+                    self.velocity_m_s = velocity;
+                } else {
+                    climb.request_pull(self.balance.forward_held, solid, rules);
+                }
+                return;
+            }
+        }
         // As with an ordinary landing, a held direction can lead away from
         // a person who came underneath the fall on the first grounded step.
         if let Posture::Climbing(climb) = self.posture
@@ -305,6 +360,20 @@ impl Walker {
             self.velocity_m_s = self.wanted_velocity(steering, view_yaw, rules);
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
         }
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.has_climb
+            && self.balance.ready
+            && self.posture == Posture::Standing
+            && !steering.jumps
+            && steering.rolls.is_none()
+            && !steering.crawls
+            && !steering.crouches
+            && let Some(step) = Climb::walk_up(self, heading(steering, view_yaw), solid, rules)
+        {
+            self.facing = yaw_of(step.forward.xz());
+            self.posture = Posture::Climbing(step);
+            return;
+        }
         if steering.jumps && self.posture == Posture::Standing {
             if self.has_climb && steering.rolls.is_none() {
                 let direction = heading(steering, view_yaw);
@@ -320,6 +389,15 @@ impl Walker {
                 {
                     self.posture = Posture::Climbing(climb);
                     self.facing = yaw_of(climb.forward.xz());
+                    return;
+                }
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                if self.balance.ready
+                    && let Some((jump, velocity)) =
+                        Climb::reaching_jump(self, forward, direction, solid, rules)
+                {
+                    self.velocity_m_s = velocity;
+                    self.posture = Posture::InTheAir(jump);
                     return;
                 }
             }
@@ -404,7 +482,22 @@ impl Walker {
             Posture::InTheAir(jump) => jump.steer(self.velocity_m_s, heading, rules, seconds),
             Posture::Standing | Posture::Crouched | Posture::Lying(_) => {
                 let wanted = self.wanted_velocity(steering, view_yaw, rules);
-                changed_pace(self.velocity_m_s, wanted, rules, seconds)
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                let braking = if self.posture == Posture::Standing {
+                    self.balance
+                        .braking_stride(self.velocity_m_s, wanted, rules, seconds)
+                } else {
+                    None
+                };
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                {
+                    braking
+                        .unwrap_or_else(|| changed_pace(self.velocity_m_s, wanted, rules, seconds))
+                }
+                #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+                {
+                    changed_pace(self.velocity_m_s, wanted, rules, seconds)
+                }
             }
         };
         self.velocity_m_s = velocity.clamp(allowed.min, allowed.max);
@@ -427,12 +520,23 @@ impl Walker {
         rules: &WalkRules,
         seconds: f32,
     ) {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        let backwards = self.leaving_wall() || self.balance.braking_backwards(self.facing);
         let covered = self.go(solid, way, rules, seconds);
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if backwards {
+            return;
+        }
         // What is left of a way straight into a wall points anywhere.
         let is_noise = covered.length() < way.length() * NOISE;
         if covered != Vec2::ZERO && !(self.is_lying() && is_noise) {
             self.turn(yaw_of(covered), solid, rules, seconds);
         }
+    }
+
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    fn leaving_wall(&self) -> bool {
+        matches!(self.posture, Posture::InTheAir(jump) if jump.from_grip)
     }
 
     /// Goes on by `way` without a turn. Returns the level way that was covered.
@@ -477,6 +581,9 @@ impl Walker {
         self.posture = if climb.finished() {
             self.velocity_m_s = Vec2::ZERO;
             Posture::Standing
+        } else if let Some(fall) = climb.long_fall(feet, rules) {
+            self.velocity_m_s = Vec2::ZERO;
+            Posture::InTheAir(fall)
         } else {
             Posture::Climbing(climb)
         };
@@ -513,6 +620,17 @@ impl Walker {
         self.flown_up_m = rules.scale.real(delta.y);
         self.walked_m += rules.scale.real(delta.xz().length());
         self.velocity_m_s = flown.velocity.xz() * rules.scale.real(1.);
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.balance.ready
+            && self.has_climb
+            && flown.support == Support::Air
+            && let Some(grab) = Climb::catch_lip(self, jump, solid, rules)
+        {
+            self.facing = yaw_of(grab.forward.xz());
+            self.posture = Posture::Climbing(grab);
+            self.velocity_m_s = Vec2::ZERO;
+            return delta.xz();
+        }
         self.posture = match (flown.support, jump.then_rolls) {
             (Support::Air, _) => Posture::InTheAir(jump),
             (_, None) => Posture::Standing,
@@ -662,6 +780,10 @@ impl Walker {
         seconds: f32,
     ) {
         if matches!(self.posture, Posture::Climbing(_)) {
+            return;
+        }
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.leaving_wall() {
             return;
         }
         if self.is_lying() {
@@ -2262,6 +2384,18 @@ mod tests {
         assert_eq!(way.length(), 1.25);
         walker.step(&yard(), way, &WalkRules::in_metres(), 0.5);
         assert!((walker.feet.z + 0.70).abs() < 0.01);
+    }
+
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    #[test]
+    fn rules_with_a_reach_under_the_jump_are_refused() {
+        let text = include_str!("../../../../../data/home/walk_trial.ron");
+        let short = text.replace("reach_jump_m: 0.84", "reach_jump_m: 0.60");
+        assert_ne!(short, text, "the shipped reach has changed");
+        assert!(matches!(
+            WalkRules::read(&short),
+            Err(RulesError::ReachUnderTheJump { .. })
+        ));
     }
 
     #[test]

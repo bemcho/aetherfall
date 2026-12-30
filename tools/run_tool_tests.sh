@@ -3,7 +3,8 @@
 # tools/speed/test_*.py file as its own unittest process, discovered from its own folder, and each
 # tools/test_*.sh script, TOOL_TEST_JOBS at a time (default 6). Each file writes to its
 # own log; once all have run, each failing file's log and name are printed one after another, so parallel output
-# never interleaves. Any failure, or finding no tests at all, fails the run. The pwq gate calls this.
+# never interleaves. A file that skipped tests is named, because a missing city or tool can hide a check.
+# Any failure, or finding no tests at all, fails the run. The pwq gate calls this.
 set -eu
 cd "$(dirname "$0")/.."
 logs=$(mktemp -d)
@@ -28,5 +29,6 @@ xargs -0 -P "${TOOL_TEST_JOBS:-6}" -n 1 sh -c '
 for failed in "$logs"/*.failed; do
   [ -e "$failed" ] && cat "$failed"
 done
+grep -H "(.*skipped=" "$logs"/*.log | sed "s|^$logs/||; s|^|tool tests skipped: |" || true
 [ "$status" -eq 0 ] || exit 1
 echo "tool tests passed: $count files"

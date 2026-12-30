@@ -143,12 +143,22 @@ struct Source {
 struct Held {
     mesh: SolidMesh,
     houses: Vec<Vec3>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    faces: Vec<[Vec3; 3]>,
+}
+
+#[derive(Debug)]
+struct TileGeometry {
+    mesh: SolidMesh,
+    // Keep exactly the checked triangles that the capsule walks on, including placed houses.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    faces: Vec<[Vec3; 3]>,
 }
 
 struct Coming {
     tile: Tile,
     houses: Vec<Vec3>,
-    read: Task<Result<SolidMesh, GroundError>>,
+    read: Task<Result<TileGeometry, GroundError>>,
 }
 
 /// Why a body can or cannot walk at a place.
@@ -278,14 +288,14 @@ impl Ground {
 
     /// Called once a picture. Never waits: takes a read that has finished, lets go of the stone
     /// far from `feet` and starts the next read, one at a time.
-    pub(super) fn hold_around(&mut self, feet: Vec3, heading: Vec2) {
+    pub(super) fn hold_for_walker(&mut self, feet: Vec3, heading: Vec2, reach: f32) {
         self.take_the_finished_read();
         let Some(under) = self.cell_of(feet) else {
             return;
         };
         // After the take, so that what arrives too late is let go at once.
         self.keep_near(feet, under, &[]);
-        let houses = self.houses_round(feet);
+        let houses = self.houses_round(feet, reach);
         self.change_houses(&houses);
         if self.coming.is_none() {
             self.coming = self
@@ -294,8 +304,8 @@ impl Ground {
         }
     }
 
-    /// As `hold_around`, for a line of sight that ends at the first of `places`: its tiles are read
-    /// in that order, then those round its end, where a walk may begin.
+    /// Read the tiles along the line of sight in the order of `places`,
+    /// then the neighbours of the first point, where a walk may begin.
     pub(super) fn hold_in_sight(&mut self, places: &[Vec3]) {
         self.take_the_finished_read();
         let Some((&end, under)) = places
@@ -346,11 +356,14 @@ impl Ground {
 
     /// The houses that the stone shall have while the walker is at `feet`: a house that they stand
     /// in or close by neither comes nor goes. Its walls would hold them fast, or its floor be gone.
-    fn houses_round(&self, feet: Vec3) -> Vec<Vec3> {
+    fn houses_round(&self, feet: Vec3, reach: f32) -> Vec<Vec3> {
         let Some(greenhouse) = &self.greenhouse else {
             return Vec::new();
         };
-        let stays_as_it_is = |plot: Vec3| greenhouse.is_within(plot, feet, self.border_units);
+        // When lying down, `feet` is the body's middle. Its head and
+        // heels can reach past the tile border. Both lengths are city units.
+        let clearance = self.border_units.max(reach);
+        let stays_as_it_is = |plot: Vec3| greenhouse.is_within(plot, feet, clearance);
         let gone = self
             .solid_houses
             .iter()
@@ -673,6 +686,44 @@ impl Ground {
         Some(&self.held.get(&self.tile_of(at)?)?.mesh)
     }
 
+    /// The replacement tile begins in front of the glass, where the two
+    /// copies of the doorway still agree. Visibility changes farther in.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn same_tile(&self, a: Vec3, b: Vec3) -> bool {
+        self.tile_of(a) == self.tile_of(b)
+    }
+
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn nearby_faces(
+        &self,
+        at: Vec3,
+        radius: f32,
+        mut include: impl FnMut(&[[Vec3; 3]]),
+    ) {
+        let Some(tile) = self.tile_of(at) else { return };
+        let mut visit = |tile| {
+            if let Some(held) = self.held.get(&tile) {
+                include(&held.faces);
+            }
+        };
+        match tile {
+            // The interior replaces the exterior in this volume, including the doorway.
+            Tile::Rooms => visit(tile),
+            Tile::Cell(cell) => {
+                for next in cell.and_round_it(READ_RINGS) {
+                    let low = Vec2::new(next.east as f32, next.south as f32) * self.cell_units;
+                    if at
+                        .xz()
+                        .distance(at.xz().clamp(low, low + Vec2::splat(self.cell_units)))
+                        <= radius
+                    {
+                        visit(Tile::Cell(next));
+                    }
+                }
+            }
+        }
+    }
+
     fn take_the_finished_read(&mut self) {
         let Some(coming) = &mut self.coming else {
             return;
@@ -683,7 +734,15 @@ impl Ground {
         let (tile, houses) = (coming.tile, mem::take(&mut coming.houses));
         self.coming = None;
         match outcome {
-            Ok(mesh) => self.take(tile, Held { mesh, houses }),
+            Ok(read) => self.take(
+                tile,
+                Held {
+                    mesh: read.mesh,
+                    houses,
+                    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                    faces: read.faces,
+                },
+            ),
             Err(GroundError::Greenhouse(error)) => self.lose_the_greenhouse(&error),
             Err(error) => {
                 if let Some(source) = self.sources.get(&tile) {
@@ -943,13 +1002,17 @@ fn read_tile(
     register: &str,
     root: f32,
     built: Option<&Built>,
-) -> Result<SolidMesh, GroundError> {
+) -> Result<TileGeometry, GroundError> {
     let mut faces = read_faces(source, register, root)?;
     if let Some(built) = built {
         let stone = built.faces(register);
         faces.extend(stone.map_err(|error| GroundError::Greenhouse(Box::new(error)))?);
     }
-    SolidMesh::new(&faces).map_err(GroundError::Mesh)
+    Ok(TileGeometry {
+        mesh: SolidMesh::new(&faces).map_err(GroundError::Mesh)?,
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        faces,
+    })
 }
 
 fn read_faces(source: &Source, register: &str, root: f32) -> Result<Vec<[Vec3; 3]>, GroundError> {

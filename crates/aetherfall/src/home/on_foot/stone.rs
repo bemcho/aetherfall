@@ -349,11 +349,12 @@ impl Stone {
         can_begin.then_some(feet)
     }
 
-    /// Called once a picture: reads and lets go of the stone round `feet`. Never waits.
-    fn hold_around(&mut self, feet: Vec3, heading: Vec2) {
+    /// Read and release the stone around the whole body without waiting.
+    fn hold_around(&mut self, walk: &OnFoot) {
         // The square is all there from the start.
         if let Self::City(ground) = self {
-            ground.hold_around(feet, heading);
+            let walker = &walk.walker;
+            ground.hold_for_walker(walker.feet, walker.velocity_m_s, walker.reach(&walk.rules));
         }
     }
 
@@ -440,7 +441,7 @@ pub(super) fn hold(
         // The entire route was loaded and swept at takeoff. Delay swapping
         // in a new greenhouse or evicting tiles until the feet are down.
         if !matches!(walk.walker.posture, Posture::Climbing(_)) {
-            stone.hold_around(walk.walker.feet, walk.walker.velocity_m_s);
+            stone.hold_around(&walk);
         }
         return;
     }

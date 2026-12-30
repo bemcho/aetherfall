@@ -56,6 +56,17 @@
     // Space can take a standing walker over a rail when the figure has ClimbUp.
     climb: (
         reach_m: 0.8,
+        // The fitted walking trial can take a high step onto a broad dry top.
+        // A thin rail or a drop beyond the lip still needs Space.
+        auto_step_m: 1.05,
+        // A jump can reach a higher edge. The actual arm length bounds the grip.
+        grip_distance_m: 0.53,
+        // The extra push is only for a checked high handhold. Ordinary
+        // jumps keep their original height and gravity.
+        reach_jump_m: 0.84,
+        pull_m_s: 1.22,
+        kick_away_m_s: 2.85,
+        kick_up_m_s: 1.45,
         run_ahead_s: 0.3,
         lowest_m: 0.4,
         height_share: 0.86,
