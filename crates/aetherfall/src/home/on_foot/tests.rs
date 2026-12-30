@@ -1771,6 +1771,36 @@ fn a_held_space_jumps_once() {
     }
 }
 
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+#[test]
+fn automatic_climbing_uses_the_bound_jump_and_manual_disarms_it() {
+    let scratch = Scratch::new("foot-climb-action");
+    let (mut app, _) = trial(&scratch);
+    app.world_mut().write_message(Rebind {
+        action: Action::FootJump,
+        binding: Binding::Key(KeyCode::KeyJ),
+    });
+    app.update();
+    begin(&mut app);
+    let held = |app: &App| {
+        app.world()
+            .resource::<OnFoot>()
+            .walker
+            .balance
+            .climbing
+            .held()
+    };
+    key(&mut app, KeyCode::KeyJ, Pressed);
+    updates(&mut app, 2);
+    assert!(held(&app));
+    app.world_mut().write_message(gt_settings::SetGameValue {
+        key: "climbing".into(),
+        value: "manual".into(),
+    });
+    app.update();
+    assert!(!held(&app));
+}
+
 #[test]
 fn space_does_nothing_while_somebody_lies_and_jumps_once_they_stand() {
     let scratch = Scratch::new("foot-jump-lying");

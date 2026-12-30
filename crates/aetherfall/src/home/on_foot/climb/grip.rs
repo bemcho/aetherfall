@@ -323,6 +323,23 @@ impl Climb {
         None
     }
 
+    /// Limit held-key retries to a nearby obstruction. The usual vault
+    /// and grip tests still have to prove a complete path past it.
+    pub(in super::super) fn obstacle_ahead(
+        feet: Vec3,
+        direction: Vec2,
+        solid: &impl Footing,
+        rules: &WalkRules,
+    ) -> bool {
+        let Some(stone) = solid.climbing_stone() else {
+            return false;
+        };
+        let body = rules.body();
+        let from = feet + Vec3::Y * (body.height_m * 0.5);
+        let to = from + direction.extend(0.).xzy() * rules.scale.metres(rules.climb.reach_m);
+        stone.ball_way(from, to, body.radius_m) < 1.
+    }
+
     /// A deliberate jump towards a lip can put a little of the takeoff
     /// into forward motion and a stronger push from the toes. Test the
     /// same hands, clearance and exit as a catch, from a possible apex.
@@ -331,6 +348,7 @@ impl Climb {
         w: &Walker,
         aim: Vec2,
         input: Vec2,
+        continuing: bool,
         solid: &impl Footing,
         rules: &WalkRules,
     ) -> Option<(Jump, Vec2)> {
@@ -357,10 +375,10 @@ impl Climb {
         let gap = scale.real((hold.grip?.edge - w.feet).dot(hold.forward));
         let height = scale.real(hold.grip?.edge.y - w.feet.y);
         // Keep ordinary takeoffs, including a stationary sideways grab.
-        if reach
+        let ordinary = reach
             .hanging_height(gap.max(goal_gap))
-            .is_some_and(|h| height <= h + rules.jump.height_m)
-        {
+            .is_some_and(|h| height <= h + rules.jump.height_m);
+        if ordinary && !continuing {
             return refuse(|| Refusal::JumpAlreadyReaches {
                 gap_m: gap,
                 height_m: height,
@@ -379,6 +397,12 @@ impl Climb {
         ) || !hold.can_pull(solid, rules)
         {
             return None;
+        }
+        if ordinary {
+            return Some((
+                Jump::new(w.feet, w.velocity_m_s, input, rules),
+                w.velocity_m_s,
+            ));
         }
         // Clear the rim with the palm. Aiming never adds a second impulse
         // in flight or takes away an existing running start.
@@ -672,6 +696,7 @@ impl Climb {
     pub(in super::super) fn request_pull(
         &mut self,
         forward: bool,
+        auto_pull: bool,
         solid: &impl Footing,
         rules: &WalkRules,
     ) {
@@ -680,9 +705,11 @@ impl Climb {
         };
         if !forward {
             grip.wait_for_w = false;
-            return;
         }
-        if !grip.wait_for_w && grip.age >= CATCH_S && self.can_pull(solid, rules) {
+        if (auto_pull || (forward && !grip.wait_for_w))
+            && grip.age >= CATCH_S
+            && self.can_pull(solid, rules)
+        {
             self.grip.as_mut().unwrap().pulling = true;
         }
     }
