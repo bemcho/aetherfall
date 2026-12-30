@@ -731,7 +731,10 @@ fn the_city_shows_only_when_every_part_is_there_and_the_shaders_are_quiet() {
 
 #[test]
 fn the_log_names_the_release_and_says_loaded_only_for_a_complete_city() {
-    assert_eq!(INSTALLED.folder_in_data, format!("{}/city", INSTALLED.name()));
+    assert_eq!(
+        INSTALLED.folder_in_data,
+        format!("{}/city", INSTALLED.name())
+    );
 
     let scratch = Scratch::new("city-reported-loaded");
     let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
