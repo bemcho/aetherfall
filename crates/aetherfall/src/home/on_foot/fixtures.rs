@@ -106,6 +106,11 @@ impl MovingBox {
         }
     }
 
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn rests(&self) -> bool {
+        self.velocity == Vec3::ZERO && self.spin_rad_s == 0.
+    }
+
     /// The height of its top at a place over it.
     pub(in crate::home) fn top_at(&self, at: Vec2) -> Option<f32> {
         let up = self.placed.rotation * Vec3::Y;
@@ -266,6 +271,21 @@ impl MovingSolids {
 pub(super) struct AmongMoving<'a, S> {
     solid: &'a S,
     boxes: Vec<Moved>,
+}
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+impl<'a, S> AmongMoving<'a, S> {
+    /// `solid` with boxes that somebody else has gathered.
+    pub(super) fn of(solid: &'a S, boxes: &[MovingBox]) -> Self {
+        let still = |&now: &MovingBox| Moved {
+            now,
+            before: now.placed,
+        };
+        Self {
+            solid,
+            boxes: boxes.iter().map(still).collect(),
+        }
+    }
 }
 
 impl<S: Footing> AmongMoving<'_, S> {

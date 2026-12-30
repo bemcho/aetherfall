@@ -128,6 +128,12 @@ impl View<'_> {
             rules: walk.rules,
             posts,
             closed_gate,
+            moving: self
+                .moving
+                .iter()
+                .flat_map(|moving| moving.near(walk.walker.feet))
+                .copied()
+                .collect(),
         })
     }
 }
@@ -338,9 +344,7 @@ pub(super) fn pose(
     let w = &mut walk.walker;
     w.balance.impact = None;
     let before = w.feet.y;
-    if let Some(moving) = &view.moving {
-        fall.stand_among(moving.near(w.feet));
-    }
+    fall.stand_among(&street.moving);
     let result = fall.advance(skin, &street, w, &clip, intent, dt);
     w.flown_up_m = street.rules.scale.real(w.feet.y - before);
     let mut transforms = entities.p0();
@@ -436,7 +440,7 @@ impl Fall {
     }
 
     /// The boxes push the body and it does not push them back.
-    fn stand_among<'a>(&mut self, boxes: impl Iterator<Item = &'a MovingBox>) {
+    fn stand_among(&mut self, boxes: &[MovingBox]) {
         let space = self.terrain.space;
         let world = self.app.world_mut();
         for entity in self.moving.drain(..) {
@@ -576,10 +580,11 @@ impl Fall {
         self.body.rig.sample(world);
         let hips = self.body.rig.hips(world)?.translation;
         let at = space.city(hips);
-        if !at.is_finite() || hips.y < -12. || !street.stone.knows(at) {
+        let has_sunk_away = hips.y < -12. && !street.is_carried(at);
+        if !at.is_finite() || has_sunk_away || !street.stone.knows(at) {
             return None;
         }
-        let floor = street.stone.floor(at, 0.04 * space.unit, 1.35 * space.unit);
+        let floor = street.floor(at, 0.04 * space.unit, 1.35 * space.unit);
         let feet = at.with_y(floor.map_or(at.y - 0.65 * space.unit, |(h, _)| h));
         if street.stone.is_in_deep_water(feet, street.rules.limits()) {
             return None;
