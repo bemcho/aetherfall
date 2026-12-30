@@ -1,45 +1,47 @@
-//! Lying: a body as long as it is tall. An upright post cannot be long, so a row of them carries it:
-//! one in the middle, where the walker is, and as many before it as behind it.
+//! The walker supplies the current ground, facing and body proportions. The template checks
+//! every support of the prone body. Here we ease the displayed pose over steps.
 
 use bevy::prelude::*;
-use gt_collision::{BodySize, Stepped};
+use gt_collision::{BodySize, CrawlRules, CrawlSurface, Prone, StepLimits, Stepped};
 
 use super::{
     stone::Footing,
     walker::{WalkRules, direction_of},
 };
 
-/// About two thirds of the way to a new slope are done in this time, so that the figure does not leap
-/// on stairs.
-const SETTLES_S: f32 = 0.12;
-/// At the most a post ends up so far off the place that it was sent to, in city units.
-const ARRIVED: f32 = 0.002;
-/// A post is put only where one so much wider has room, in city units. `is_clear` forgives 0.002, so
-/// 0.0002 stay free: a post that touches a wall gets no way from `step` any more, not even along it.
-const WIDER: f32 = 0.0022;
-/// How many posts carry each half of the body. They stand half a radius apart or less, so that the
-/// end of a wall that comes to stand between two of them reaches about 1 cm into the body's side.
-const POSTS: usize = 6;
-const ALL_POSTS: usize = 1 + 2 * POSTS;
-/// So much of its radius has a post that feels the way to the next one: it passes the end of a wall
-/// that stands between the two of them, however deep that reaches into the body.
-const FEELER: f32 = 0.96;
-/// The post that a wall turns aside may send another one into a wall: so often the way is tried anew.
-const TRIES: u8 = 4;
-/// A way along a wall can end too near to it for a post to be put there, and `is_clear` answers only
-/// to about 0.0005 beside a slanting wall. Then what is left of the way is tried turned by these, in
-/// radians, or the wall would hold the body. Turning the wanted way instead makes it sway.
-const ASIDE_RAD: [f32; 4] = [0.2, -0.2, 0.5, -0.5];
+pub(super) type Lying = Prone<13>;
 
-/// Where the posts of a lying body stand, from the one next to its middle to the one at its end. The
-/// middle is the walker's place.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Lying {
-    ahead: [Vec3; POSTS],
-    behind: [Vec3; POSTS],
+/// Keep the same tile, gate and bystander checks as the upright walker.
+pub(super) struct Surface<'a, F>(pub(super) &'a F);
+
+impl<F: Footing> CrawlSurface for Surface<'_, F> {
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        self.0.step(feet, along, body, limits)
+    }
+
+    fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
+        self.0.is_clear(feet, body)
+    }
 }
 
-/// How a lying body lies on uneven ground.
+pub(super) fn room_to_lie(
+    middle: Vec3,
+    facing: f32,
+    solid: &impl Footing,
+    rules: &WalkRules,
+) -> Option<Lying> {
+    let shape = CrawlRules {
+        post: rules.lying_post(),
+        ahead_m: rules.scale.metres(rules.lying_ahead_m),
+        behind_m: rules.scale.metres(rules.lying_back_m),
+        limits: rules.limits(),
+    };
+    Lying::fit(&Surface(solid), middle, direction_of(facing), shape)
+}
+
+const SETTLES_S: f32 = 0.12;
+
+/// The displayed pitch and height adjustment on uneven ground.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Slope {
     /// In radians, above 0 with the head higher than the heels.
@@ -49,178 +51,16 @@ pub(super) struct Slope {
 }
 
 impl Slope {
+    pub(super) fn of(body: &Lying) -> Self {
+        let (pitch, lift) = body.pitch_and_lift();
+        Self { pitch, lift }
+    }
+
     pub(super) fn nearer_to(self, wanted: Self, seconds: f32) -> Self {
         let share = 1. - (-seconds / SETTLES_S).exp();
         Self {
             pitch: self.pitch.lerp(wanted.pitch, share),
             lift: self.lift.lerp(wanted.lift, share),
-        }
-    }
-}
-
-/// The body lying with its middle at `middle`, or nothing where it has no room for its length. The
-/// only place that asks for that room: whoever lies down or turns has the answer from here.
-pub(super) fn room_to_lie(
-    middle: Vec3,
-    facing: f32,
-    solid: &impl Footing,
-    rules: &WalkRules,
-) -> Option<Lying> {
-    let ahead = direction_of(facing);
-    let full = rules.lying_post();
-    let feeler = BodySize {
-        radius_m: full.radius_m * FEELER,
-        ..full
-    };
-    // Each post goes to its place from the one before it, so that no wall can stand between them.
-    let half = |along: Vec2| {
-        let (mut posts, mut at) = ([middle; POSTS], middle);
-        for (post, number) in posts.iter_mut().zip(1_u8..) {
-            let place = middle.xz() + along * (f32::from(number) / POSTS as f32);
-            let there = solid.step(at, place - at.xz(), feeler, rules.limits()).feet;
-            let landed = solid.step(there, place - there.xz(), full, rules.limits());
-            at = standing_at(place, landed.feet, solid, rules)?;
-            *post = at;
-        }
-        Some(posts)
-    };
-    Some(Lying {
-        ahead: half(ahead * rules.scale.metres(rules.lying_ahead_m))?,
-        behind: half(-ahead * rules.scale.metres(rules.lying_back_m))?,
-    })
-}
-
-/// A post that `landed` beside its `place` in the body, put there if the stone leaves it room and a
-/// little more.
-fn standing_at(place: Vec2, landed: Vec3, solid: &impl Footing, rules: &WalkRules) -> Option<Vec3> {
-    let post = Vec3::new(place.x, landed.y, place.y);
-    let body = rules.lying_post();
-    let wider = BodySize {
-        radius_m: body.radius_m + WIDER,
-        ..body
-    };
-    let stands = post.distance(landed) <= ARRIVED && solid.is_clear(post, wider);
-    stands.then_some(post)
-}
-
-/// What is left of `way` when each post that meets a wall turns it aside for all of them, and where
-/// that takes them.
-fn way_for_all(
-    posts: &[Vec3; ALL_POSTS],
-    way: Vec2,
-    step: impl Fn(Vec3, Vec2) -> Stepped,
-) -> (Vec2, [Stepped; ALL_POSTS]) {
-    let mut possible = way;
-    for _ in 0..TRIES {
-        let tried = possible;
-        let landed = posts.map(|post| {
-            let landed = step(post, possible);
-            if landed.blocked {
-                possible = (landed.feet - post).xz();
-            }
-            landed
-        });
-        if possible == tried {
-            return (possible, landed);
-        }
-    }
-    (possible, posts.map(|post| step(post, possible)))
-}
-
-/// All posts moved by `way`, or along the walls that they meet, and how the middle landed. Where one
-/// of them has no room, the error is what the walls leave of the way.
-fn all_moved(
-    posts: &[Vec3; ALL_POSTS],
-    way: Vec2,
-    solid: &impl Footing,
-    rules: &WalkRules,
-) -> Result<(Stepped, [Vec3; ALL_POSTS]), Vec2> {
-    let step = |post, way| solid.step(post, way, rules.lying_post(), rules.limits());
-    let (possible, landed) = way_for_all(posts, way, step);
-    let blocked = possible != way || landed.iter().any(|post| post.blocked);
-    let mut moved = *posts;
-    for (post, landed) in moved.iter_mut().zip(&landed) {
-        *post = standing_at(post.xz() + possible, landed.feet, solid, rules).ok_or(possible)?;
-    }
-    let middle = Stepped {
-        feet: moved[0],
-        blocked,
-        ..landed[0]
-    };
-    Ok((middle, moved))
-}
-
-impl Lying {
-    fn head(self) -> Vec3 {
-        self.ahead[POSTS - 1]
-    }
-
-    fn heels(self) -> Vec3 {
-        self.behind[POSTS - 1]
-    }
-
-    /// Moves the whole body by `way`, or along the walls that its posts meet. It stays as straight as
-    /// it is: a post that a wall turns aside takes all others with it.
-    pub(super) fn crawl(
-        self,
-        middle: Vec3,
-        way: Vec2,
-        solid: &impl Footing,
-        rules: &WalkRules,
-    ) -> (Stepped, Self) {
-        let posts = self.posts(middle);
-        let beside_the_wall = |left| {
-            let mut aside = ASIDE_RAD.into_iter().map(Vec2::from_angle);
-            aside.find_map(|turn| {
-                let (landed, posts) = all_moved(&posts, turn.rotate(left), solid, rules).ok()?;
-                let blocked = true;
-                Some((Stepped { blocked, ..landed }, posts))
-            })
-        };
-        let moved = all_moved(&posts, way, solid, rules).map_or_else(beside_the_wall, Some);
-        let Some((stepped, moved)) = moved else {
-            let stays = Stepped {
-                feet: middle,
-                blocked: true,
-                ..solid.step(middle, Vec2::ZERO, rules.lying_post(), rules.limits())
-            };
-            return (stays, self);
-        };
-        (stepped, Self::of_posts(&moved))
-    }
-
-    /// The middle first, then those ahead, then those behind.
-    fn posts(self, middle: Vec3) -> [Vec3; ALL_POSTS] {
-        let mut posts = [middle; ALL_POSTS];
-        posts[1..=POSTS].copy_from_slice(&self.ahead);
-        posts[1 + POSTS..].copy_from_slice(&self.behind);
-        posts
-    }
-
-    fn of_posts(posts: &[Vec3; ALL_POSTS]) -> Self {
-        let half = |first| std::array::from_fn(|post| posts[first + post]);
-        Self {
-            ahead: half(1),
-            behind: half(1 + POSTS),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn ends(self) -> [Vec3; 2] {
-        [self.head(), self.heels()]
-    }
-
-    pub(super) fn slope(self, middle: Vec3, rules: &WalkRules) -> Slope {
-        let rise = self.head().y - self.heels().y;
-        let length = self.head().xz().distance(self.heels().xz());
-        let steepest = rules.limits().steepest_rad;
-        let pitch = rise.atan2(length).clamp(-steepest, steepest);
-        let from_the_heels = middle.xz().distance(self.heels().xz());
-        // In a hollow the ends carry the body, on a ridge the middle does.
-        let carried_at = self.heels().y + from_the_heels * pitch.tan();
-        Slope {
-            pitch,
-            lift: (carried_at - middle.y).max(0.),
         }
     }
 }
@@ -302,16 +142,17 @@ mod tests {
             radius_m: body.radius_m + 0.0021,
             ..body
         };
-        for post in lying.posts(middle) {
+        assert_eq!(lying.middle(), middle);
+        for &post in lying.posts() {
             assert!(solid.is_clear(post, wider), "{case}: {post}");
         }
     }
 
-    /// `assert_free` for upright walls from one point to another, by the exact distance: beside a
-    /// slanting wall `is_clear` calls a post that is free by 0.0005 touching in up to 22 % of cases.
+    /// Check the exact distance to each wall independently of the sweep's clearance test.
     fn assert_free_of(walls: &[[Vec2; 2]], lying: &Lying, middle: Vec3) {
         let radius = f64::from(WalkRules::in_metres().lying_post().radius_m);
-        for post in lying.posts(middle) {
+        assert_eq!(lying.middle(), middle);
+        for &post in lying.posts() {
             for wall in walls {
                 let [a, b] = wall.map(Vec2::as_dvec2);
                 let (to_post, along) = (post.xz().as_dvec2() - a, b - a);
@@ -404,13 +245,13 @@ mod tests {
         for picture in 0..240 {
             let before = middle.xz().dot(ahead);
             let way = (ahead + aside) * 0.008;
-            let (landed, moved) = lying.crawl(middle, way, &solid, &rules);
-            (middle, lying) = (landed.feet, moved);
+            middle = lying.crawl(&solid, way).feet;
             assert!(
                 middle.xz().dot(ahead) > before,
                 "facing {facing}, side {side}: stuck at {middle} in picture {picture}"
             );
-            for post in lying.posts(middle) {
+            assert_eq!(lying.middle(), middle);
+            for &post in lying.posts() {
                 assert!(solid.is_clear(post, rules.lying_post()), "{post}");
             }
         }
@@ -446,7 +287,7 @@ mod tests {
         for (yaw, turned) in [(-0.3 * side, 0.), (0.3 * side, 0.3 * side)] {
             for _ in 0..rate {
                 walker.follow_the_eyes(yaw, &solid, &rules, picture);
-                for post in lying(&walker).posts(walker.feet) {
+                for &post in lying(&walker).posts() {
                     assert!(solid.is_clear(post, rules.lying_post()), "{case}: {post}");
                 }
             }
@@ -458,8 +299,18 @@ mod tests {
     #[test]
     fn the_posts_of_a_body_stand_half_a_radius_apart_or_less() {
         let rules = WalkRules::in_metres();
-        let apart = rules.lying_ahead_m.max(rules.lying_back_m) / POSTS as f32;
-        assert!(apart <= 0.5 * rules.lying_post().radius_m + 1e-6, "{apart}");
+        let lying = room_to_lie(Vec3::ZERO, 0., &ground_with(&[]), &rules).unwrap();
+        let [head, heels] = lying.ends();
+        assert_eq!(head.z, -rules.lying_ahead_m);
+        assert_eq!(heels.z, rules.lying_back_m);
+        let mut posts: Vec<_> = lying.posts().iter().map(|p| p.z).collect();
+        posts.sort_by(f32::total_cmp);
+        for pair in posts.windows(2) {
+            assert!(
+                pair[1] - pair[0] <= 0.5 * rules.lying_post().radius_m + 1e-6,
+                "{pair:?}"
+            );
+        }
     }
 
     #[test]
@@ -470,8 +321,7 @@ mod tests {
         let mut lying = room_to_lie(middle, 0., &solid, &rules).unwrap();
         for _ in 0..300 {
             let way = Vec2::new(0.008, -0.008);
-            let (landed, moved) = lying.crawl(middle, way, &solid, &rules);
-            (middle, lying) = (landed.feet, moved);
+            middle = lying.crawl(&solid, way).feet;
         }
         assert!((middle.z + 2.4).abs() < 0.05, "{middle}");
         assert!((0. ..0.013).contains(&middle.x), "{middle}");
@@ -515,7 +365,6 @@ mod tests {
     #[test]
     fn whoever_lies_at_a_wall_gets_away_with_some_key_within_a_second() {
         let solid = long_wall();
-        let rules = WalkRules::in_metres();
         for rate in [20_u16, 60, 144] {
             // From along the wall to nearly straight into it, flat ways above all.
             for yaw in [1.56, 1.5, 1.4, 1.1, FRAC_PI_4, 0.2, 0.02] {
@@ -528,13 +377,12 @@ mod tests {
                 let held_at = walker.feet;
                 // W, S, D and A, one after the other: each for a second from the same place.
                 let gets_away = [0., PI, -FRAC_PI_2, FRAC_PI_2].into_iter().any(|key| {
-                    let (mut feet, mut body) = (held_at, lying(&walker));
+                    let mut body = lying(&walker);
                     for _ in 0..rate {
                         let way = direction_of(yaw + key) * 0.7 / f32::from(rate);
-                        let (landed, moved) = body.crawl(feet, way, &solid, &rules);
-                        (feet, body) = (landed.feet, moved);
+                        body.crawl(&solid, way);
                     }
-                    feet.distance(held_at) > 0.3
+                    body.middle().distance(held_at) > 0.3
                 });
                 assert!(gets_away, "{rate} pictures a second, {yaw}: {held_at}");
             }
@@ -660,7 +508,7 @@ mod tests {
         for _ in 0..120 {
             walker.follow_keys(LIE, PI, &solid, &rules);
             walker.follow_the_eyes(PI, &solid, &rules, 1. / 60.);
-            for post in lying(&walker).posts(walker.feet) {
+            for &post in lying(&walker).posts() {
                 assert!(solid.is_clear(post, rules.lying_post()), "{post}");
             }
         }
@@ -731,16 +579,15 @@ mod tests {
             })
             .collect();
         let solid = ground_with(&steps);
-        let rules = WalkRules::in_metres();
         let mut walker = Walker::default();
         go(&mut walker, &solid, CRAWL, 0., 60, 5.);
-        let slope = walker.wanted_slope(&rules);
+        let slope = walker.wanted_slope();
         assert!((slope.pitch - 0.516).abs() < 0.12, "{slope:?}");
         go(&mut walker, &solid, CRAWL, 0., 60, 6.);
         assert!((walker.feet.y - 1.7).abs() < 0.01, "{}", walker.feet);
-        assert!(walker.wanted_slope(&rules).pitch.abs() < 0.01);
+        assert!(walker.wanted_slope().pitch.abs() < 0.01);
         go(&mut walker, &solid, CRAWL, PI, 60, 7.);
-        assert!(walker.wanted_slope(&rules).pitch < -0.3, "{}", walker.feet);
+        assert!(walker.wanted_slope().pitch < -0.3, "{}", walker.feet);
         go(&mut walker, &solid, CRAWL, PI, 60, 7.);
         assert!(walker.feet.y.abs() < 0.01, "{}", walker.feet);
     }
@@ -791,20 +638,13 @@ mod tests {
     }
 
     #[test]
-    fn a_hollow_is_bridged_a_ridge_carries_and_a_slope_has_its_limit() {
-        let rules = WalkRules::in_metres();
-        let slope = |head_y, middle_y| {
-            let lying = Lying {
-                ahead: [Vec3::new(0., head_y, -0.9); POSTS],
-                behind: [Vec3::new(0., 0., 0.66); POSTS],
-            };
-            lying.slope(Vec3::Y * middle_y, &rules)
+    fn the_displayed_slope_settles_without_snapping_to_the_ground() {
+        let target = Slope {
+            pitch: 0.5,
+            lift: 1.,
         };
-        let level = |lift| Slope { pitch: 0., lift };
-        assert_eq!(slope(0., -0.2), level(0.2));
-        assert_eq!(slope(0., 0.2), level(0.));
-        assert_eq!(slope(5., 0.).pitch, FRAC_PI_4);
-        let half_way = Slope::default().nearer_to(level(1.), SETTLES_S);
+        let half_way = Slope::default().nearer_to(target, SETTLES_S);
+        assert!((half_way.pitch - 0.316).abs() < 0.001, "{half_way:?}");
         assert!((half_way.lift - 0.632).abs() < 0.001, "{half_way:?}");
     }
 }

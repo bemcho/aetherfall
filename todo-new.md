@@ -304,7 +304,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[agent2]** **People make room for the middle of a lying player only** (`player_on` in `home/walkers.rs`,
   `home/walkers/gives_way.rs`). They walk over the head and the legs. Two at both sides, less than 1.3 m apart, then hold
   the body until the player lets go of Left Ctrl, and with somebody on the legs the key for one side can lead slowly to
-  the other (`way_for_all` in `on_foot/crawl.rs` never asks for the wanted way). By calculation, not seen in the game.
+  the other (`Prone::common_step` in `gt_collision` never asks for the wanted way). By calculation, not seen in the game.
   Give `Player` the body's length and let people keep off all of it. Test: nobody who walks comes over a lying player. S.
 - [ ] **[agent2]** **A neighbour can still step into the player when somebody else crowds them first**
   (`home/walkers/gives_way.rs`, `decide`). A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the
