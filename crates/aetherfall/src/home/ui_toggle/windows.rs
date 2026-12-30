@@ -774,6 +774,7 @@ mod tests {
     };
     use crate::{
         home::{
+            HomeMode,
             cards::{
                 OpenTenderCard, add_cards,
                 card_homes::{free_use_sim, staged_at},
@@ -791,12 +792,13 @@ mod tests {
             },
             news_panel::{TestNewsCache, add_news},
             pick::HomeSelection,
+            preview,
             text::HomeText,
             tree_wall::{TreeWallOpen, add_tree_wall},
             ui_toggle::add_ui_toggle as install_controls,
         },
         tests::tap,
-        ui_feedback::Skin,
+        ui_feedback::{FrameModal, Skin},
         widgets::{
             add_widgets,
             ui_fixtures::{
@@ -819,11 +821,12 @@ mod tests {
     }
 
     /// Homes that open every window between them.
-    const HOMES: [fn(Controls) -> App; 4] = [
+    const HOMES: [fn(Controls) -> App; 5] = [
         after_the_say,
         at_the_tender,
         with_the_leads,
         with_the_free_use,
+        at_the_science_bench,
     ];
 
     fn after_the_say(controls: Controls) -> App {
@@ -865,8 +868,21 @@ mod tests {
         home_on_screen(free_use_sim(), controls).0
     }
 
+    /// Live Home with the Science Bench that F8 opens.
+    fn at_the_science_bench(controls: Controls) -> App {
+        let (mut app, _) = home_on_screen(staged_at(dusk_of(10) + 1), |app| {
+            app.insert_resource(HomeMode::Live)
+                .init_resource::<FrameModal>();
+            preview::add(app);
+            controls(app);
+        });
+        tap(&mut app, KeyCode::F8);
+        settle(&mut app);
+        app
+    }
+
     /// Home over `sim` with every panel mounted, laid out on a screen with a pointer.
-    fn home_on_screen(sim: HomeSim, controls: Controls) -> (App, Entity) {
+    fn home_on_screen(sim: HomeSim, controls: impl FnOnce(&mut App)) -> (App, Entity) {
         let mut app = home_app_mounting(sim, |app| {
             app.insert_resource(HomeText::builtin().expect("the home text"));
             stage_the_news(app);
