@@ -21,6 +21,7 @@ OPEN_LEAF = re.compile(r"door-(left|right)-(near|middle|far)-(\d{3})")
 FLOOR_TOLERANCE = 0.19
 CONTACT_GAP = 0.12
 WALK_SAMPLE_UNITS = 0.22
+GLB_DEPTH_TOLERANCE = 0.0001
 
 
 def rotated(degrees):
@@ -243,7 +244,8 @@ def section_readback(nearby, path, scale, radius, height, crouch):
     start, end = path[i - 1:i + 1]
     start = start + (end - start) * ((split - start[2]) / (end[2] - start[2]))
     sill_route = np.vstack((start, path[i:]))
-    inward = [(label, inward_faces(faces, split)) for label, faces in nearby]
+    # Float32 GLB positions can straddle the cut plane by a few hundredths of a millimetre.
+    inward = [(label, inward_faces(faces, split - GLB_DEPTH_TOLERANCE)) for label, faces in nearby]
     return {
         "crouch": probe_path(nearby, path, scale, radius, crouch),
         "standing_from_sill": probe_path(nearby, sill_route, scale, radius, height),
