@@ -4,7 +4,8 @@ use bevy::prelude::*;
 
 use super::MovingBox;
 
-const OPEN: f32 = 88_f32.to_radians();
+// The measured open passages put each panel square to its frame.
+const OPEN: f32 = std::f32::consts::FRAC_PI_2;
 const SWING_S: f32 = 0.6;
 const WAIT_S: f32 = 2.;
 const HALF_DEPTH: f32 = 0.11;

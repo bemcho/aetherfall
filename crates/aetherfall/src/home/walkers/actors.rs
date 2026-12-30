@@ -1097,7 +1097,9 @@ mod tests {
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::life::{StreetLife, WalkerId, city_table, crew_state, planner_residents};
+    use super::super::life::{
+        StreetLife, WalkerId, city_table, crew_state, planner_residents, playground::PlayPlan,
+    };
     use super::{pose as pose_at_height, *};
     use crate::home::{
         city_scale::CityScale,
@@ -1736,9 +1738,12 @@ mod tests {
         };
         let (rules, scale) = (ResidentRules::shipped(), CityScale::shipped());
         let ways = walking_ways(&table, &rules.berth).unwrap_or_else(|error| panic!("{error}"));
-        let mut streets =
+        let streets =
             StreetLife::on(&table, ways, &rules).unwrap_or_else(|error| panic!("{error}"));
+        let street_count = streets.walkers().count();
+        let mut streets = streets.with_playgrounds(PlayPlan::shipped(), &rules);
         let walkers: Vec<Walker> = streets.walkers().cloned().collect();
+        assert_eq!(walkers.len(), street_count + 28);
         let mut views = views_of_the_city(&table, scale);
         // Everybody shows, as at dawn and in the evening.
         for second in 0..=600_u16 {
@@ -1748,7 +1753,12 @@ mod tests {
                 .iter()
                 .filter_map(|walker| {
                     let [east, south] = streets.moment(walker.id, clock_s).at;
-                    let up = walker_altitude_m(&table, [east, south], || 0.0)?;
+                    let up = super::super::street_altitude_m(
+                        &table,
+                        &streets,
+                        walker.id,
+                        [[east, south]; 2],
+                    )?;
                     Some((walker.clone(), Vec3::new(east, up, south)))
                 })
                 .collect();
