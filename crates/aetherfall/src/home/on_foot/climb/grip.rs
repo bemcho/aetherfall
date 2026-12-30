@@ -300,16 +300,27 @@ impl Climb {
         // The arms' full length would put the feet at `stretched`. On a stair the
         // floor under the body may stand higher than at the takeoff.
         let stretched = feet_min.max(takeoff.y + m(0.045));
+        // A low grip lets the shoulders come down from the overhead reach
+        // before bending the knees. Try the exact last reachable position:
+        // a stair can leave less than a full search step above it.
         let crouch = rules.body().height_m - rules.body_in(Posture::Crouched).height_m;
+        let ceiling = w.feet.y.min(feet_max + m(RAISE_SHOULDERS_M) + crouch);
         let raised = (1_u16..)
             .map(|n| stretched + f32::from(n) * m(HANG_STEP_M))
-            .take_while(|&y| y <= w.feet.y);
+            .take_while(|&y| y < ceiling);
         let at = std::iter::once(stretched)
             .chain(raised)
-            .take_while(|&y| y <= feet_max + crouch)
+            .chain([ceiling])
+            .take_while(|&y| y <= ceiling)
             .map(|y| (edge - forward * m(gap)).with_y(y))
             .find(|&at| unobstructed(stone, w.feet, at, rules.body(), rules))
-            .or_else(|| refuse(|| Refusal::WayToGripBlocked))?;
+            .or_else(|| {
+                refuse(|| Refusal::WayToGripBlocked {
+                    gap_m: gap,
+                    palms_m: [left, right].map(|p| scale.real(p.y - takeoff.y)),
+                    feet_m: [stretched, ceiling].map(|y| scale.real(y - takeoff.y)),
+                })
+            })?;
         let Finish {
             exit,
             landing,
