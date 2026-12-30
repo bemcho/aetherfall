@@ -51,9 +51,13 @@ import re
 from statistics import median
 import sys
 from scene_figures import Scene, print_scene, read_trace
+from frame_cost import joined_frames, print_costs, write_csv
 
 folder, tag = Path(sys.argv[1]), sys.argv[2]
 trace = read_trace(tag, folder)
+frames = list(joined_frames(folder))
+with (folder / "frame_cost.csv").open("w", newline="") as output:
+    write_csv(frames, output)
 # Match the timed system to the movement window, excluding startup and still frames.
 updates = []
 for line in (folder / "game.log").read_text().splitlines():
@@ -64,6 +68,7 @@ for start, stop in [('standing', 'still'), ('walking', 'end')]:
     first, last = [(folder / f'{tag}-{key}.png').stat().st_mtime for key in (start, stop)]
     scene = Scene(start, first + 0.25, last - 0.1)
     print_scene(tag, folder, trace, scene)
+    print_costs(tag, frames, trace, scene)
     if start == 'walking':
         samples = [(meshes, ns) for t, meshes, ns in updates if scene.first_s <= t <= scene.last_s]
         if not samples:
