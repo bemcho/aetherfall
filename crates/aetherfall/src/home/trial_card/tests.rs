@@ -213,9 +213,20 @@ fn on_day_15_the_trial_stands_before_the_call_and_escape_shows_the_call() {
 #[test]
 fn on_day_15_the_answer_brings_the_call_and_the_battle_follows() {
     let mut app = trial_app(trial_and_call_sim());
+    // The first project passed its own Trial before Storm Salt was assigned.
+    assert_eq!(
+        manners(&app),
+        [(LONG_COUNT.to_owned(), TrialManner::Closed)]
+    );
     press(&mut app, KeyCode::ArrowLeft);
     press(&mut app, KeyCode::Enter);
-    assert_eq!(manners(&app), [(STORM_SALT.to_owned(), TrialManner::Open)]);
+    assert_eq!(
+        manners(&app),
+        [
+            (LONG_COUNT.to_owned(), TrialManner::Closed),
+            (STORM_SALT.to_owned(), TrialManner::Open),
+        ]
+    );
     assert_eq!(call_views(&mut app), (1, 0));
 
     press(&mut app, KeyCode::Enter);
@@ -229,13 +240,20 @@ fn on_day_15_the_answer_brings_the_call_and_the_battle_follows() {
 #[test]
 fn going_to_the_battle_with_the_trial_put_aside_closes_it() {
     let mut app = trial_app(trial_and_call_sim());
+    assert_eq!(
+        manners(&app),
+        [(LONG_COUNT.to_owned(), TrialManner::Closed)]
+    );
     press(&mut app, KeyCode::Escape);
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Enter);
 
     assert_eq!(
         manners(&app),
-        [(STORM_SALT.to_owned(), TrialManner::Closed)]
+        [
+            (LONG_COUNT.to_owned(), TrialManner::Closed),
+            (STORM_SALT.to_owned(), TrialManner::Closed),
+        ]
     );
     assert_eq!(game(&app).sim.ledger().prompts, [Prompt::AwaitResult]);
     assert_eq!(count::<TrialCard>(&mut app), 0);
