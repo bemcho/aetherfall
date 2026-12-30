@@ -33,7 +33,7 @@ fn pair(world: &mut World, id: u16, sill: Vec3, yaw: f32, scale: f32) -> Vec<Ent
     panels
 }
 
-fn advance(world: &mut World, seconds: f32) {
+pub(in super::super) fn advance(world: &mut World, seconds: f32) {
     world
         .resource_mut::<Time<Virtual>>()
         .advance_by(Duration::from_secs_f32(seconds));
@@ -47,9 +47,7 @@ fn through(world: &World, sill: Vec3, inward: Vec3) -> f32 {
         .ball_way(eye - inward * 6., eye + inward * 6., 0.18)
 }
 
-#[test]
-#[ignore = "needs R25 paired leaves in both installed city models"]
-fn every_installed_house_opens_all_three_levels_and_its_passage() {
+pub(in super::super) fn installed(tier: &str, root: f32) -> World {
     let city = std::env::var_os("AETHERFALL_CITY_DIR").map_or_else(
         || {
             std::env::home_dir()
@@ -59,32 +57,39 @@ fn every_installed_house_opens_all_three_levels_and_its_passage() {
         },
         std::path::PathBuf::from,
     );
+    let path = city.join("modules").join(tier).join("great-doors.glb");
+    let model = bevy::gltf::gltf::Gltf::open(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let mut world = empty();
+    let mut panels = 0;
+    // The registered module has no offset. Its leaves are direct scene roots.
+    for node in model.default_scene().expect("door scene").nodes() {
+        let Some(name) = node.name().filter(|name| panel_name(name).is_some()) else {
+            continue;
+        };
+        let (at, turn, scale) = node.transform().decomposed();
+        let local = Transform {
+            translation: Vec3::from_array(at) + root * Vec3::Y,
+            rotation: Quat::from_array(turn),
+            scale: Vec3::from_array(scale),
+        };
+        world.spawn((
+            Name::new(name.to_owned()),
+            local,
+            GlobalTransform::from(local),
+        ));
+        panels += 1;
+    }
+    assert_eq!(panels, 75 * 6, "{tier}");
+    world.run_system_once(install).unwrap();
+    world
+}
+
+#[test]
+#[ignore = "needs R25 paired leaves in both installed city models"]
+fn every_installed_house_opens_all_three_levels_and_its_passage() {
     for tier in ["detail", "distance"] {
-        let path = city.join("modules").join(tier).join("great-doors.glb");
-        let model = bevy::gltf::gltf::Gltf::open(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let mut world = empty();
-        let mut panels = 0;
-        // The registered module has no offset. Its leaves are direct scene roots.
-        for node in model.default_scene().expect("door scene").nodes() {
-            let Some(name) = node.name().filter(|name| panel_name(name).is_some()) else {
-                continue;
-            };
-            let (at, turn, scale) = node.transform().decomposed();
-            let local = Transform {
-                translation: Vec3::from_array(at),
-                rotation: Quat::from_array(turn),
-                scale: Vec3::from_array(scale),
-            };
-            world.spawn((
-                Name::new(name.to_owned()),
-                local,
-                GlobalTransform::from(local),
-            ));
-            panels += 1;
-        }
-        assert_eq!(panels, 75 * 6, "{tier}");
-        world.run_system_once(install).unwrap();
+        let mut world = installed(tier, 0.);
         let doors = world.resource::<CityDoors>();
         assert_eq!(doors.0.len(), 75, "{tier}");
         for id in (1..=76).filter(|&id| id != 9) {

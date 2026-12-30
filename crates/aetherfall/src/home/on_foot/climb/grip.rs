@@ -630,7 +630,7 @@ impl Climb {
         let body = rules.body();
         // Sweep up outside the face first. The handhold alone gives no
         // permission to pass a roof, gate, unheld tile or occupied landing.
-        let wide = Self::envelope(rules);
+        let wide = self.crossing_body(rules);
         let may = |part, ok| require(ok, || Refusal::NoPull { part });
         let launch = ClimbCheck::Launch;
         let to_hang = if grip.back_first {
@@ -790,8 +790,12 @@ impl Climb {
             && self.stroke() * TRAVEL_M >= FRONT_M
     }
 
+    pub(super) fn short_pull(&self) -> bool {
+        self.grip.is_some_and(|grip| grip.compact)
+    }
+
     pub(in super::super) fn against_panel(&self) -> bool {
-        self.grip.is_some_and(|grip| grip.compact) && self.phase() >= 0.63
+        self.short_pull() && self.phase() >= 0.63
     }
 
     pub(super) fn pull_pose(&self, rules: &WalkRules) -> ClimbPose {

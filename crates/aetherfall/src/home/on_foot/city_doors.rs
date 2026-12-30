@@ -6,7 +6,7 @@
 //! The old city has no such leaves, so it gets no extra solids or visits.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::BTreeMap;
 

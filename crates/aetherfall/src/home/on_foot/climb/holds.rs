@@ -25,6 +25,10 @@ const HEEL_M: f32 = 0.10;
 const TOE_AHEAD_M: f32 = 0.21;
 /// Standing places are tried this far apart, from the clip's own inward.
 const PLACE_STEP_M: f32 = 0.05;
+/// During the long pull the outside hand swings past the waist, up to
+/// 42 cm off centre on both fitted skins. The walking capsule is narrower.
+const HAND_ASIDE_M: f32 = 0.40;
+const HAND_RADIUS_M: f32 = 0.04;
 
 /// The point of one column's face nearest the body: the stone it must hang in
 /// front of. `column` is at the feet; nothing is looked at above `high_y` nor
@@ -144,13 +148,33 @@ pub(super) fn finish(
     } else {
         (clip_spot, deepest_drop_m(rules))
     };
+    // An open doorway can pass the capsule while the last swing of the
+    // arm would go through the jamb. Plant on the sill before that swing.
+    let m = |v| rules.scale.metres(v);
+    let side = Vec3::Y.cross(forward);
+    let hand_way = [-HAND_ASIDE_M, HAND_ASIDE_M]
+        .map(|aside| {
+            let from = edge + side * m(aside) + Vec3::Y * m(0.9);
+            stone.ball_way(from, from + forward * m(past), m(HAND_RADIUS_M))
+        })
+        .into_iter()
+        .fold(1., f32::min);
+    if hand_way < 1. {
+        return close_finish(stone, edge, forward, past * hand_way - HAND_RADIUS_M, rules);
+    }
     standing_place(stone, edge, forward, (past, down), rules)
-        .or_else(|| close_finish(stone, edge, forward, rules))
+        .or_else(|| close_finish(stone, edge, forward, clip_spot, rules))
 }
 
 /// When the last stride runs into a wall, try a short pull. The heels
 /// can project over the near lip, but both ankles and toes must be on rock.
-fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> Option<Finish> {
+fn close_finish(
+    stone: &Stone,
+    edge: Vec3,
+    forward: Vec3,
+    room_m: f32,
+    rules: &WalkRules,
+) -> Option<Finish> {
     let m = |v| rules.scale.metres(v);
     let body = rules.body();
     let stand = rules.limits();
@@ -177,6 +201,7 @@ fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> 
         .rev()
         .map(|n| f32::from(n) * PLACE_STEP_M)
         .chain([0.04, 0.03, 0.02])
+        .filter(|&past| past <= room_m)
         .find_map(fits)
 }
 

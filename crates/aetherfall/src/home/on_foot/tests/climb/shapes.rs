@@ -441,6 +441,21 @@ fn independent_reach_needs_real_room_on_a_sill() {
     assert_eq!(w.posture, Posture::Standing);
 }
 
+/// An open door admits the walking capsule, but one hand would catch
+/// the projecting stone frame on a full stride. Either jamb can be near.
+#[test]
+fn a_pull_beside_an_open_door_finishes_on_the_sill() {
+    for sign in [-1., 1.] {
+        let mut faces = floor(0., -5., FRONT).to_vec();
+        faces.extend(extruded(&[(0., 0.), (0., 1.94), (BACK, 1.94)], -4., 4.));
+        let front = -FRONT - 0.16;
+        faces.extend(upright((sign * 0.40, front), (sign * 2., front), 1.94, 5.));
+        let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+        assert!((w.feet.y - 1.94).abs() < 0.01);
+        assert!((0.0..0.16).contains(&(-w.feet.z - FRONT)), "{w:?}");
+    }
+}
+
 /// Both walls meet in front of the walker, who faces the corner of a block
 /// that fills x and z below the front plane.
 #[test]
