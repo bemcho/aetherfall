@@ -6,8 +6,12 @@
 //! (`samples`). A mesh that nothing is known of has no sample and wears the near one everywhere.
 
 use bevy::{
-    asset::AssetEventSystems, camera::primitives::Aabb, ecs::query::QueryItem, log::warn_once,
-    prelude::*, transform::TransformSystems,
+    asset::AssetEventSystems,
+    camera::primitives::Aabb,
+    ecs::{entity::EntityHashSet, query::QueryItem},
+    log::warn_once,
+    prelude::*,
+    transform::TransformSystems,
 };
 
 use super::{
@@ -129,7 +133,7 @@ const _: () = {
 #[derive(Default)]
 struct Neighborhood {
     eyes: Vec<Vec3>,
-    pieces: Vec<Entity>,
+    pieces: EntityHashSet,
 }
 
 impl Neighborhood {
@@ -209,7 +213,7 @@ fn wear_by_nearness(
     known: Res<KnownMeshes>,
     mut cameras: ActiveEyes,
     // Added reads the material's change tick. Finish that query before writing it.
-    mut pieces: ParamSet<(Query<(), Restless>, Wearers)>,
+    mut pieces: ParamSet<(Query<Entity, Restless>, Wearers)>,
     mut lost_bounds: RemovedComponents<Aabb>,
     mut nearby: Local<Neighborhood>,
 ) {
@@ -221,32 +225,39 @@ fn wear_by_nearness(
         nearby.pieces.clear();
         return;
     }
-    let changed = look.close_detail_switched() || known.is_changed() || !pieces.p0().is_empty();
-    let mut wearers = pieces.p1();
-    let changed = changed || lost_bounds.read().any(|entity| wearers.contains(entity));
-    if !changed && eyes == previous && !nearby.eyes.is_empty() {
-        return;
-    }
-
     let mut measured = 0;
-    if changed || !nearby.covers(eyes) {
+    if look.close_detail_switched() || known.is_changed() || !nearby.covers(eyes) {
+        lost_bounds.clear();
         nearby.eyes.clear();
         nearby.eyes.extend_from_slice(eyes);
         nearby.pieces.clear();
-        for piece in &mut wearers {
+        for piece in &mut pieces.p1() {
             measured += 1;
             let entity = piece.0;
             if update_reach(eyes, &known, piece) {
-                nearby.pieces.push(entity);
+                nearby.pieces.insert(entity);
             }
         }
     } else {
-        for &entity in &nearby.pieces {
-            if let Ok(piece) = wearers.get_mut(entity) {
-                measured += 1;
-                update_reach(eyes, &known, piece);
-            }
+        // A moved piece was not measured at the anchor in its new position.
+        // Keep checking it until the next full sample, even outside a band.
+        let mut changed = false;
+        for entity in pieces.p0().iter().chain(lost_bounds.read()) {
+            nearby.pieces.insert(entity);
+            changed = true;
         }
+        if eyes == previous && !changed {
+            return;
+        }
+        let mut wearers = pieces.p1();
+        nearby.pieces.retain(|&entity| {
+            let Ok(piece) = wearers.get_mut(entity) else {
+                return false;
+            };
+            measured += 1;
+            update_reach(eyes, &known, piece);
+            true
+        });
     }
     if let Some(started) = started {
         let ns = started.elapsed().as_nanos();
@@ -447,6 +458,21 @@ pub(super) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_moved_piece_stays_in_the_sample_when_the_eye_reverses() {
+        let (mut app, piece, camera) = scene(&[ENDING_AT_TEN], before_it(-80.));
+        move_camera(&mut app, camera, before_it(-77.));
+        // At the near limit now, but 23 m from the original sample.
+        app.world_mut()
+            .entity_mut(piece)
+            .insert(GlobalTransform::from_xyz(-67., 0., 0.));
+        app.update();
+        assert!(is_deep(&app, piece));
+        // Still within 4 m of the anchor, now 26 m from the piece.
+        move_camera(&mut app, camera, before_it(-83.));
+        assert!(!is_deep(&app, piece));
     }
 
     #[test]
