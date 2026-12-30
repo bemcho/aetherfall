@@ -263,12 +263,14 @@ fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>
     }
 }
 
-/// The arrows pick on the Quiet Say card and on a Trial's while one is on screen; the mouse still
+type ArrowCards = Or<(With<QuietSayCard>, With<TrialCard>)>;
+
+/// The arrows pick on the Quiet Say card and on a Trial's while one is on screen. The mouse still
 /// moves the camera.
 /// It runs in `Last`, where a card that F1 or F3 hides from the player is hidden, so an arrow held
 /// as the card comes on screen pans for one more frame.
 fn lend_the_arrows_to_the_card_that_picks_with_them(
-    cards: Query<&Visibility, Or<(With<QuietSayCard>, With<TrialCard>)>>,
+    cards: Query<&Visibility, ArrowCards>,
     mut cameras: Query<&mut OrbitControls>,
 ) {
     let on_screen = cards.iter().any(|shown| *shown != Visibility::Hidden);
