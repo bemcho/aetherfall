@@ -4,6 +4,71 @@ use super::*;
 
 const WALL: f32 = 2.28;
 
+/// Check the visible body through contact and the full fade to idle. The
+/// coping has a far face too. A toe beyond it is in air, not inside stone.
+#[test]
+#[ignore = "uses the installed moves and the private Roadside skin"]
+fn climb_finish_plants_both_loaded_figures_on_a_short_top() {
+    let depth = 0.34;
+    for source in [Source::Tidewarden, Source::Missing] {
+        let (mut app, _file) = loaded(source);
+        let mesh = Soles::sample(app.world_mut(), f32::INFINITY);
+        for hz in [20, 60, 144] {
+            prepare(&mut app, climb::stone(&climb::obstacle(WALL, depth, 0.)));
+            app.world_mut().resource_mut::<OnFoot>().walker.feet.z = -0.44;
+            let mut deepest = (0., 0, Vec3::ZERO);
+            let mut landed = None;
+            let mut held = false;
+            for tick in 0..4 * hz {
+                frame_of(
+                    &mut app,
+                    Steering {
+                        jumps: tick == hz / 4,
+                        forward: f32::from(tick == hz + hz / 2),
+                        ..default()
+                    },
+                    1. / hz as f32,
+                );
+                let world = app.world();
+                let walk = world.resource::<OnFoot>();
+                held |= crate::home::on_foot::hanging(walk);
+                let w = walk.walker;
+                if matches!(w.posture, Posture::Climbing(c) if c.landed()) {
+                    landed.get_or_insert(w.feet);
+                }
+                if let Some(at) = landed {
+                    assert_eq!(w.feet, at, "{source:?} at {hz} Hz, tick {tick}");
+                }
+                for p in mesh.displayed(world) {
+                    let past = -p.z - 0.79;
+                    let inside = past.min(depth - past).min(WALL - p.y).max(-p.y);
+                    if inside > deepest.0 {
+                        deepest = (inside, tick, p);
+                    }
+                }
+            }
+            let w = app.world().resource::<OnFoot>().walker;
+            println!(
+                "finish {source:?} at {hz} Hz: {:?}, deepest {deepest:?}",
+                w.feet
+            );
+            assert!(held && landed.is_some() && w.posture == Posture::Standing);
+            assert!((w.feet.y - WALL).abs() < 0.01 && deepest.0 <= 0.035);
+            // Count a contact only over the stone, under each boot separately.
+            for side in [-1., 1.] {
+                assert!(
+                    mesh.displayed(app.world()).any(|p| {
+                        p.x * side > 0.025
+                            && (0.79..0.79 + depth).contains(&-p.z)
+                            && (p.y - WALL).abs() <= 0.022
+                    }),
+                    "unsupported boot {side} on {source:?} at {hz} Hz"
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Move {
     Crawl,

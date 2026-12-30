@@ -48,14 +48,17 @@ const INTO_THE_ROCK: f32 = std::f32::consts::FRAC_PI_2;
 const RAIL: Vec3 = Vec3::new(-99.64, 1617.1, 77.62);
 const INTO_THE_RAIL: f32 = 0.;
 
-/// The rock's lip slopes more than a hand takes for now.
+/// Upper court in the recording. The rail runs north to south. Its
+/// 1.09375 city units of depth leave just over 36 cm for the boots.
+const COURT: Vec3 = Vec3::new(-99.6, ROOT + 16.4, -51.);
+const EAST: f32 = -std::f32::consts::FRAC_PI_2;
+/// From the same rail in front of the south leaf of the raised door.
+const SILL: Vec3 = Vec3::new(-98.14, ROOT + 19.5, -170.3);
+
 #[test]
-#[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
-fn space_leaves_the_wild_rock_for_now() {
-    let front = space_at("rock", ROCK, INTO_THE_ROCK);
-    assert!(!front.climbed, "Space climbs the rock");
-    let sloped = |(why, _): &(ClimbRefusal, u32)| matches!(why, ClimbRefusal::SlopedTop { .. });
-    assert!(front.refused.iter().any(sloped), "{:?}", front.refused);
+#[ignore = "opens the installed R21 rock and both fitted skins"]
+fn independent_reach_takes_the_rounded_rock_without_cutting_through_it() {
+    check_pulls((ROCK, INTO_THE_ROCK), 1.);
 }
 
 #[test]
@@ -210,11 +213,27 @@ fn flat_takeoffs_keep_the_exact_fitted_jump_on_both_figures() {
 #[test]
 #[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
 fn the_way_over_the_railing_stays_out_of_the_stone() {
+    check_pulls((RAIL, INTO_THE_RAIL), 0.9);
+}
+
+#[test]
+#[ignore = "opens the installed R21 upper court and both fitted skins"]
+fn climb_finish_stays_on_the_upper_court_rail() {
+    check_pulls((COURT, EAST), 1.04);
+}
+
+#[test]
+#[ignore = "opens the installed R21 door 016 and both fitted skins"]
+fn independent_reach_from_the_rail_to_the_raised_door() {
+    check_pulls((SILL, EAST), 1.85);
+}
+
+fn check_pulls(place: (Vec3, f32), rise_m: f32) {
     let failures: Vec<String> = [Source::Tidewarden, Source::Missing]
         .into_iter()
         .flat_map(|source| [20_u16, 60, 144].map(|rate| (source, rate)))
         .filter_map(|(source, rate)| {
-            pull_up_at(source, rate, (RAIL, INTO_THE_RAIL), 0.9)
+            pull_up_at(source, rate, place, rise_m)
                 .err()
                 .map(|why| format!("{source:?} at {rate} Hz: {why}"))
         })
@@ -237,7 +256,8 @@ fn pull_up_at(
     let stone = installed_stone(focus);
     let feet = feet_under(&stone, focus, &rules);
     let ahead = direction_of(yaw).extend(0.).xzy();
-    let probe = SkinProbe::new(&stone, feet, ahead, &rules);
+    let mut probe = SkinProbe::new(&stone, feet, ahead, &rules);
+    probe.closed_door = focus == SILL;
     app.insert_resource(stone);
     {
         let mut walk = app.world_mut().resource_mut::<OnFoot>();
@@ -257,6 +277,8 @@ fn pull_up_at(
     let at = |seconds: f32| (seconds * f32::from(rate)).round() as u32;
     let (press, pull) = (at(0.27), at(1.5));
     let mut held = 0;
+    let mut contact = None;
+    take_refusals();
     let mut limb_deepest = [(0_f32, press); 4];
     let mut takeoff = Vec::new();
     let mut worst: Vec<(f32, u32, Vec<Mat4>)> = Vec::new();
@@ -273,6 +295,17 @@ fn pull_up_at(
         let world = app.world();
         let walk = world.resource::<OnFoot>();
         held += u32::from(crate::home::on_foot::hanging(walk));
+        if matches!(walk.walker.posture, Posture::Climbing(c) if c.landed()) {
+            contact.get_or_insert(walk.walker.feet);
+        }
+        if let Some(at) = contact
+            && walk.walker.feet != at
+        {
+            return Err(format!(
+                "stepped from {at:?} to {:?} with W released",
+                walk.walker.feet
+            ));
+        }
         if tick < press {
             continue;
         }
@@ -330,10 +363,20 @@ fn pull_up_at(
         w.posture
     );
     if held <= at(0.4) {
-        return Err(format!("the hands held only {held} pictures"));
+        let notes = take_refusals();
+        return Err(format!(
+            "the hands held only {held} pictures: {:?}",
+            &notes[..notes.len().min(12)]
+        ));
     }
-    if w.posture != Posture::Standing || rose <= rise_m {
+    if contact.is_none() || w.posture != Posture::Standing || rose <= rise_m {
         return Err(format!("ended {:?}, {rose} m up", w.posture));
+    }
+    if focus == COURT && !(-98.55..-97.45).contains(&w.feet.x) {
+        return Err(format!("left the top at {:?}", w.feet));
+    }
+    if focus == SILL && !(-96.9..-95.75).contains(&w.feet.x) {
+        return Err(format!("missed the sill at {:?}", w.feet));
     }
     if deepest > 0.035 {
         return Err(format!("{deepest} m of skin in the stone"));
@@ -343,7 +386,7 @@ fn pull_up_at(
 
 const LIMBS: [&str; 4] = ["left hand", "right hand", "left boot", "right boot"];
 
-fn strongest_joint(skin: &Soles, point: &Sample) -> Entity {
+pub(super) fn strongest_joint(skin: &Soles, point: &Sample) -> Entity {
     let strongest = (0..4)
         .max_by(|&a, &b| point.weights[a].total_cmp(&point.weights[b]))
         .expect("four joints");
@@ -383,6 +426,7 @@ struct SkinProbe {
     space: terrain::Space,
     patch: avian3d::prelude::Collider,
     ahead: Vec3,
+    closed_door: bool,
 }
 
 impl SkinProbe {
@@ -395,6 +439,7 @@ impl SkinProbe {
             space,
             patch: terrain::contact_patch(stone, space),
             ahead,
+            closed_door: false,
         }
     }
 
@@ -403,6 +448,14 @@ impl SkinProbe {
     fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
         let ground = self.space.origin.y;
         let m = |v| v * self.space.unit;
+        // A closed panel can continue above the vertical probe. Check
+        // it from the exposed side as well, including hands above the sill.
+        // On this fixture all geometry above the sill is behind that face.
+        if self.closed_door && p.y > ROOT + 25.32 && p.x > -96.9 {
+            let from = p.with_x(-97.);
+            let way = stone.ball_way(from, p, m(0.001));
+            return (1. - way) * (p.x - from.x) / self.space.unit;
+        }
         let roof = ground + m(3.);
         // Let the vertical ray find the actual tread below the point.
         // Ending it at the skin can miss that tread and make floor()'s
