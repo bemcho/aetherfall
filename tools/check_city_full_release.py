@@ -1488,6 +1488,8 @@ STEP_COUNTS_TO_R12 = {"walked": 15}
 DOOR_COUNTS = {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}
 DOOR_COUNTS_TO_R12 = {"great-door": 76, "city-lamp-wall": 76}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
+# The two side passages lose four posts and three spans each.
+OPEN_RAIL_COUNTS = {"post": 116, "bars": 103, "rail": 103}
 # A bay is the bars and the rail with the post before them, an end the last post of a run. Where
 # runs meet, one post serves both. R13 has them on the 14 landings and in the 4 bays of the
 # forecourt: the flights keep the old bars.
@@ -1497,7 +1499,8 @@ ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
 # A small door's lamp is as much smaller as the door. A leaf fits the lift's opening.
 DOOR_SIZES = MappingProxyType({
-    "great-door": (0.68, 0.74, 0.88, 1), "city-lamp-wall": (2.18 * 0.74, 2.18),
+    **dict.fromkeys(("great-door", "door-left", "door-right"), (0.68, 0.74, 0.88, 1)),
+    "city-lamp-wall": (2.18 * 0.74, 2.18),
     "lift-leaf": (2.36 / 5.88,)})
 STONE_LEVELS = MappingProxyType({"detail": DISTANCES, "distance": ("middle", "far")})
 
@@ -1533,7 +1536,7 @@ LEVELLED_KINDS = MappingProxyType({
     # The wall lamps are named as the city's lamps, so that the game lights the ground under them.
     DOOR_PART: LevelledKind(
         "piece of the doors",
-        re.compile(rf"(?P<kind>great-door|city-lamp-wall|lift-leaf)-(?P<distance>"
+        re.compile(rf"(?P<kind>great-door|door-left|door-right|city-lamp-wall|lift-leaf)-(?P<distance>"
                    rf"{'|'.join(DISTANCES)})-(?P<place>[0-9]{{3}})"),
         DOOR_COUNTS, DOOR_SIZES,
         dict.fromkeys(DOOR_SIZES, "stair-lantern-"), {"detail": DISTANCES, "distance": DISTANCES},
@@ -1555,10 +1558,33 @@ def levelled_stand(node, shape, kind, label):
     return tuple(node["translation"]), turn_upright(rotation, label)
 
 
+def require_hinges(stands, sizes):
+    """Every movable door has two panels, each on the pivot of its own stone frame."""
+    def places(shape):
+        return {place for name, place in stands if name == shape}
+
+    left, right = places("door-left"), places("door-right")
+    if not left and not right:
+        return  # The earlier cities have a single rigid mesh for the frame and leaves.
+    require(left == right == places("great-door"), "the frames do not all have paired leaves")
+    for place in sorted(left):
+        frame = "great-door", place
+        (east, up, south), angle = stands[frame]
+        scale = sizes[frame]
+        c, s = math.cos(angle), math.sin(angle)
+        for side, x in (("door-left", -2.23), ("door-right", 2.23)):
+            leaf = side, place
+            pivot, turn = stands[leaf]
+            expected = (east + scale * (x * c + .16 * s), up + scale * .79,
+                        south + scale * (.16 * c - x * s))
+            require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
+                    and sizes[leaf] == scale, f"{side}-{place}: hinge off its frame")
+
+
 def levelled_pieces(doc, kind):
     """Each piece by its kind and place, with the distances it has a level for, and the one stand
     of them all: their place and turn."""
-    distances, stands = defaultdict(list), {}
+    distances, stands, sizes = defaultdict(list), {}, {}
     for node in doc["nodes"]:
         label = f"{kind.noun} {node.get('name')}"
         found = kind.name.fullmatch(node.get("name", ""))
@@ -1573,7 +1599,11 @@ def levelled_pieces(doc, kind):
         stand = levelled_stand(node, found["kind"], kind, label)
         require(stands.setdefault(piece, stand) == stand,
                 f"{label}: stands apart from the rest of its piece")
+        require(sizes.setdefault(piece, node["scale"][0]) == node["scale"][0],
+                f"{label}: size changes between levels")
         distances[piece].append(found["distance"])
+    if "door-left" in kind.sizes:
+        require_hinges(stands, sizes)
     return distances, stands
 
 
@@ -1588,6 +1618,8 @@ def require_own_places(stands, kind):
 
 def require_counts(found, kind, name):
     """As many pieces of each kind as the newest city has, or as the cities before had."""
+    if kind.counts == RAIL_COUNTS and dict(found) == OPEN_RAIL_COUNTS:
+        return
     for shape in kind.counts:
         counts = kind.counts_of(shape)
         require(found[shape] in counts, f"{found[shape]} times {kind.noun} {shape}, "
