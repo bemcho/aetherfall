@@ -37,7 +37,7 @@ steps+=' waitlog:Walk\sfigure:\sactive\sragdoll\sready:30 sleep:6 shot:standing 
 steps+=' down:w sleep:0.6 shot:walking sleep:4 shot:end up:w sleep:0.5'
 trap speed_stop_card_log EXIT
 speed_record_card "$out/card.csv"
-ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info,stone_range=debug' \
+ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info,stone_range=debug,frame_cost=debug' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 -T 300 -f \
     -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$out/save.ron" --agent-playtest
