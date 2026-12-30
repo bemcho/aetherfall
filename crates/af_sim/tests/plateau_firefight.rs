@@ -456,18 +456,36 @@ fn twenty_a_side_step_time() {
     ];
 
     let start_tick = sim.tick();
-    let mut total_us = 0_u128;
-    let mut max_us = 0_u128;
+    let mut total_ns = 0;
+    let mut max_ns = 0;
+    let mut orders_ns = 0;
+    let mut retarget_ns = 0;
+    let mut retarget_steps = 0;
+    let interval = sim.data().balance.combat.retarget_every_ticks;
     while sim.tick() < start_tick + 2_400 {
+        let tick = sim.tick();
         let start = Instant::now();
-        sim.step(if sim.tick() == 1 { &commands } else { &[] });
-        let elapsed_us = start.elapsed().as_micros();
-        total_us += elapsed_us;
-        max_us = max_us.max(elapsed_us);
+        sim.step(if tick == 1 { &commands } else { &[] });
+        let elapsed_ns = start.elapsed().as_nanos();
+        total_ns += elapsed_ns;
+        max_ns = max_ns.max(elapsed_ns);
+        if tick == 1 {
+            orders_ns = elapsed_ns;
+        } else if tick.is_multiple_of(interval) {
+            retarget_ns += elapsed_ns;
+            retarget_steps += 1;
+        }
     }
 
+    // Round only after summing. The five-tick sample includes the entire step.
     let steps = u128::from(sim.tick() - start_tick);
-    let mean_us = total_us / steps;
+    let mean_us = total_ns / steps / 1_000;
+    let max_us = max_ns / 1_000;
+    eprintln!(
+        "twenty_a_side orders_ns {orders_ns} retarget_step_mean_ns {} total_ns {total_ns} hash {:016x}",
+        retarget_ns / retarget_steps,
+        sim.state_hash()
+    );
     let lost = 40 - sim.squads().count();
     println!("TIMING twenty_a_side mean_us {mean_us} max_us {max_us} lost {lost}");
     assert!(mean_us < 1_000, "mean step was {mean_us} us");
