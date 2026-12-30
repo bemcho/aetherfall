@@ -6,7 +6,7 @@ use af_cards::{
     use_row::{Area, Effect, Field, Measure, Object, PatternRef, Use},
 };
 use af_home::{
-    command::{HomeAction, HomeCommand, Prompt},
+    command::{HomeAction, HomeCommand, HomeRefusal, Prompt},
     covenant::{SliceEffect, UseButton, slice_effect, tables_in_effect},
     data::{CalendarRules, HomeData, TopicRules, WeighRules},
     docket::PegMark,
@@ -191,6 +191,30 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tile_hint", &[]),
     ("tile_asked", &["tag"]),
     ("tile_paused", &[]),
+    ("science_bench.title", &[]),
+    ("science_bench.close", &[]),
+    ("science_bench.close_help", &[]),
+    ("science_bench.choose_topic", &[]),
+    ("science_bench.choose_job", &[]),
+    ("science_bench.no_job", &[]),
+    ("science_bench.pick_a_lead", &[]),
+    ("science_bench.stop", &[]),
+    ("science_bench.stop_help", &[]),
+    ("science_bench.tree_wall", &[]),
+    ("science_bench.tree_wall_help", &[]),
+    ("science_bench.assign", &[]),
+    ("science_bench.assign_help", &[]),
+    ("science_bench.findings", &[]),
+    ("science_bench.no_finding", &[]),
+    ("science_bench.proved", &["names"]),
+    ("science_bench.leads_wait", &[]),
+    ("science_bench.leads", &[]),
+    ("science_bench.leads_help", &[]),
+    ("science_bench.tender_waits", &[]),
+    ("science_bench.tender", &[]),
+    ("science_bench.tender_help", &[]),
+    ("science_bench.library", &[]),
+    ("science_bench.library_help", &[]),
     ("leads_title", &[]),
     ("leads_intro", &[]),
     ("leads_bench", &["bench", "day", "needed"]),
@@ -354,6 +378,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("bench_panel.idle", &[]),
     ("bench_panel.assign", &[]),
     ("bench_panel.pick_a_job", &[]),
+    ("bench_panel.changed", &[]),
     ("bench_panel.notes.mending_nets", &["aether"]),
     ("bench_panel.notes.ready_use", &["aether"]),
     ("bench_panel.notes.ask_question", &["aether"]),
@@ -2620,6 +2645,21 @@ pub fn panel_commands(sim: &HomeSim, picks: &[Pick; 2]) -> Vec<HomeAction> {
         .zip(picks)
         .flat_map(|(bench, pick)| bench_commands(ledger, bench, pick))
         .collect()
+}
+
+/// `panel_commands`, each tried in order on a copy of the home as it stands now, so that nothing is
+/// sent when the purse or a Bench can no longer carry one of them out.
+pub fn checked_panel_commands(
+    sim: &HomeSim,
+    picks: &[Pick; 2],
+) -> Result<Vec<HomeAction>, HomeRefusal> {
+    let actions = panel_commands(sim, picks);
+    let mut scratch = scratch_home(sim);
+    for action in &actions {
+        scratch.check(action)?;
+        order(&mut scratch, action.clone());
+    }
+    Ok(actions)
 }
 
 /// Keep gives nothing; Idle stops a busy Bench; a job the Bench already runs gives nothing, and
