@@ -48,6 +48,15 @@ pub struct HallLine {
     pub case: bool,
 }
 
+impl HallLine {
+    /// What the hall does, without its name: "Long Count 3 / 10", "idle".
+    pub(super) fn status(&self) -> &str {
+        self.line
+            .split_once(": ")
+            .map_or(self.line.as_str(), |(_, status)| status)
+    }
+}
+
 pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2] {
     let ledger = sim.ledger();
     let data = sim.data();

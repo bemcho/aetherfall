@@ -81,15 +81,16 @@ use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed, replaying},
     escape::{ClosesOnEscape, despawn_on_escape},
-    hud::fly_to,
+    hud::{HomeNotice, fly_to, show_in_notice},
     layout::{Place, TableLayout},
+    refusal::home_refusal_line,
     saved_games::{go_back_to_the_saved_month, start_a_new_month},
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, QuietSayCardText, SayCardText,
-        TenderCardText, TenderColumn, UseButtonText, area_name, bench_panel, field_name,
-        filed_line, panel_commands, picks_after, quiet_say_card_text, say_card, sealing_lines,
-        summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
+        TenderCardText, TenderColumn, UseButtonText, area_name, bench_panel,
+        checked_panel_commands, field_name, filed_line, picks_after, quiet_say_card_text, say_card,
+        sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
         use_object_name, was_fixed_line,
     },
     ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
@@ -147,6 +148,7 @@ const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
 const CARD_Z: i32 = 10;
 const TENDER_WINDOW: Draggable = Draggable("tender");
 const FREE_USE_WINDOW: Draggable = Draggable("free_use");
+const BENCH_PANEL_WINDOW: Draggable = Draggable("bench_panel");
 // The filing toast (M12 Task 10): 10 s of real time, under the date row and the news row at top
 // centre, above any card it might meet there, a modal too; it takes no pointer.
 const TOAST_SHOWN: Duration = Duration::from_secs(10);
@@ -216,6 +218,14 @@ impl BenchPanelCard {
         }
     }
 }
+
+/// The jobs and prices the open Bench panel shows. A Month that has moved on since offers others.
+#[derive(Component)]
+struct ShownJobs(BenchPanel);
+
+/// The player asks for the Bench panel. It opens while a Bench is idle and no card waits.
+#[derive(Event)]
+pub(super) struct OpenBenchPanel;
 
 /// One pick on the panel: the row of its Bench and what it picks.
 #[derive(Component)]
@@ -320,6 +330,7 @@ pub fn add_cards(app: &mut App) {
         .init_resource::<FreeUseLater>()
         .init_resource::<LoadedAtTheGate>()
         .add_observer(drop_the_focus_with_continue)
+        .add_observer(open_the_bench_panel_when_asked)
         .add_systems(
             PreUpdate,
             (
@@ -780,7 +791,25 @@ fn open_bench_panel_if_a_bench_is_idle(
     game.speed = HomeSpeed::Paused;
     info!("Home speed: paused");
     let was_fixed = was_fixed_line(game.sim.data(), text);
-    spawn_bench_panel(commands, theme, text, &panel, &was_fixed);
+    let hint = panel.hint.clone();
+    spawn_bench_panel(commands, theme, text, panel, &hint, &was_fixed);
+}
+
+fn open_the_bench_panel_when_asked(
+    _asked: On<OpenBenchPanel>,
+    mut commands: Commands,
+    open: Query<(), With<BenchPanelCard>>,
+    mut game: ResMut<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+) {
+    if game.sim.blocked() {
+        return;
+    }
+    commands.trigger(OpenInFull(BENCH_PANEL_WINDOW));
+    if open.is_empty() {
+        open_bench_panel_if_a_bench_is_idle(&mut commands, &mut game, &theme, &look.text);
+    }
 }
 
 /// A job that ends once no Bench is fixed any more leaves its Bench idle, so the panel opens again:
@@ -897,20 +926,38 @@ fn relabel(button: Entity, words: &str, children: &Query<&Children>, texts: &mut
 }
 
 /// "Assign both Benches" sends the picks' commands in one frame and closes the panel. An untouched
-/// free Bench sends its first free job.
+/// free Bench sends its first free job. A panel whose jobs or prices no longer hold sends nothing
+/// and shows the new ones, and a refused job leaves the panel open with the reason in the notice.
 fn assign_the_bench_picks(
     _activate: On<Activate>,
     mut commands: Commands,
-    panels: Query<(Entity, &BenchPanelCard)>,
+    panels: Query<(Entity, &BenchPanelCard, &ShownJobs)>,
     mut game: ResMut<HomeGame>,
+    look: Res<HomeLook>,
+    theme: Res<UiTheme>,
+    mut notices: Query<&mut Text, With<HomeNotice>>,
 ) {
-    for (panel, card) in &panels {
+    for (panel, card, shown) in &panels {
         let Some(picks) = card.chosen() else {
             continue;
         };
-        let actions = panel_commands(&game.sim, &picks);
-        game.outbox.extend(actions);
-        commands.entity(panel).despawn();
+        let now = bench_panel(&game.sim, &look.text);
+        if now.as_ref() != Some(&shown.0) {
+            commands.entity(panel).despawn();
+            if let Some(now) = now {
+                let hint = look.text.line("bench_panel.changed");
+                let was_fixed = was_fixed_line(game.sim.data(), &look.text);
+                spawn_bench_panel(&mut commands, &theme, &look.text, now, hint, &was_fixed);
+            }
+            continue;
+        }
+        match checked_panel_commands(&game.sim, &picks) {
+            Ok(actions) => {
+                game.outbox.extend(actions);
+                commands.entity(panel).despawn();
+            }
+            Err(reason) => show_in_notice(&mut notices, home_refusal_line(reason)),
+        }
     }
 }
 
@@ -919,7 +966,8 @@ fn spawn_bench_panel(
     commands: &mut Commands,
     theme: &UiTheme,
     text: &HomeText,
-    panel: &BenchPanel,
+    panel: BenchPanel,
+    hint: &str,
     was_fixed: &str,
 ) {
     let picks = panel.rows.each_ref().map(|row| row.default_pick().cloned());
@@ -930,7 +978,7 @@ fn spawn_bench_panel(
         (
             BenchPanelCard { picks },
             ClosesOnEscape,
-            Draggable("bench_panel"),
+            BENCH_PANEL_WINDOW,
             HoldsTheClock,
         ),
         CardSurface::Panel,
@@ -946,7 +994,7 @@ fn spawn_bench_panel(
     let body = card_body(commands, card, ACTION_GAP_PX);
     commands.spawn((
         ChildOf(body),
-        widgets::styled_text(theme, &panel.hint, TextStyle::Note),
+        widgets::styled_text(theme, hint, TextStyle::Note),
     ));
     for (index, row) in panel.rows.iter().enumerate() {
         spawn_bench_heading(commands, body, theme, row, was_fixed);
@@ -966,6 +1014,7 @@ fn spawn_bench_panel(
             DefaultButton,
         ))
         .observe(assign_the_bench_picks);
+    commands.entity(card).insert(ShownJobs(panel));
 }
 
 /// "Bench 2: Mending nets 3 / 10 (was fixed on Mending nets to day 15)".
@@ -4670,6 +4719,89 @@ mod tests {
         assert!(af_home::testkit::refusal(sim.events()).is_none());
         let benches = sim.ledger().benches;
         assert!(benches[0].project.is_some() && benches[1].project.is_none());
+    }
+
+    /// The panel after the Say with Ready Fallow Trim picked for Bench 1, once `change` has moved
+    /// the Month on under it, and Assign pressed.
+    fn assign_after(change: impl FnOnce(&mut HomeState)) -> App {
+        let mut app = say_app();
+        dismiss_the_say(&mut app);
+        frames(&mut app, 20);
+        let sim = &game(&app).sim;
+        let mut save = sim.save();
+        change(&mut save.state);
+        let moved = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned()).unwrap();
+        app.world_mut().resource_mut::<HomeGame>().sim = moved;
+        let assign = the_one::<AssignButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: assign });
+        app.update();
+        app
+    }
+
+    fn sent_jobs(app: &App) -> usize {
+        let game = game(app);
+        let logged = game.log.commands.iter().map(|command| &command.action);
+        logged
+            .chain(&game.outbox)
+            .filter(|action| matches!(action, HomeAction::Assign { .. }))
+            .count()
+    }
+
+    #[test]
+    fn assign_on_jobs_that_have_changed_sends_nothing_and_shows_the_new_ones() {
+        let mut app = assign_after(|state| {
+            let JobChoice::ReadyUse { use_id } = ready_fallow_trim() else {
+                panic!("Fallow Trim is a use to ready");
+            };
+            state.ledger.readied.insert(use_id);
+        });
+
+        assert_eq!(sent_jobs(&app), 0);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        let hint = "The jobs or prices have changed. Look again, then press Assign.";
+        assert!(texts_under::<BenchPanelCard>(&mut app).contains(&hint.to_owned()));
+
+        let assign = the_one::<AssignButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: assign });
+        app.update();
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(sent_jobs(&app), 1, "the new default job");
+    }
+
+    #[test]
+    fn assign_on_an_unchanged_month_sends_the_job() {
+        let mut app = assign_after(|_| {});
+
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        assert_eq!(sent_jobs(&app), 1);
+    }
+
+    #[test]
+    fn a_job_the_purse_can_no_longer_pay_for_leaves_the_panel_open() {
+        let mut app = panel_without_a_free_job();
+        let storm_salt = Pick::Job(JobChoice::Research {
+            discovery: "PLA-2d".to_owned(),
+        });
+        let option = bench_option(&mut app, 0, &storm_salt);
+        app.world_mut().trigger(Activate { entity: option });
+        frames(&mut app, 20);
+        let sim = &game(&app).sim;
+        let mut save = sim.save();
+        save.state.ledger.aether = 0;
+        let poor = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned()).unwrap();
+        app.world_mut().resource_mut::<HomeGame>().sim = poor;
+
+        let assign = the_one::<AssignButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: assign });
+        app.update();
+
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        assert_eq!(sent_jobs(&app), 0);
+        let notice = the_one::<HomeNotice>(&mut app);
+        assert_eq!(
+            app.world().get::<Text>(notice).unwrap().0,
+            "Not enough Aether"
+        );
     }
 
     #[test]

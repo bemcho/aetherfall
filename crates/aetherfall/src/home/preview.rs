@@ -1,4 +1,5 @@
-//! Read-only Home and Science Bench overlays for the Rock City preview.
+//! The Home overview, and the read-only Science Bench of the Rock City preview. F8 in live Home
+//! opens the window in [`bench`] instead.
 
 use af_home::{
     command::{HomeAction, Prompt},
@@ -21,7 +22,7 @@ use crate::{
 };
 
 use super::{
-    HomeMode, HomeScene, HomeSystems,
+    HomeMode, HomeScene, HomeSystems, bench,
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
     layout::Place,
     scene::proved_findings,
@@ -37,7 +38,7 @@ const PREVIEW_TOP_PX: f32 = 48.0;
 const PREVIEW_WIDTH_PX: f32 = 464.0;
 // Vertical spacing compresses in short viewports while text follows UI scale.
 const LABEL_GAP: Val = Val::Vh(0.55);
-const PROGRESS_SCALE: u16 = 1000;
+pub(super) const PROGRESS_SCALE: u16 = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Panel {
@@ -63,7 +64,25 @@ pub(super) struct Session {
     advance: &'static str,
 }
 
+impl Session {
+    /// Live Home's Science Bench is a window of its own, which takes orders.
+    pub(super) fn shows_the_live_bench(&self, mode: HomeMode) -> bool {
+        mode == HomeMode::Live && self.selected == Some(Panel::Science)
+    }
+
+    fn read_only_panel(&self, mode: HomeMode) -> Option<Panel> {
+        self.selected.filter(|_| !self.shows_the_live_bench(mode))
+    }
+
+    pub(super) fn close(&mut self) {
+        if let Some(panel) = self.selected.take() {
+            info!("{} closed", panel.title());
+        }
+    }
+}
+
 pub(super) fn add(app: &mut App) {
+    bench::add_science_bench(app);
     app.add_systems(
         PostUpdate,
         fit_preview
@@ -161,11 +180,10 @@ fn handle_keys(
         _ => return,
     };
 
-    if let Some(old) = session.selected.take() {
-        info!("{} closed", old.title());
-        if old == panel {
-            return;
-        }
+    let old = session.selected;
+    session.close();
+    if old == Some(panel) {
+        return;
     }
     session.selected = Some(panel);
     info!("{} opened", panel.title());
@@ -192,20 +210,18 @@ fn refresh_panel(
 ) {
     let changed = !events.is_empty();
     events.clear();
-    if session.selected.is_none() && session.open.is_none() {
+    let wanted = session.read_only_panel(*mode);
+    if wanted.is_none() && session.open.is_none() {
         return;
     }
     let advance = advance_hint(*mode, &game);
-    if session.selected == session.open.map(|(panel, _)| panel)
-        && !changed
-        && session.advance == advance
-    {
+    if wanted == session.open.map(|(panel, _)| panel) && !changed && session.advance == advance {
         return;
     }
     if let Some((_, root)) = session.open.take() {
         commands.entity(root).despawn();
     }
-    if let Some(panel) = session.selected {
+    if let Some(panel) = wanted {
         let root = spawn(&mut commands, panel, &game.sim, &look, &theme, advance);
         session.open = Some((panel, root));
     }
@@ -217,7 +233,7 @@ fn clock_stands(mode: HomeMode, game: &HomeGame) -> bool {
     mode == HomeMode::Preview || game.speed == HomeSpeed::Paused
 }
 
-fn advance_hint(mode: HomeMode, game: &HomeGame) -> &'static str {
+pub(super) fn advance_hint(mode: HomeMode, game: &HomeGame) -> &'static str {
     if game.sim.blocked() {
         "F5 · Advance held"
     } else if game.sim.tick() >= month_end(&game.sim) {
@@ -398,7 +414,7 @@ fn spawn(
     root
 }
 
-fn header_row() -> impl Bundle {
+pub(super) fn header_row() -> impl Bundle {
     (
         Node {
             align_items: AlignItems::Center,
@@ -494,7 +510,7 @@ fn card(
         });
 }
 
-fn progress_track(progress: u16, fill_color: Color) -> impl Bundle {
+pub(super) fn progress_track(progress: u16, fill_color: Color) -> impl Bundle {
     let mut track = Node {
         height: px(8),
         ..default()
@@ -578,12 +594,8 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, them
                     Some("100%".into()),
                 )
             } else {
-                let status = hall
-                    .line
-                    .split_once(": ")
-                    .map_or(hall.line.as_str(), |(_, status)| status);
                 let caption = bench_progress_caption(sim, hall.bench, hall.ring_lit);
-                (status, hall.ring_lit, UiTheme::ACCENT, caption)
+                (hall.status(), hall.ring_lit, UiTheme::ACCENT, caption)
             };
             let progress = BenchProgress {
                 filled,
@@ -595,7 +607,7 @@ fn science(body: &mut ChildSpawnerCommands, sim: &HomeSim, look: &HomeLook, them
     });
 }
 
-fn bench_progress_caption(sim: &HomeSim, bench: BenchId, filled: u16) -> Option<String> {
+pub(super) fn bench_progress_caption(sim: &HomeSim, bench: BenchId, filled: u16) -> Option<String> {
     let ledger = sim.ledger();
     let bench = ledger.benches[usize::from(bench.0)];
     if bench.away.is_some() {
