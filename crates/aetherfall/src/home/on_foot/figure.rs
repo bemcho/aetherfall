@@ -20,6 +20,8 @@ use crate::home::people_shadow::ThrowsPeopleShadow;
 
 const MOVES: &str = "figures://m04-moves.glb";
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod motion_file;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod surveyor;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 const TIDEWARDEN: &str = "walk-trial://Tidewarden-Bevy.glb";
@@ -50,11 +52,22 @@ pub(super) fn register_source(app: &mut App) {
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     register_tidewarden(app);
     if let Some(dir) = super::place_of("AETHERFALL_FIGURES_DIR", "figures", "figures") {
-        app.register_asset_source(
-            "figures",
-            AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),
-        );
+        register_figures(app, dir);
     }
+}
+
+pub(super) fn register_figures(app: &mut App, dir: std::path::PathBuf) {
+    // A failed primary can still need m04's complete scene in this same
+    // asset server. Keep that path independent of the motion-only request.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    app.register_asset_source(
+        "walk-motion",
+        super::model_files::source(dir.clone(), "m04-moves.glb", motion_file::strip_visuals),
+    );
+    app.register_asset_source(
+        "figures",
+        AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),
+    );
 }
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
@@ -270,7 +283,9 @@ impl Loading {
         Self {
             file: server.load(figure.file()),
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-            motion: figure.uses_motion_source().then(|| server.load(MOVES)),
+            motion: figure
+                .uses_motion_source()
+                .then(|| server.load(motion_file::PATH)),
             figure,
         }
     }
