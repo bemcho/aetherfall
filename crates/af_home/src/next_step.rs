@@ -151,7 +151,7 @@ pub fn next_step(sim: &HomeSim) -> NextStep {
         .or_else(|| use_worth_building(sim))
         .unwrap_or_else(|| NextStep::LetTimeRun {
             until: next_known_day(sim),
-            open: None,
+            open: open_order(sim),
         })
 }
 
@@ -247,9 +247,14 @@ fn open_work(sim: &HomeSim) -> impl Iterator<Item = Work> {
 fn work_on(sim: &HomeSim, bench: BenchId, job: JobChoice) -> Option<Work> {
     let at_work = home_after_assigning(sim, bench, &job)?;
     let project = at_work.ledger.benches[usize::from(bench.0)].project?;
+    let was_stopped = sim.ledger().projects.contains_key(&project);
     Some(Work {
         bench,
-        start: WorkStart::Begin,
+        start: if was_stopped {
+            WorkStart::GoOn
+        } else {
+            WorkStart::Begin
+        },
         price: sim.price(&job),
         end: end_of_work(&at_work, sim.data(), project),
         purse_aim: purse_aim(&at_work, sim.data()),
@@ -331,11 +336,11 @@ fn home_after_building(sim: &HomeSim, button: &UseButton) -> Option<HomeState> {
     })
 }
 
-/// The one told of all the orders that are open. Work that ends after the Month brings nothing in
-/// it, so it is told only where nothing else is open. Of the others, one that keeps the purse Aim
-/// goes before one that costs it. Of equals the first goes, by what waiting loses: an idle Bench
-/// loses a bench-day at each dusk, a use not built its glean, and a shelf nothing until its last
-/// day.
+/// The one that is told of all the orders open now:
+/// 1. Work that ends after the Month brings nothing in it, and is told only where it stands alone.
+/// 2. An order that keeps the purse Aim goes before one that costs it.
+/// 3. Then the first goes, by what waiting loses: an idle Bench a bench-day at each dusk, a use
+///    what it would glean, a shelf nothing until its last day.
 ///
 /// To stop a job opens nothing, and every other action answers a card, which has a rule above.
 fn open_order(sim: &HomeSim) -> Option<OpenOrder> {
