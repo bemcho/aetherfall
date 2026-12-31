@@ -140,6 +140,7 @@ dependencies = [
  "sysinfo",
  "ureq",
  "wesl",
+ "winit",
 ]
 
 [[package]]

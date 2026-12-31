@@ -33,6 +33,8 @@ gt_select = { workspace = true }
 gt_stream = { workspace = true }
 gt_surface = { workspace = true }
 png = { workspace = true }
+# The window's icon, which Bevy 0.20.1 does not offer. The version is Bevy's own.
+winit = { workspace = true }
 image = { version = "0.25", default-features = false }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
