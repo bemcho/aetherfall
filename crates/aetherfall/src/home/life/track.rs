@@ -226,6 +226,20 @@ impl Track {
         }
     }
 
+    /// The least and the most metres walked on a leg for each metre along the route.
+    #[cfg(test)]
+    pub fn paces(&self) -> [f32; 2] {
+        let paces = || {
+            let legs = self.knots.windows(2);
+            let legs = legs.filter(|leg| leg[1].along_m > leg[0].along_m);
+            legs.map(|leg| (leg[1].walked_m - leg[0].walked_m) / (leg[1].along_m - leg[0].along_m))
+        };
+        [
+            paces().fold(f32::INFINITY, f32::min),
+            paces().fold(0.0, f32::max),
+        ]
+    }
+
     /// The way of the leg at `walked_m`.
     pub fn heading_at(&self, walked_m: f32) -> Point {
         self.legs[self.leg_at_walked(walked_m).0]

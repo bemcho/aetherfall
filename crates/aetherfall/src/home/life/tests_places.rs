@@ -21,6 +21,8 @@ pub(in crate::home) struct Trips {
     pub refused: usize,
     /// Who could touch somebody at another place before the lane.
     pub touches: Vec<String>,
+    /// The slowest and the fastest that anybody walks on a leg of theirs, next to their pace.
+    pub paces: [f32; 2],
 }
 
 /// The trips of every party of `area` between each of its places at narrow ways that it fits in and
@@ -59,6 +61,7 @@ fn trips_of_a_party(area: &AreaLife, party: usize) -> Vec<Trips> {
                 free: 0,
                 refused: 0,
                 touches: Vec::new(),
+                paces: [f32::INFINITY, 0.0],
             };
             planner.look_at_all(place, &mut seen);
             trips.push(seen);
@@ -129,6 +132,10 @@ impl Planner<'_> {
             return;
         }
         seen.free += 1;
+        for one in &trip.itineraries {
+            let [slowest, fastest] = one.track.paces();
+            seen.paces = [seen.paces[0].min(slowest), seen.paces[1].max(fastest)];
+        }
         seen.touches.extend(self.touches(&trip, seen.leads_out));
     }
 

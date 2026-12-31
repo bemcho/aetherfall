@@ -228,15 +228,17 @@ fn a_party_over_the_narrow_way_is_at_its_next_stop_on_the_timetables_time_to_the
     assert!(arrived_over_it > 0);
 }
 
-/// Fails if whoever fell behind for the narrow way runs to be level again after it. A trip over wide
-/// ways only does not count: `todo-new.md`, "Two abreast hurry round the corner at a slanted bench".
+/// Fails if somebody has a longer way than their party's clock counts, round a corner, across to the
+/// middle or out of a place: they then walk the faster for it. A trip over wide ways only does not
+/// count: `todo-new.md`, "Two abreast hurry round the corner at a slanted bench".
 #[test]
 fn nobody_hurries_on_a_trip_over_a_narrow_way() {
-    const HASTE: f32 = 1.25;
+    /// Rounding of two places a twentieth of a second apart.
+    const HASTE: f32 = 1.01;
     let mut life = courts_life(&table_of_twos(), 8);
     let walkers: Vec<Walker> = life.walkers().cloned().collect();
     let mut before: Vec<Moment> = Vec::new();
-    let mut straight_steps = 0;
+    let (mut steps, mut most_haste) = (0, 0.0_f32);
     for step in 0..=STEPS {
         let clock_s = f32::from(step) * STEP_S;
         life.advance(clock_s);
@@ -245,21 +247,16 @@ fn nobody_hurries_on_a_trip_over_a_narrow_way() {
             .map(|walker| life.moment(walker.id, clock_s))
             .collect();
         for ((was, is), walker) in before.iter().zip(&now).zip(&walkers) {
-            let is_straight = was.facing == is.facing && is.facing[0] * is.facing[1] == 0.0;
-            let walks = [was, is].map(|moment| moment.state.speed_mps > 0.0);
-            if is_straight && walks == [true; 2] && life.takes_a_narrow_way(walker.id) {
-                let speed_m_s = distance(was.at, is.at) / STEP_S;
-                assert!(
-                    speed_m_s <= is.state.speed_mps * HASTE,
-                    "{speed_m_s} m/s at {clock_s} from {:?}: {is:?}",
-                    was.at
-                );
-                straight_steps += 1;
+            let pace_m_s = was.state.speed_mps.max(is.state.speed_mps);
+            if pace_m_s > 0.0 && life.takes_a_narrow_way(walker.id) {
+                most_haste = most_haste.max(distance(was.at, is.at) / STEP_S / pace_m_s);
+                steps += 1;
             }
         }
         before = now;
     }
-    assert!(straight_steps > 0);
+    say(&format!("two courts: at most {most_haste} times the pace"));
+    assert!(steps > 0 && most_haste <= HASTE, "{most_haste}");
 }
 
 /// Fails if two who stand side by side at the end of a narrow way cannot get into file from there:
@@ -305,8 +302,11 @@ fn nobody_stands_for_long_or_touches_anybody_at_the_end_of_a_narrow_way() {
 }
 
 /// Says how many trips each of `trips` leaves free, and what is wrong with them: a place without a
-/// free way in or out, or somebody who could touch those at another place on it.
+/// free way in or out, somebody who could touch those at another place on it, or somebody who has to
+/// hurry.
 fn faults_of(name: &str, trips: &[Trips]) -> Vec<String> {
+    /// Rounding of a leg of a few metres on a map of a kilometre.
+    const HASTE: f32 = 1.001;
     let parties: BTreeMap<usize, (usize, bool)> = trips
         .iter()
         .map(|one| (one.party, (one.people, one.has_a_child)))
@@ -314,9 +314,12 @@ fn faults_of(name: &str, trips: &[Trips]) -> Vec<String> {
     let with_a_child = parties.values().filter(|(_, has_a_child)| *has_a_child);
     let free: usize = trips.iter().map(|one| one.free).sum();
     let refused: usize = trips.iter().map(|one| one.refused).sum();
+    let paces = || trips.iter().flat_map(|one| one.paces);
+    let slowest = paces().fold(f32::INFINITY, f32::min);
+    let fastest = paces().fold(0.0, f32::max);
     say(&format!(
         "{name}: {} parties at its narrow ways, {} with a child, people {:?}; {free} trips free, \
-         {refused} refused",
+         {refused} refused, from {slowest} to {fastest} times the pace",
         parties.len(),
         with_a_child.count(),
         parties
@@ -326,12 +329,12 @@ fn faults_of(name: &str, trips: &[Trips]) -> Vec<String> {
     ));
     let faulty = trips
         .iter()
-        .filter(|one| one.free == 0 || !one.touches.is_empty());
+        .filter(|one| one.free == 0 || !one.touches.is_empty() || one.paces[1] > HASTE);
     faulty
         .map(|one| {
             format!(
                 "{name}: party {} of {}, child {}, at {:?}, out {}, turned round {}: {} free, {} \
-                 refused, {:?}",
+                 refused, paces {:?}, {:?}",
                 one.party,
                 one.people,
                 one.has_a_child,
@@ -340,6 +343,7 @@ fn faults_of(name: &str, trips: &[Trips]) -> Vec<String> {
                 one.is_turned_round,
                 one.free,
                 one.refused,
+                one.paces,
                 one.touches.first(),
             )
         })
