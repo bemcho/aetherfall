@@ -2,7 +2,7 @@
 //! street life somebody who finds none only stands a little longer.
 
 use super::*;
-use crate::home::crowd::off_path_m;
+use crate::home::crowd::Berth;
 
 /// How exactly two f32 places on the map can be compared.
 const ROUNDING_M: f32 = 1e-3;
@@ -19,8 +19,8 @@ pub(in crate::home) struct Trips {
     pub is_turned_round: bool,
     pub free: usize,
     pub refused: usize,
-    /// Who left the room of the place before the lane, where somebody of another party may stand.
-    pub strays: Vec<String>,
+    /// Who could touch somebody at another place before the lane.
+    pub touches: Vec<String>,
 }
 
 /// The trips of every party of `area` between each of its places at narrow ways that it fits in and
@@ -61,7 +61,7 @@ pub(in crate::home) fn trips_at_narrow_ways(life: &StreetLife, area: &str) -> Ve
                     is_turned_round,
                     free: 0,
                     refused: 0,
-                    strays: Vec::new(),
+                    touches: Vec::new(),
                 };
                 for other in (0..streets.stops.len()).filter(|&other| other != place) {
                     let ends = if leads_out {
@@ -99,34 +99,42 @@ impl Planner<'_> {
             return;
         }
         seen.free += 1;
-        seen.strays.extend(self.strays(&trip, seen.leads_out));
+        seen.touches.extend(self.touches(&trip, seen.leads_out));
     }
 
-    /// Whoever leaves the room of the trip's first place on the way out of it, or of its last one
-    /// on the way in. That room and the way are clear of everybody who stands anywhere else.
-    fn strays(&self, trip: &Trip, leads_out: bool) -> Option<String> {
-        let (stop, end) = if leads_out {
-            (trip.origin, 0)
-        } else {
-            (trip.destination, 1)
-        };
-        let berth = self.town.streets.stops[stop].berth.expect("a berth");
-        let room_m = ResidentRules::shipped().berth.reach_of_m(berth.size);
+    /// Who comes so near to a place other than the trip's own two that they could touch somebody who
+    /// stands there. They are looked at off the lanes, on the way out of the first place or into the
+    /// last one.
+    fn touches(&self, trip: &Trip, leads_out: bool) -> Option<String> {
+        let stops = &self.town.streets.stops;
+        let berths = ResidentRules::shipped().berth;
+        let others: Vec<Berth> = (0..stops.len())
+            .filter(|stop| ![trip.origin, trip.destination].contains(stop))
+            .filter_map(|stop| stops[stop].berth)
+            .collect();
         let courses = &trip.single_file.as_ref()?.courses;
         let mut at_s = 0.0;
         while at_s < trip.closed_s {
             for (seat, companion) in self.band.companions.iter().enumerate() {
                 let along_m = trip.itineraries[seat].along_at(at_s);
                 let passages = &courses[seat].passages;
-                let is_off_the_lane = [
-                    along_m < passages[0].along_m,
-                    along_m > passages[passages.len() - 1].along_m,
-                ][end];
+                let is_off_the_lane = if leads_out {
+                    along_m < passages[0].along_m
+                } else {
+                    along_m > passages[passages.len() - 1].along_m
+                };
+                if !is_off_the_lane {
+                    continue;
+                }
                 let at = self.band.pose(self.town, trip, seat, at_s).at;
-                let off_m = off_path_m(&[berth.turn, berth.at], at);
-                if is_off_the_lane && off_m + companion.reach_m > room_m + ROUNDING_M {
+                let is_near = |other: &&Berth| {
+                    let both_reach_m = companion.reach_m + berths.reach_of_m(other.size);
+                    distance(at, other.at) < both_reach_m - ROUNDING_M
+                };
+                if let Some(other) = others.iter().find(is_near) {
                     return Some(format!(
-                        "companion {seat} at {at:?} is {off_m} m off the way"
+                        "companion {seat} at {at:?} reaches those at {:?}",
+                        other.at
                     ));
                 }
             }

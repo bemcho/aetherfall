@@ -1684,14 +1684,6 @@ fn tracks_from_rows(route: &Route, rows: &Rows, seats: &[Vec<Point>; 2]) -> Vec<
         .collect()
 }
 
-/// Each companion's way from its first seat to its last, over ways of which some are narrow.
-fn tracks_in_file(route: &Route, file: &SingleFile, seats: &[Vec<Point>; 2]) -> Vec<Track> {
-    let courses = file.courses.iter().enumerate();
-    courses
-        .map(|(seat, course)| Track::on_a_course(route, course, [seats[0][seat], seats[1][seat]]))
-        .collect()
-}
-
 /// The places of a party on the bench its trip leaves and on the one it reaches, where there is one.
 #[derive(Default)]
 struct OnBenches {
@@ -1766,7 +1758,7 @@ impl Planner<'_> {
             let on_benches = self.places_on_benches(&seats, [from, destination], stood);
             on_benches.bring_to_them(&mut seats);
             let tracks = match &single_file {
-                Some(file) => tracks_in_file(&route, file, &seats),
+                Some(file) => file.tracks(&route, &seats),
                 None => tracks_from_rows(&route, &rows, &seats),
             };
             (rows.walking, tracks, on_benches)
@@ -1844,41 +1836,6 @@ impl Planner<'_> {
                 .map(|[right_m, ahead_m]| [-right_m, -ahead_m])
                 .collect(),
         }
-    }
-
-    /// How a party in `rows` goes over the narrow ways of trip `number`. None where `route` leads
-    /// over ways of the full width only.
-    fn single_file(&self, number: u64, rows: &Rows, route: &Route) -> Option<SingleFile> {
-        let streets = &self.town.streets;
-        if !streets.has_narrow_lanes() {
-            return None;
-        }
-        let widths_m: Vec<f32> = route
-            .legs()
-            .map(|leg| streets.half_width_between_m(leg))
-            .collect();
-        // Those at both ends lead beside a lane, or on from its end.
-        let over_the_lanes = &widths_m[1..widths_m.len() - 1];
-        let narrowest_m = over_the_lanes.iter().copied().fold(f32::INFINITY, f32::min);
-        if narrowest_m >= streets.half_width_m {
-            return None;
-        }
-        let room_m = self.town.spacing.lag_m + self.town.spacing.turn_m;
-        let mut file = self.slots(self.band.draw, narrowest_m, 1, room_m);
-        if !number.is_multiple_of(2) {
-            file = turned_round(file, narrowest_m);
-        }
-        let is_narrow: Vec<bool> = widths_m
-            .iter()
-            .map(|&width_m| width_m < streets.half_width_m)
-            .collect();
-        let rows = rows.walking.clone();
-        Some(SingleFile::over(
-            route,
-            &is_narrow,
-            [rows, file],
-            streets.half_width_m,
-        ))
     }
 
     /// The places of the companions on the benches among the stops a trip leaves and reaches, by the
@@ -2727,12 +2684,10 @@ impl StreetLife {
         }
     }
 
-    /// The route of `walker`'s party and their own way over it, for a test's message.
+    /// Whether the trip of `walker`'s party leads over a narrow way.
     #[cfg(test)]
-    pub(in crate::home) fn way_in_words(&self, walker: WalkerId) -> String {
-        let (_, party, seat) = self.place_of(walker);
-        let (route, track) = (&party.trip.route, &party.trip.itineraries[seat].track);
-        format!("{route:?} walked as {track:?}")
+    pub(in crate::home) fn takes_a_narrow_way(&self, walker: WalkerId) -> bool {
+        self.place_of(walker).1.trip.single_file.is_some()
     }
 
     /// The number of the party `walker` travels with. Someone alone is a party.

@@ -4,10 +4,8 @@
 //! to the middle, and after the narrow way they step apart first and then the front waits for those
 //! behind. Nobody ever walks faster for it, so what the ways promise about the fastest holds.
 
-use std::iter;
-
-use super::Slot;
-use crate::home::crowd::Route;
+use super::{Planner, Rows, Slot, track::Track, turned_round};
+use crate::home::crowd::{Point, Route};
 
 /// Over how many times the way they fall back they do it: at three quarters of their pace.
 const FALLS_BACK_OVER: f32 = 3.0;
@@ -45,16 +43,59 @@ pub(super) struct SingleFile {
     pub courses: Vec<Course>,
 }
 
+impl Planner<'_> {
+    /// How a party in `rows` goes over the narrow ways of trip `number`. None where `route` leads
+    /// over ways of the full width only.
+    pub(super) fn single_file(
+        &self,
+        number: u64,
+        rows: &Rows,
+        route: &Route,
+    ) -> Option<SingleFile> {
+        let streets = &self.town.streets;
+        if !streets.has_narrow_lanes() {
+            return None;
+        }
+        let widths_m: Vec<f32> = route
+            .legs()
+            .map(|leg| streets.half_width_between_m(leg))
+            .collect();
+        // Those at both ends lead beside a lane, or on from its end.
+        let over_the_lanes = &widths_m[1..widths_m.len() - 1];
+        let narrowest_m = over_the_lanes.iter().copied().fold(f32::INFINITY, f32::min);
+        if narrowest_m >= streets.half_width_m {
+            return None;
+        }
+        let room_m = self.town.spacing.lag_m + self.town.spacing.turn_m;
+        let mut file = self.slots(self.band.draw, narrowest_m, 1, room_m);
+        if !number.is_multiple_of(2) {
+            file = turned_round(file, narrowest_m);
+        }
+        let is_narrow: Vec<bool> = widths_m
+            .iter()
+            .map(|&width_m| width_m < streets.half_width_m)
+            .collect();
+        Some(SingleFile::over(
+            route,
+            &is_narrow,
+            &rows.walking,
+            file,
+            streets.half_width_m,
+        ))
+    }
+}
+
 impl SingleFile {
     /// `is_narrow` says it of each leg of `route`. `slides_m` is how far they go as they step to
     /// the middle or apart.
     pub fn over(
         route: &Route,
         is_narrow: &[bool],
-        [rows, file]: [Vec<Slot>; 2],
+        rows: &[Slot],
+        file: Vec<Slot>,
         slides_m: f32,
     ) -> Self {
-        let falls_back_m = falls_back_m(&rows, &file);
+        let falls_back_m = falls_back_m(rows, &file);
         let most_m = falls_back_m.iter().copied().fold(0.0, f32::max);
         let change = Change {
             most_m,
@@ -82,6 +123,16 @@ impl SingleFile {
             slots: file,
             courses,
         }
+    }
+
+    /// Each companion's way over `route`, from its first seat to its last.
+    pub fn tracks(&self, route: &Route, seats: &[Vec<Point>; 2]) -> Vec<Track> {
+        let courses = self.courses.iter().enumerate();
+        courses
+            .map(|(seat, course)| {
+                Track::on_a_course(route, course, [seats[0][seat], seats[1][seat]])
+            })
+            .collect()
     }
 
     /// The place behind one another of the companion in `seat`, if they are out of their row
@@ -167,75 +218,133 @@ impl OwnChange {
         length_m: f32,
         straight_m: [f32; 2],
     ) -> Course {
-        let Change {
-            most_m,
-            falls_m,
-            slides_m,
-        } = self.change;
-        let [row_right_m, file_right_m] = self.rights_m;
-        // By how much the party's clock has gone on while its front waited.
-        let mut waited_m = 0.0;
-        let mut passages: Vec<Passage> = Vec::new();
-        let mut pass = |later_m: f32, lies_m: f32, right_m: f32| {
-            let along_m = lies_m + later_m;
-            passages.push(Passage {
-                along_m,
-                lies_m,
-                right_m,
-            });
-            along_m
-        };
-        let mut out_of_row_m = Vec::new();
-        let mut left_row_m = in_file[0].then(|| lanes_m[0][0] + self.falls_back_m);
-        let befores = iter::once(false).chain(in_file.iter().copied());
-        let afters = in_file.iter().copied().skip(1).chain([false]);
-        for (((&[from_m, to_m], &is_in_file), was_in_file), will_be) in
-            lanes_m.iter().zip(in_file).zip(befores).zip(afters)
-        {
-            if is_in_file {
-                pass(waited_m + self.falls_back_m, from_m, file_right_m);
+        let last = lanes_m.len() - 1;
+        let mut way = LaidWay::from_a_place(self, lanes_m[0][0], in_file[0]);
+        for (lane, &[from_m, to_m]) in lanes_m.iter().enumerate() {
+            let was_in_file = lane > 0 && in_file[lane - 1];
+            if in_file[lane] {
+                way.stays_in_file(from_m);
                 continue;
             }
             if was_in_file {
-                pass(waited_m + self.falls_back_m, from_m, file_right_m);
-                let apart_m = from_m + slides_m;
-                let mut level_m = pass(waited_m + self.falls_back_m, apart_m, row_right_m);
-                waited_m += most_m;
-                if falls_m > 0.0 {
-                    level_m = pass(waited_m, apart_m + falls_m, row_right_m);
-                }
-                out_of_row_m.extend(left_row_m.take().map(|left_m| [left_m, level_m]));
+                way.comes_out_of_file(from_m);
             } else {
-                pass(waited_m, from_m, row_right_m);
+                way.stays_in_rows(from_m);
             }
-            if will_be {
-                let steps_in_m = to_m - slides_m;
-                let falls_from_m = steps_in_m - falls_m;
-                left_row_m = Some(falls_from_m + waited_m);
-                if falls_m > 0.0 {
-                    pass(waited_m, falls_from_m, row_right_m);
-                }
-                pass(waited_m + self.falls_back_m, steps_in_m, row_right_m);
+            if lane < last && in_file[lane + 1] {
+                way.goes_into_file(to_m);
             }
         }
-        let [starts_in_file, ends_in_file] = [in_file[0], in_file[in_file.len() - 1]];
-        let behind_m = |is_in_file: bool| if is_in_file { self.falls_back_m } else { 0.0 };
-        let last_right_m = if ends_in_file {
-            file_right_m
-        } else {
-            row_right_m
-        };
-        let [_, last_m] = lanes_m[lanes_m.len() - 1];
-        let turns_off_m = pass(waited_m + behind_m(ends_in_file), last_m, last_right_m);
-        out_of_row_m.extend(left_row_m.map(|left_m| [left_m, turns_off_m]));
+        way.turns_off(lanes_m[last][1], in_file[last]);
         Course {
-            passages,
             seats_along_m: [
-                behind_m(starts_in_file),
-                length_m + waited_m + behind_m(ends_in_file),
+                self.behind_m(in_file[0]),
+                length_m + way.waited_m + self.behind_m(in_file[last]),
             ],
+            passages: way.passages,
             straight_m,
-            out_of_row_m,
+            out_of_row_m: way.out_of_row_m,
+        }
+    }
+
+    /// How far they are behind their place in the row.
+    fn behind_m(&self, is_in_file: bool) -> f32 {
+        if is_in_file { self.falls_back_m } else { 0.0 }
+    }
+}
+
+/// Somebody's way over the lanes, laid lane by lane.
+struct LaidWay<'a> {
+    own: &'a OwnChange,
+    passages: Vec<Passage>,
+    /// By how much the party's clock has gone on while its front waited.
+    waited_m: f32,
+    /// Since which `along_m` they are out of their row, while they are.
+    left_row_m: Option<f32>,
+    out_of_row_m: Vec<[f32; 2]>,
+}
+
+impl<'a> LaidWay<'a> {
+    fn from_a_place(own: &'a OwnChange, lanes_from_m: f32, is_in_file: bool) -> Self {
+        Self {
+            own,
+            passages: Vec::new(),
+            waited_m: 0.0,
+            left_row_m: is_in_file.then(|| lanes_from_m + own.falls_back_m),
+            out_of_row_m: Vec::new(),
+        }
+    }
+
+    /// Leads the way through the point `lies_m` along the route, `later_m` behind the party's
+    /// clock, and gives what that clock then says.
+    fn pass(&mut self, later_m: f32, lies_m: f32, right_m: f32) -> f32 {
+        let along_m = lies_m + later_m;
+        self.passages.push(Passage {
+            along_m,
+            lies_m,
+            right_m,
+        });
+        along_m
+    }
+
+    fn pass_in_file(&mut self, lies_m: f32) -> f32 {
+        let [_, file_right_m] = self.own.rights_m;
+        self.pass(self.waited_m + self.own.falls_back_m, lies_m, file_right_m)
+    }
+
+    fn stays_in_file(&mut self, from_m: f32) {
+        self.pass_in_file(from_m);
+    }
+
+    fn stays_in_rows(&mut self, from_m: f32) {
+        let [row_right_m, _] = self.own.rights_m;
+        self.pass(self.waited_m, from_m, row_right_m);
+    }
+
+    /// All step apart, then the front waits until those behind are level.
+    fn comes_out_of_file(&mut self, from_m: f32) {
+        let OwnChange {
+            change,
+            falls_back_m,
+            rights_m: [row_right_m, _],
+        } = *self.own;
+        self.pass_in_file(from_m);
+        let apart_m = from_m + change.slides_m;
+        let mut level_m = self.pass(self.waited_m + falls_back_m, apart_m, row_right_m);
+        self.waited_m += change.most_m;
+        if change.falls_m > 0.0 {
+            level_m = self.pass(self.waited_m, apart_m + change.falls_m, row_right_m);
+        }
+        if let Some(left_m) = self.left_row_m.take() {
+            self.out_of_row_m.push([left_m, level_m]);
+        }
+    }
+
+    /// Who has no place in front falls back, then all step to the middle, where the lane ends.
+    fn goes_into_file(&mut self, to_m: f32) {
+        let OwnChange {
+            change,
+            falls_back_m,
+            rights_m: [row_right_m, _],
+        } = *self.own;
+        let steps_in_m = to_m - change.slides_m;
+        let falls_from_m = steps_in_m - change.falls_m;
+        self.left_row_m = Some(falls_from_m + self.waited_m);
+        if change.falls_m > 0.0 {
+            self.pass(self.waited_m, falls_from_m, row_right_m);
+        }
+        self.pass(self.waited_m + falls_back_m, steps_in_m, row_right_m);
+    }
+
+    /// Off the last lane, to the place at the end.
+    fn turns_off(&mut self, last_m: f32, is_in_file: bool) {
+        if !is_in_file {
+            self.stays_in_rows(last_m);
+            return;
+        }
+        let turns_off_m = self.pass_in_file(last_m);
+        if let Some(left_m) = self.left_row_m.take() {
+            self.out_of_row_m.push([left_m, turns_off_m]);
         }
     }
 }
