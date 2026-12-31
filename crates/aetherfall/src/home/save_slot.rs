@@ -26,7 +26,7 @@ pub enum Opened {
     /// The saved Month was closed, so a new Month began; the file is left as it is until the new
     /// Month's first save replaces it (H15, HA 3.16), which keeps the closed one first.
     NewAfterClosed,
-    /// The save could not be loaded for `reason`; it was renamed to `bad` and a new Month began.
+    /// The save could not be gone on from for `reason`; it was renamed to `bad` and a new Month began.
     SetAside { bad: PathBuf, reason: String },
 }
 
@@ -59,9 +59,10 @@ impl fmt::Display for SaveError {
 }
 
 /// Opens Home on `pack` from the save at `path` when `want_continue`, else starts a new Month and
-/// leaves the file alone. A closed Month is never opened again: its save starts a new Month and stays as it
-/// is. A save that cannot be read or loaded is never loaded in part and never overwritten: it is
-/// renamed to `set_aside_path(path)` and a new Month begins.
+/// leaves the file alone. A closed Month is never opened again: its save starts the Month after it
+/// and stays as it is. A save that cannot be read or loaded, or that no Month can follow, is never
+/// loaded in part and never overwritten: it is renamed to `set_aside_path(path)` and a new home
+/// begins.
 ///
 /// # Errors
 /// When the new Month cannot be set up, or a refused save cannot be renamed out of the way (it
@@ -76,23 +77,28 @@ pub fn open_home(
     if !want_continue || !save_exists(path)? {
         return Ok((first_month(data, setup, pack)?, Opened::New));
     }
-    match load(path, data.clone(), pack.clone()) {
-        Ok(sim) if sim.ledger().closed => {
-            let next = month_after(&sim, data, setup.clone(), pack)?;
-            Ok((next, Opened::NewAfterClosed))
-        }
-        Ok(sim) => {
-            let (path, hash) = (path.to_owned(), sim.state_hash());
-            Ok((sim, Opened::Loaded { path, hash }))
-        }
-        Err(reason) => {
-            let bad = set_aside(path, &reason)?;
-            Ok((
-                first_month(data, setup, pack)?,
-                Opened::SetAside { bad, reason },
-            ))
-        }
+    go_on_from(path, data.clone(), setup, pack.clone()).or_else(|reason| {
+        let bad = set_aside(path, &reason)?;
+        let first = first_month(data, setup, pack)?;
+        Ok((first, Opened::SetAside { bad, reason }))
+    })
+}
+
+/// The Month saved at `path`, or the one after it when it is closed.
+fn go_on_from(
+    path: &Path,
+    data: HomeData,
+    setup: &HomeSetup,
+    pack: Option<SlicePack>,
+) -> Result<(HomeSim, Opened), String> {
+    let saved = load(path, data.clone(), pack.clone())?;
+    if !saved.ledger().closed {
+        let (path, hash) = (path.to_owned(), saved.state_hash());
+        return Ok((saved, Opened::Loaded { path, hash }));
     }
+    let next = month_after(&saved, data, setup.clone(), pack)
+        .map_err(|error| format!("no Month can follow save {}: {error}", path.display()))?;
+    Ok((next, Opened::NewAfterClosed))
 }
 
 fn save_exists(path: &Path) -> Result<bool, String> {
@@ -112,7 +118,7 @@ fn first_month(
 /// Both ways into it, the summary's button and a start on a closed save, come through here.
 ///
 /// # Errors
-/// When `closed` is not closed, or hands on something that `data` or `pack` does not have.
+/// When `closed` is not closed, or `data` and `pack` have no Month for what it hands on.
 pub fn month_after(
     closed: &HomeSim,
     data: HomeData,

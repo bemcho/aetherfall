@@ -1,9 +1,10 @@
 //! Whether a saved Month goes on under the loaded rules (HA 3.16). Its clock must stand within the
-//! Month, all it names must exist, and no event it has had may come again. Under rules other than
-//! its own, its research and its Weighing must still be to come. The first misfit refuses the save;
-//! nothing in it is dropped or replaced.
+//! Month, all it names must exist, no use may be built twice and no card proved twice, and no event
+//! it has had may come again. Under rules other than its own, its research and its Weighing must
+//! still be to come. The first misfit refuses the save; nothing in it is dropped or replaced.
 
 use crate::{
+    carried::CarriedOver,
     command::Prompt,
     data::HomeData,
     events::{self, Pending},
@@ -20,10 +21,12 @@ use std::{collections::BTreeSet, fmt::Display};
 /// may hold any other.
 ///
 /// # Errors
-/// When its clock stands beyond the Month, or it names what neither `data` nor the save has.
+/// When its clock stands beyond the Month, it names what neither `data` nor the save has, or it has
+/// built a use twice.
 pub(crate) fn check_state(state: &HomeState, data: &HomeData) -> Result<(), String> {
     check_clock(state, data)?;
     check_names(&state.ledger, data)?;
+    check_each_use_is_built_once(&state.ledger)?;
     check_the_trials(&state.ledger, data)?;
     check_the_projects_at_work(&state.ledger)
 }
@@ -144,6 +147,32 @@ fn check_the_projects_at_work(ledger: &Ledger) -> Result<(), String> {
         )),
         None => Ok(()),
     }
+}
+
+/// A use gives what it gives once, and the next Month takes each only once.
+fn check_each_use_is_built_once(ledger: &Ledger) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    let mut built = ledger.built.iter().map(|built| &built.use_id);
+    refuse_repeated("use", built.find(|id| !seen.insert(*id)))
+}
+
+/// The question's leads, one of which it proves, are cards that no Month before has proved.
+///
+/// # Errors
+/// The first card that would be proved twice.
+pub(crate) fn check_no_card_is_proved_again(
+    ledger: &Ledger,
+    carried: &CarriedOver,
+) -> Result<(), String> {
+    let questions = ledger.question.iter();
+    let mut cards = questions.flat_map(|question| question.leads.iter().chain(&question.pick));
+    refuse_repeated("card", cards.find(|card| carried.cards.contains(card)))
+}
+
+fn refuse_repeated(kind: &str, repeated: Option<&String>) -> Result<(), String> {
+    repeated.map_or(Ok(()), |id| {
+        Err(format!("the save holds {kind} {id} more than once"))
+    })
 }
 
 fn refuse_missing(kind: &str, missing: Option<impl Display>) -> Result<(), String> {
