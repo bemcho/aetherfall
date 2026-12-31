@@ -2290,12 +2290,12 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r26.name, "2c4e6706-r26-ktx2")
         self.assertIs(release.COMPRESSED[r26.name], r26)
         self.assertEqual(r26.pins, dict(r25.pins) | {
-            release.PLACEMENT: "c3ab3fbd5a3d8616e6203e5112ba58cab48295caaf5288fa3408a79ae078e097",
+            release.PLACEMENT: "fdcb0515cca8bc6511c5d80acdf49ad6b00ff0681d64b8153f7a404efea2c3da",
         })
-        own = {"register": "821c2d0e188609548fdb62d14f3cfab0f12df48f501cdd79e4548c8286b23003",
-               "register_size": 170820,
+        own = {"register": "c877ca97bf541e3e684057245fe6cee8dcc32324247322ef3b2e031c5cdcf29d",
+               "register_size": 170819,
                "distance_bounds": "213835249cd4d9454196efe54f5a5b5e86046803832f7ee6947227e13e3457a7",
-               "sums": "cfa682a62241be6eff70d57c27a7bdd4a3aae94f0f072b17875f1358d9894192"}
+               "sums": "4d26189dad955cdffea192d82d044b4a17286b8d36eded6f78170ced392d4097"}
         for field, pin in own.items():
             with self.subTest(field=field):
                 self.assertEqual(getattr(r26, field), pin)
@@ -4852,7 +4852,7 @@ class PiecesWithLevels(PieceRules, PiecesCity):
             "flight-steps": {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60},
             "city-lamps": {"street": 202, "head": 52, "bridge": 10},
             "stair-rails": {"post": 124, "bars": 109, "rail": 109},
-            "side-rails": {"bay": 205, "end": 48},
+            "side-rails": {"bay": 205, "end": 205},
             "short-steps": {"short": 216},
             "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
                             "parapet": 15, "seat": 12, "hatch": 1, "paving": 1},
@@ -4903,9 +4903,9 @@ class PiecesWithLevels(PieceRules, PiecesCity):
         """R25 has it on the landings, R26 on the flights too. No city has the bays of one and the
         end posts of the other."""
         rails = self.real_kinds["side-rails"]
-        for bays, ends in ((205, 48), (40, 14)):
+        for bays, ends in ((205, 205), (40, 14)):
             release.require_counts({"bay": bays, "end": ends}, rails, "the railing")
-        for bays, ends in ((205, 14), (40, 48)):
+        for bays, ends in ((205, 14), (40, 205)):
             with self.subTest(bays=bays, ends=ends), \
                     self.assertRaisesRegex(ValueError, "numbers of two cities mixed"):
                 release.require_counts({"bay": bays, "end": ends}, rails, "the railing")
@@ -5860,6 +5860,49 @@ class PiecesOfR13(PieceRules, TowersCity):
                     lambda nodes, index=index: nodes[index].update(
                         rotation=[0.5 ** 0.5, 0, 0, 0.5 ** 0.5]))
 
+    def shorten(self, kind, deep, levels=ALL_LEVELS):
+        """The pieces of `kind` in the `levels` are `deep` instead of 0.55."""
+        def change(nodes):
+            for node in nodes:
+                shape, level, *_ = node["name"].split("-")
+                if shape == kind and level in levels:
+                    node["scale"] = [0.55, 0.55, deep]
+        return change
+
+    def test_a_bay_may_be_shorter_than_the_mesh_it_shares(self):
+        rails = release.LEVELLED_KINDS["side-rails"]
+        for deep in (0.55, 0.4, 0.39 * 0.55):
+            with self.subTest(deep=deep):
+                self.assertTrue(rails.allows("bay", [0.55, 0.55, deep]))
+
+    def test_no_other_railing_piece_and_no_other_way_may_be_shortened(self):
+        for kind, scale in (("end", [0.55, 0.55, 0.4]), ("bay", [0.55, 0.55, 0.2]),
+                            ("bay", [0.55, 0.55, 0.56]), ("bay", [0.55, 0.4, 0.55]),
+                            ("bay", [0.4, 0.55, 0.55])):
+            with self.subTest(kind=kind, scale=scale):
+                self.assertFalse(release.LEVELLED_KINDS["side-rails"].allows(kind, scale))
+        for part in ("flight-steps", "stair-rails", "short-steps"):
+            with self.subTest(part=part):
+                self.assertEqual(release.LEVELLED_KINDS[part].shortest, {})
+
+    def test_a_shortened_end_is_refused(self):
+        self.refuse_pieces("not of the size 0.55", "side-rails", self.shorten("end", 0.4))
+
+    def test_a_bay_is_as_long_in_every_level(self):
+        self.refuse_pieces("size changes between levels", "side-rails",
+                           self.shorten("bay", 0.4, levels=("near",)))
+
+    def test_the_box_of_a_shortened_bay_is_as_short(self):
+        """A quarter turn lays its depth east and west."""
+        doc, _ = release.glb_chunks(PIECES["side-rails"].tiers()["detail"], "side-rails")
+        bay = next(node for node in doc["nodes"] if node["name"].startswith("bay"))
+        whole, = release.levelled_node_boxes(doc, bay)
+        short, = release.levelled_node_boxes(doc, bay | {"scale": [0.55, 0.55, 0.275]})
+        wide = [box["max"][0] - box["min"][0] for box in (whole, short)]
+        self.assertAlmostEqual(wide[1], wide[0] / 2)
+        self.assertAlmostEqual(short["max"][1], whole["max"][1])
+        self.assertAlmostEqual(short["min"][2], whole["min"][2])
+
 
 class DrawnMoreThanNeeded(SyntheticCity):
     """R9 was sealed with a ground drawn whole and kerbs drawn twice. A later city is refused."""
@@ -6309,9 +6352,9 @@ class InstalledR26Ktx2(SealedCompressedRelease, unittest.TestCase):
 
     def test_the_gardens_greenhouse_and_walking_ground_match_the_side_railings(self):
         for folder, expected in (
-            ("gardens", "f5e06be020765cea34ce939f525166994c802e2a4ee3dd73999f408c333ddc58"),
-            ("greenhouse", "09702e6b286d175d5c820d480947c0a8f77237808c2e2337daa557c56921f03c"),
-            ("walk", "87e726cd68727676b9fd07e2f9a21576e091379e9ea5a40b492b80e0029048d7"),
+            ("gardens", "5b73439831efe5e796078cca2aebd408ac69c3cc65b079e532651c449d096aaa"),
+            ("greenhouse", "0acec6f451daa30e05d5879ac28fe8f40ae25694e2d0855e4efca2f28e4d8e03"),
+            ("walk", "32d9b98145d9de9fe652b48126547066a1a4d83a435b628b3eebc45ebf17b5ed"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()

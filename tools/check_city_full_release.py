@@ -1433,13 +1433,15 @@ def lantern_boxes(doc, name):
 
 def lantern_node_boxes(doc, node):
     """The box of each primitive that `node` places, where its stand puts it."""
-    return upright_node_boxes(doc, node, *lantern_stand(node, node["name"]))
+    place, turn, size = lantern_stand(node, node["name"])
+    return upright_node_boxes(doc, node, place, turn, (size, size, size))
 
 
 def upright_node_boxes(doc, node, place, turn, size):
-    """The box of each primitive of `node`'s mesh in one size, turned upright and at `place`."""
+    """The box of each primitive of `node`'s mesh, `size` wide, high and deep, turned upright and
+    at `place`."""
     # turned_matrix turns the other way round than a quaternion about the upright axis.
-    matrix = turned_matrix(-turn, (size, size, size), place)
+    matrix = turned_matrix(-turn, size, place)
     return [box_through(matrix, box)
             for box in primitive_boxes(doc, doc["meshes"][node["mesh"]])]
 
@@ -1466,6 +1468,15 @@ class LevelledKind(NamedTuple):
     without_far: frozenset = frozenset()  # the kinds that are not drawn far away
     without_place: frozenset = frozenset()  # the kinds of one piece, whose name tells no place
     earlier_counts: Mapping = MappingProxyType({})  # by kind, how many the cities before had
+    shortest: Mapping = MappingProxyType({})  # by kind whose pieces share a mesh at several
+                                              # lengths, the least share of its size in depth
+
+    def allows(self, shape, scale):
+        """Whether a piece of the kind `shape` may have the scale `scale`. A shortened piece is
+        never larger than its size, so the game changes its levels where it changes the others'."""
+        shortest = self.shortest.get(shape, 1)
+        return any(scale[:2] == [size] * 2 and shortest * size <= scale[2] <= size
+                   for size in self.sizes[shape])
 
     def counts_of(self, shape):
         """How many pieces of the kind `shape` a city may have, the newest city's number first."""
@@ -1492,12 +1503,14 @@ RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
 # the lowest lanterns go as well, three posts and two spans each.
 OPEN_RAIL_COUNTS = {"post": 116, "bars": 103, "rail": 103}
 FREE_LANTERN_RAIL_COUNTS = {"post": 110, "bars": 99, "rail": 99}
-# A bay is the bars and the rail with the post before them, an end the last post of a run. Where
-# runs meet, one post serves both. R26 has them on the landings and the flights. The cities from
-# R13 to R25 have them on the 14 landings and in the 4 bays of the forecourt alone: their flights
-# keep the old bars.
-SIDE_RAIL_COUNTS = {"bay": 205, "end": 48}
+# A bay is the bars and the rail, an end is a post of its own. On the landings a bay has the post
+# before it, and the end is the last post of a run. R26 has them on the landings and the flights.
+# The cities from R13 to R25 have them on the 14 landings and in the 4 bays of the forecourt alone:
+# their flights keep the old bars.
+SIDE_RAIL_COUNTS = {"bay": 205, "end": 205}
 SIDE_RAIL_COUNTS_TO_R25 = {"bay": 40, "end": 14}
+# The flights' bays of one rise share a mesh, and each is as long as its own scale makes it.
+SHORTEST_SIDE_RAIL = {"bay": 0.39}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
@@ -1523,7 +1536,8 @@ LEVELLED_KINDS = MappingProxyType({
                           turned=frozenset(RAIL_COUNTS)),
     SIDE_RAIL_PART: stone_kind("piece of the side stairs' rails", SIDE_RAIL_COUNTS,
                                turned=frozenset(SIDE_RAIL_COUNTS),
-                               earlier_counts=SIDE_RAIL_COUNTS_TO_R25),
+                               earlier_counts=SIDE_RAIL_COUNTS_TO_R25,
+                               shortest=SHORTEST_SIDE_RAIL),
     SHORT_STEP_PART: stone_kind("step of the short stairs", {"short": 216}),
     ROOF_GARDEN_PART: stone_kind("piece of the roof garden", ROOF_GARDEN_COUNTS,
                                  turned=frozenset({"stud"}), without_far=frozenset({"stud"}),
@@ -1557,9 +1571,9 @@ def levelled_stand(node, shape, kind, label):
     vector(node["translation"])
     rotation = node.get("rotation", UNTURNED)
     require(rotation == UNTURNED or shape in kind.turned, f"{label}: turned")
-    sizes = kind.sizes[shape]
-    require(any(node["scale"] == [size] * 3 for size in sizes),
-            f"{label}: not of the size {' or '.join(map(str, sizes))}")
+    vector(node["scale"])
+    require(kind.allows(shape, node["scale"]),
+            f"{label}: not of the size {' or '.join(map(str, kind.sizes[shape]))}")
     return tuple(node["translation"]), turn_upright(rotation, label)
 
 
@@ -1575,7 +1589,7 @@ def require_hinges(stands, sizes):
     for place in sorted(left):
         frame = "great-door", place
         (east, up, south), angle = stands[frame]
-        scale = sizes[frame]
+        scale, *_ = sizes[frame]
         c, s = math.cos(angle), math.sin(angle)
         for side, x in (("door-left", -2.23), ("door-right", 2.23)):
             leaf = side, place
@@ -1583,7 +1597,7 @@ def require_hinges(stands, sizes):
             expected = (east + scale * (x * c + .16 * s), up + scale * .79,
                         south + scale * (.16 * c - x * s))
             require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
-                    and sizes[leaf] == scale, f"{side}-{place}: hinge off its frame")
+                    and sizes[leaf] == sizes[frame], f"{side}-{place}: hinge off its frame")
 
 
 def levelled_pieces(doc, kind):
@@ -1604,7 +1618,7 @@ def levelled_pieces(doc, kind):
         stand = levelled_stand(node, found["kind"], kind, label)
         require(stands.setdefault(piece, stand) == stand,
                 f"{label}: stands apart from the rest of its piece")
-        require(sizes.setdefault(piece, node["scale"][0]) == node["scale"][0],
+        require(sizes.setdefault(piece, node["scale"]) == node["scale"],
                 f"{label}: size changes between levels")
         distances[piece].append(found["distance"])
     if "door-left" in kind.sizes:
@@ -1652,11 +1666,12 @@ def levelled_boxes(doc, name, kind):
 
 def levelled_node_boxes(doc, node):
     """The box of each primitive that `node` places, in its size, its turn and at its place."""
-    size, rotation = node.get("scale", (1,))[0], node.get("rotation", UNTURNED)
+    size, rotation = node.get("scale", (1, 1, 1)), node.get("rotation", UNTURNED)
     if rotation != UNTURNED:
         turn = turn_upright(rotation, node["name"])
         return upright_node_boxes(doc, node, node["translation"], turn, size)
-    return [moved({side: [size * value for value in box[side]] for side in ("min", "max")},
+    return [moved({side: [share * value for share, value in zip(size, box[side], strict=True)]
+                   for side in ("min", "max")},
                   node["translation"])
             for box in primitive_boxes(doc, doc["meshes"][node["mesh"]])]
 
@@ -3189,12 +3204,12 @@ R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({
         **R25_KTX2.pins,
-        PLACEMENT: "c3ab3fbd5a3d8616e6203e5112ba58cab48295caaf5288fa3408a79ae078e097",
+        PLACEMENT: "fdcb0515cca8bc6511c5d80acdf49ad6b00ff0681d64b8153f7a404efea2c3da",
     }),
-    register="821c2d0e188609548fdb62d14f3cfab0f12df48f501cdd79e4548c8286b23003",
-    register_size=170820,
+    register="c877ca97bf541e3e684057245fe6cee8dcc32324247322ef3b2e031c5cdcf29d",
+    register_size=170819,
     distance_bounds="213835249cd4d9454196efe54f5a5b5e86046803832f7ee6947227e13e3457a7",
-    sums="cfa682a62241be6eff70d57c27a7bdd4a3aae94f0f072b17875f1358d9894192")
+    sums="4d26189dad955cdffea192d82d044b4a17286b8d36eded6f78170ced392d4097")
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R26_KTX2
 COMPRESSED = MappingProxyType(
