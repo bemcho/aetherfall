@@ -99,6 +99,10 @@ pub(super) mod fixtures {
     pub const FINISHED_DAYS_UNREAD: &str =
         "The list of days of this finished Month could not be read. Its file still holds it.";
 
+    /// Why no game can read the list of `with_unread_days`.
+    pub const UNREAD_REASON: &str =
+        "the day book names, at line 2 of day 8, event flood, which this game does not have";
+
     /// `save`, of day 8 or later, with a list whose second line names an event no game has.
     pub fn with_unread_days(save: SaveFile) -> SaveFile {
         let purse = save.state.ledger.aether;
@@ -219,19 +223,19 @@ mod tests {
         let scratch = Scratch::new("unread-days-lines");
         let (path, _) = unread_save(&scratch);
         let misfit = read_save(&path).unwrap().day_book_misfit(&rules()).unwrap();
-        let reason =
-            "the day book names, at line 2 of day 8, event flood, which this game does not have";
         assert_eq!(
             UnreadDays::BegunAgain.log_line(Path::new("/s.ron"), &misfit),
-            format!("Home: /s.ron: {reason}; the past days begin again today")
+            format!("Home: /s.ron: {UNREAD_REASON}; the past days begin again today")
         );
         assert_eq!(
             UnreadDays::InTheFile.log_line(Path::new("/s.ron"), &misfit),
-            format!("Home: /s.ron: {reason}; the finished Month's file still holds its past days")
+            format!(
+                "Home: /s.ron: {UNREAD_REASON}; the finished Month's file still holds its past days"
+            )
         );
         assert_eq!(
             kept_line(Path::new("/s.ron"), Path::new("/s.bad.ron"), &misfit),
-            format!("Home: /s.ron was kept as /s.bad.ron: {reason}")
+            format!("Home: /s.ron was kept as /s.bad.ron: {UNREAD_REASON}")
         );
     }
 }

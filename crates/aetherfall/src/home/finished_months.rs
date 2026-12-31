@@ -210,13 +210,20 @@ mod tests {
     use af_home::{
         command::HomeAction,
         data::HomeData,
+        day_book::DayBook,
         save::{read_save, save_text, write_save},
         sim::HomeSim,
         testkit::act,
     };
 
     use super::*;
-    use crate::{home::save_on_disk, tests::Scratch};
+    use crate::{
+        home::{
+            save_on_disk,
+            unread_days::fixtures::{block_the_copy, with_unread_days},
+        },
+        tests::Scratch,
+    };
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
     /// A time a file can be dated with: 23/12/2026, in the afternoon.
@@ -327,6 +334,51 @@ mod tests {
             assert_eq!(fs::read_to_string(&kept).unwrap(), whole);
             assert_eq!(kept_months(&save).len(), 1);
         }
+    }
+
+    /// The state's hash leaves the list of past days out, so one hash can stand for two files.
+    #[test]
+    fn a_kept_month_that_is_saved_with_another_list_is_kept_with_that_one_too() {
+        let unread = with_unread_days(closed_month());
+        let without_a_list = SaveFile {
+            day_book: DayBook::default(),
+            ..closed_month()
+        };
+        for (name, other) in [("unread", unread), ("none", without_a_list)] {
+            let scratch = Scratch::new(&format!("finished-other-list-{name}"));
+            let save = saved(&scratch, &closed_month());
+            keep_before_replacing(&save).unwrap();
+            let first = fs::read(&save).unwrap();
+            write_save(&save, &other).unwrap();
+            let replaced = fs::read(&save).unwrap();
+            assert_ne!(replaced, first);
+
+            keep_before_replacing(&save).unwrap();
+            keep_before_replacing(&save).unwrap();
+
+            assert_eq!(
+                files_in(&scratch.0),
+                ["save-slots", "save.bad.ron", "save.ron"]
+            );
+            let beside = scratch.0.join("save.bad.ron");
+            assert_eq!(fs::read(beside).unwrap(), replaced, "{name}");
+            let months = kept_months(&save);
+            assert_eq!(months.len(), 1, "{months:?}");
+            assert_eq!(fs::read(&months[0].path).unwrap(), first, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_month_whose_other_list_cannot_be_kept_is_reported_as_not_kept() {
+        let scratch = Scratch::new("finished-other-list-blocked");
+        let save = saved(&scratch, &closed_month());
+        keep_before_replacing(&save).unwrap();
+        write_save(&save, &with_unread_days(closed_month())).unwrap();
+        block_the_copy(&scratch.0.join("save.bad.ron"));
+
+        let failed = keep_before_replacing(&save);
+
+        assert!(matches!(failed, Err(SaveError::NotKept(_))), "{failed:?}");
     }
 
     /// Kept Months as the files in the slots' folder tell of them.

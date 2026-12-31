@@ -254,13 +254,13 @@ mod tests {
             finished_months::kept_months,
             hud_alerts::HomeAlerts,
             unread_days::fixtures::{
-                FINISHED_DAYS_UNREAD, PAST_DAYS_UNREAD, block_the_copy, with_unread_days,
-                write_unread_days,
+                FINISHED_DAYS_UNREAD, PAST_DAYS_UNREAD, UNREAD_REASON, block_the_copy,
+                with_unread_days, write_unread_days,
             },
         },
         tests::{Scratch, launch_app_with, logged_by},
         widgets::ui_fixtures::{
-            SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen,
+            add_ui_layout, is_on_the_screen, load_theme_fonts, open_the_screen,
         },
     };
 
@@ -456,24 +456,30 @@ mod tests {
         }
     }
 
+    /// The log of a start on the save at `path` and of the first save after it.
+    fn log_of_a_start_and_a_save(scratch: &Scratch, path: &Path) -> String {
+        let args = ["--home", "--home-save", path.to_str().unwrap()];
+        logged_by(scratch, || {
+            let mut app = launch_app_with(scratch, &args, open_on_this_thread);
+            frames(&mut app, 2);
+            write_the_save(&mut app).unwrap();
+        })
+    }
+
     #[test]
     fn the_log_names_the_line_that_cannot_be_read_when_the_save_is_opened_and_when_it_is_kept() {
         let scratch = Scratch::new("save-slot-unread-days-log");
         let path = scratch.0.join("save.ron");
         write_unread_days(&path);
-        let args = ["--home", "--home-save", path.to_str().unwrap()];
 
-        let log = logged_by(&scratch, || {
-            let mut app = launch_app_with(&scratch, &args, open_on_this_thread);
-            frames(&mut app, 2);
-            write_the_save(&mut app).unwrap();
-        });
+        let log = log_of_a_start_and_a_save(&scratch, &path);
 
         let (path, kept) = (path.display(), scratch.0.join("save.bad.ron"));
-        let reason =
-            "the day book names, at line 2 of day 8, event flood, which this game does not have";
-        let opened = format!("Home: {path}: {reason}; the past days begin again today");
-        let kept = format!("Home: {path} was kept as {}: {reason}", kept.display());
+        let opened = format!("Home: {path}: {UNREAD_REASON}; the past days begin again today");
+        let kept = format!(
+            "Home: {path} was kept as {}: {UNREAD_REASON}",
+            kept.display()
+        );
         let times = [&opened, &kept].map(|line| log.matches(line).count());
         assert_eq!(times, [1, 1], "{log}");
     }
@@ -494,6 +500,25 @@ mod tests {
         assert_eq!(fs::read(&finished[0].path).unwrap(), old);
         assert!(!scratch.0.join("save.bad.ron").exists());
         assert!(!read_save(&path).unwrap().state.ledger.closed);
+    }
+
+    #[test]
+    fn the_log_names_once_the_line_that_cannot_be_read_when_a_closed_month_is_kept() {
+        let scratch = Scratch::new("save-slot-closed-unread-days-log");
+        let (path, closed) = closed_staged_month(&scratch);
+        write_save_text(&path, &save_text(&with_unread_days(closed.save()))).unwrap();
+
+        let log = log_of_a_start_and_a_save(&scratch, &path);
+
+        let kept = kept_months(&path).remove(0).path;
+        let line = format!(
+            "Home: {} was kept as {}: {UNREAD_REASON}",
+            path.display(),
+            kept.display()
+        );
+        let times = [line.as_str(), UNREAD_REASON].map(|words| log.matches(words).count());
+        assert_eq!(times, [1, 1], "{log}");
+        assert!(!scratch.0.join("save.bad.ron").exists());
     }
 
     /// The staged `free_use_d46` closed, and the save it is written to.
@@ -521,20 +546,6 @@ mod tests {
         for _ in 0..count {
             app.update();
         }
-    }
-
-    fn is_on_the_screen(app: &mut App, words: &str) -> bool {
-        let world = app.world_mut();
-        let mut texts = world.query::<(Entity, &Text, &InheritedVisibility)>();
-        let shown = texts
-            .iter(world)
-            .filter(|(_, text, seen)| text.0 == words && seen.get());
-        let shown: Vec<Entity> = shown.map(|(text, ..)| text).collect();
-        let screen = Rect::from_corners(Vec2::ZERO, SCREEN.as_vec2());
-        shown.into_iter().any(|text| {
-            let words = rect_on_screen(app, text);
-            !words.is_empty() && screen.contains(words.min) && screen.contains(words.max)
-        })
     }
 
     /// Live Home started on the save at `path`, on a laid-out screen.

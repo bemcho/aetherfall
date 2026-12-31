@@ -1234,9 +1234,9 @@ mod tests {
         },
         tests::{Scratch, app as battle_app, launch_app_with, tap},
         widgets::ui_fixtures::{
-            SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, face, load_theme_fonts,
-            open_the_screen, parts, point_at, press_at, queue_button, queue_motion, rect_on_screen,
-            release, resize_view,
+            SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, face, is_seen_beside_or_over,
+            load_theme_fonts, open_the_screen, parts, point_at, press_at, queue_button,
+            queue_motion, rect_on_screen, release, resize_view,
         },
     };
 
@@ -2342,6 +2342,28 @@ mod tests {
         assert_eq!(times_alerted(&app, PAST_DAYS_UNREAD), 0);
         go_back(&mut app);
         assert_eq!(fs::read(&path).unwrap(), old);
+    }
+
+    #[test]
+    fn the_sentence_about_unread_days_is_seen_while_the_summary_of_the_finished_month_is_open() {
+        let scratch = Scratch::new("slots-finished-unread-days-seen");
+        let (mut app, _) = home_on_screen(&scratch);
+        let path = keep_a_month(&scratch, 1);
+        write_save(&path, &with_unread_days(closed_month())).unwrap();
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+
+        load_a_finished_month(&mut app);
+        frames(&mut app, 20);
+
+        let world = app.world_mut();
+        let mut summaries = world.query_filtered::<Entity, With<SummaryDialog>>();
+        let summary = summaries.single(world).expect("the summary");
+        assert!(!rect_on_screen(&app, summary).is_empty());
+        assert!(is_seen_beside_or_over(
+            &mut app,
+            FINISHED_DAYS_UNREAD,
+            summary
+        ));
     }
 
     #[test]
