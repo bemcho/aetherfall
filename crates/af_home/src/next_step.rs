@@ -1,17 +1,17 @@
 //! The one useful thing to do next, with its reason. It names a thing the rules allow now and never
-//! does it. The first rule that fits wins.
+//! does it. The first rule that fits wins; where none fits, it names what is still open.
 
 use crate::{
     calendar::next_marked_day,
-    command::{HomeAction, Prompt},
+    command::{HomeAction, HomeRefusal, Prompt},
     covenant::{self, UseButton},
     data::{HomeData, JobKind},
     docket::{projected_end, trial_day},
     events::Pending,
-    ids::BenchId,
+    ids::{BenchId, PlotId, ProjectId},
     jobs::{self, JobChoice},
     ledger::{Bench, EchoState, HomeState, Job, Project},
-    purse,
+    purse, shelf,
     sim::HomeSim,
     summary::{Aim, purse_target},
     tender,
@@ -33,18 +33,56 @@ pub enum NextStep {
         card: Prompt,
         settled_on: Day,
     },
-    PutToWork(Work),
+    PutToWork {
+        work: Work,
+        reason: WorkReason,
+    },
     BuildUse {
         use_id: String,
         price: Aether60,
         reason: ShortAim,
     },
-    /// Nothing asks for the player now. `until` is the next day known to end some work, to hold a
-    /// Trial or to bring a Bench back, or else the Month's last; `None` once that day has nothing
-    /// ahead. An event can come sooner.
+    /// No rule names a thing to do, though an order may be `open`. An event can come before
+    /// `until`.
     LetTimeRun {
+        /// The next day known to end some work, to hold a Trial or to bring a Bench back, or else
+        /// the Month's last; `None` once that day has nothing ahead.
         until: Option<Day>,
+        /// `None` only where the rules refuse every order that needs no card.
+        open: Option<OpenOrder>,
     },
+}
+
+/// An order that the player could give now. No rule recommends it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum OpenOrder {
+    PutToWork(Work),
+    BuildUse {
+        use_id: String,
+        price: Aether60,
+        /// Where the purse Aim stands once the use is built.
+        purse_aim: PurseAim,
+    },
+    PlaceShelf {
+        plot: PlotId,
+        price: Aether60,
+        /// Where the purse Aim stands once the shelf is placed.
+        purse_aim: PurseAim,
+    },
+}
+
+impl OpenOrder {
+    fn purse_aim(&self) -> PurseAim {
+        match self {
+            Self::PutToWork(Work { purse_aim, .. })
+            | Self::BuildUse { purse_aim, .. }
+            | Self::PlaceShelf { purse_aim, .. } => *purse_aim,
+        }
+    }
+
+    fn is_too_late_for_the_month(&self) -> bool {
+        matches!(self, Self::PutToWork(work) if work.end == WorkEnd::AfterTheMonth)
+    }
 }
 
 /// A job for a free Bench.
@@ -52,10 +90,25 @@ pub enum NextStep {
 pub struct Work {
     pub bench: BenchId,
     pub job: JobChoice,
+    pub start: WorkStart,
     pub price: Aether60,
-    pub reason: WorkReason,
-    /// Where the purse Aim stands once the job is begun.
+    pub end: WorkEnd,
+    /// Where the purse Aim stands once the Bench is at work.
     pub purse_aim: PurseAim,
+}
+
+/// The price does not tell the two apart: new nets are free as well.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WorkStart {
+    Begin,
+    /// The job was stopped, and keeps the bench-days it has done.
+    GoOn,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WorkEnd {
+    OnDay(Day),
+    AfterTheMonth,
 }
 
 /// Why a Bench should not stand idle.
@@ -94,10 +147,11 @@ pub fn next_step(sim: &HomeSim) -> NextStep {
     }
     card_that_holds_the_clock(sim)
         .or_else(|| card_that_waits(sim))
-        .or_else(|| work_for_a_free_bench(sim).map(NextStep::PutToWork))
+        .or_else(|| work_worth_doing(sim))
         .or_else(|| use_worth_building(sim))
         .unwrap_or_else(|| NextStep::LetTimeRun {
             until: next_known_day(sim),
+            open: None,
         })
 }
 
@@ -153,6 +207,14 @@ fn settled_on(card: &Prompt, sim: &HomeSim) -> Option<Day> {
     }
 }
 
+fn work_worth_doing(sim: &HomeSim) -> Option<NextStep> {
+    let work = work_for_a_free_bench(sim)?;
+    Some(NextStep::PutToWork {
+        reason: reason_for(sim.data(), &work.job)?,
+        work,
+    })
+}
+
 /// Research first, then the question, then the nets. A research that the purse Aim cannot bear
 /// waits for the nets.
 fn work_for_a_free_bench(sim: &HomeSim) -> Option<Work> {
@@ -168,40 +230,60 @@ fn work_for_a_free_bench(sim: &HomeSim) -> Option<Work> {
         .or_else(nets)
 }
 
-/// The first job of `kind` that a free Bench can begin and end within the Month.
+/// The first job of `kind` that a free Bench can end within the Month.
 fn work_of_kind(sim: &HomeSim, kind: JobKind) -> Option<Work> {
-    let benches = sim.ledger().benches.iter();
-    benches
-        .flat_map(|bench| sim.offers(bench.id).into_iter().map(|job| (bench.id, job)))
-        .filter(|(_, job)| job.kind() == kind)
-        .find_map(|(bench, job)| work_on(sim, bench, job))
+    open_work(sim).find(|work| work.job.kind() == kind && work.end != WorkEnd::AfterTheMonth)
 }
 
-/// `job` on `bench`, if the rules allow it now and it ends within the Month.
+/// Every job that the rules allow on a free Bench now, Bench by Bench as its hall offers them.
+fn open_work(sim: &HomeSim) -> impl Iterator<Item = Work> {
+    let benches = sim.ledger().benches.iter();
+    benches
+        .flat_map(move |bench| sim.offers(bench.id).into_iter().map(|job| (bench.id, job)))
+        .filter_map(move |(bench, job)| work_on(sim, bench, job))
+}
+
+/// `job` on `bench`; `None` where the rules refuse it.
 fn work_on(sim: &HomeSim, bench: BenchId, job: JobChoice) -> Option<Work> {
-    let data = sim.data();
-    let begun = home_after_beginning(sim, bench, &job)?;
-    let project = begun.ledger.benches[usize::from(bench.0)].project?;
-    let end = projected_end(&begun, data, project)?;
-    (end <= data.clock.month_days).then_some(Work {
+    let at_work = home_after_assigning(sim, bench, &job)?;
+    let project = at_work.ledger.benches[usize::from(bench.0)].project?;
+    Some(Work {
         bench,
+        start: WorkStart::Begin,
         price: sim.price(&job),
-        reason: reason_for(data, &job)?,
-        purse_aim: purse_aim(&begun, data),
+        end: end_of_work(&at_work, sim.data(), project),
+        purse_aim: purse_aim(&at_work, sim.data()),
         job,
     })
 }
 
-/// A copy of the home with `job` begun on `bench`; `None` where the rules refuse it.
-fn home_after_beginning(sim: &HomeSim, bench: BenchId, job: &JobChoice) -> Option<HomeState> {
+/// A stopped job is judged by the bench-days it still needs, as on the Docket.
+fn end_of_work(state: &HomeState, data: &HomeData, project: ProjectId) -> WorkEnd {
+    projected_end(state, data, project)
+        .filter(|end| *end <= data.clock.month_days)
+        .map_or(WorkEnd::AfterTheMonth, WorkEnd::OnDay)
+}
+
+/// A copy of the home in which `order` is carried out by `apply`; `None` where the rules refuse it.
+fn home_after(
+    sim: &HomeSim,
+    order: &HomeAction,
+    apply: impl FnOnce(&mut HomeState) -> Result<(), HomeRefusal>,
+) -> Option<HomeState> {
+    sim.check(order).ok()?;
+    let mut state = state_of(sim);
+    apply(&mut state).ok()?;
+    Some(state)
+}
+
+fn home_after_assigning(sim: &HomeSim, bench: BenchId, job: &JobChoice) -> Option<HomeState> {
     let assign = HomeAction::Assign {
         bench,
         job: job.clone(),
     };
-    sim.check(&assign).ok()?;
-    let mut begun = state_of(sim);
-    jobs::assign(&mut begun, sim.data(), &mut vec![], bench, job.clone()).ok()?;
-    Some(begun)
+    home_after(sim, &assign, |state| {
+        jobs::assign(state, sim.data(), &mut vec![], bench, job.clone())
+    })
 }
 
 fn state_of(sim: &HomeSim) -> HomeState {
@@ -240,15 +322,58 @@ fn use_worth_building(sim: &HomeSim) -> Option<NextStep> {
     })
 }
 
-/// A copy of the home with the use of `button` built; `None` where the rules refuse it.
 fn home_after_building(sim: &HomeSim, button: &UseButton) -> Option<HomeState> {
     let build = HomeAction::BuildUse {
         use_id: button.use_id.clone(),
     };
-    sim.check(&build).ok()?;
-    let mut built = state_of(sim);
-    covenant::build_use(&mut built, sim.data(), &mut vec![], &button.use_id).ok()?;
-    Some(built)
+    home_after(sim, &build, |state| {
+        covenant::build_use(state, sim.data(), &mut vec![], &button.use_id)
+    })
+}
+
+/// The one told of all the orders that are open. Work that ends after the Month brings nothing in
+/// it, so it is told only where nothing else is open. Of the others, one that keeps the purse Aim
+/// goes before one that costs it. Of equals the first goes, by what waiting loses: an idle Bench
+/// loses a bench-day at each dusk, a use not built its glean, and a shelf nothing until its last
+/// day.
+///
+/// To stop a job opens nothing, and every other action answers a card, which has a rule above.
+fn open_order(sim: &HomeSim) -> Option<OpenOrder> {
+    let work = open_work(sim).map(OpenOrder::PutToWork);
+    let orders = work.chain(open_uses(sim)).chain(open_plots(sim));
+    orders.min_by_key(|order| {
+        let costs_the_aim = order.purse_aim() != PurseAim::Kept;
+        (order.is_too_late_for_the_month(), costs_the_aim)
+    })
+}
+
+fn open_uses(sim: &HomeSim) -> impl Iterator<Item = OpenOrder> {
+    sim.buttons().into_iter().filter_map(move |button| {
+        let built = home_after_building(sim, &button)?;
+        Some(OpenOrder::BuildUse {
+            use_id: button.use_id,
+            price: button.price,
+            purse_aim: purse_aim(&built, sim.data()),
+        })
+    })
+}
+
+fn open_plots(sim: &HomeSim) -> impl Iterator<Item = OpenOrder> {
+    let rules = &sim.data().shelf;
+    (0..rules.plots).map(PlotId).filter_map(move |plot| {
+        let placed = home_after_placing(sim, plot)?;
+        Some(OpenOrder::PlaceShelf {
+            plot,
+            price: aether(rules.aether.into()),
+            purse_aim: purse_aim(&placed, sim.data()),
+        })
+    })
+}
+
+fn home_after_placing(sim: &HomeSim, plot: PlotId) -> Option<HomeState> {
+    home_after(sim, &HomeAction::PlaceShelf { plot }, |state| {
+        shelf::place(state, sim.data(), &mut vec![], plot)
+    })
 }
 
 /// Where a measure with an Aim stands at the Month's end, `without` a use and `with` it.
@@ -469,15 +594,14 @@ mod tests {
     use crate::{
         command::HomeEvent,
         covenant::quiet_options,
-        ids::{PlotId, ProjectId},
         ledger::{DiscoveryState, Shelf, TrialManner},
         measures::{Cause, Measures},
         testkit::{
-            act_accepted, close, dismiss_start_card, home, home_with, open_event, quiet_answer,
-            run_quietly_to_tick, run_to_close, start_day1, to_covenant, weighing_report,
-            with_purse,
+            act_accepted, build as build_use, close, dismiss_start_card, home, home_with,
+            open_event, quiet_answer, run_quietly_to_tick, run_to_close, start_day1, to_covenant,
+            weighing_report, with_purse,
         },
-        time::dawn_of,
+        time::{BenchDays, dawn_of},
         trace::{HomeLog, replay_steps},
         weighing::WeighingReport,
     };
@@ -646,38 +770,50 @@ mod tests {
     fn a_free_bench_is_put_to_research_first_for_a_new_finding() {
         let mut sim = home();
         dismiss_start_card(&mut sim);
-        let expected = put_to_research("PLA-2c", PurseAim::Kept);
+        let expected = put_to_research("PLA-2c", 10, PurseAim::Kept);
         assert_eq!(next_step(&sim), expected);
     }
 
-    fn put_to_research(discovery: &str, purse_aim: PurseAim) -> NextStep {
-        NextStep::PutToWork(Work {
-            bench: BENCH_1,
-            job: research(discovery),
-            price: aether(200),
+    fn put_to_research(discovery: &str, end: Day, purse_aim: PurseAim) -> NextStep {
+        NextStep::PutToWork {
+            work: Work {
+                bench: BENCH_1,
+                job: research(discovery),
+                start: WorkStart::Begin,
+                price: aether(200),
+                end: WorkEnd::OnDay(end),
+                purse_aim,
+            },
             reason: WorkReason::NewFinding,
-            purse_aim,
-        })
+        }
     }
 
-    fn put_to_the_question(purse_aim: PurseAim) -> NextStep {
-        NextStep::PutToWork(Work {
-            bench: BENCH_1,
-            job: ask_about_weather(),
-            price: aether(200),
+    fn put_to_the_question(end: Day, purse_aim: PurseAim) -> NextStep {
+        NextStep::PutToWork {
+            work: Work {
+                bench: BENCH_1,
+                job: ask_about_weather(),
+                start: WorkStart::Begin,
+                price: aether(200),
+                end: WorkEnd::OnDay(end),
+                purse_aim,
+            },
             reason: WorkReason::QuestionAim,
-            purse_aim,
-        })
+        }
     }
 
-    fn mend_the_nets(purse_aim: PurseAim) -> NextStep {
-        NextStep::PutToWork(Work {
-            bench: BENCH_2,
-            job: JobChoice::MendingNets,
-            price: 0,
+    fn mend_the_nets(end: Day, purse_aim: PurseAim) -> NextStep {
+        NextStep::PutToWork {
+            work: Work {
+                bench: BENCH_2,
+                job: JobChoice::MendingNets,
+                start: WorkStart::Begin,
+                price: 0,
+                end: WorkEnd::OnDay(end),
+                purse_aim,
+            },
             reason: WorkReason::NetsPay { aether: aether(60) },
-            purse_aim,
-        })
+        }
     }
 
     fn out_of_reach_by(lacks: Aether60) -> PurseAim {
@@ -695,7 +831,7 @@ mod tests {
     #[test]
     fn without_research_left_the_question_comes_next_for_its_aim() {
         let sim = only_the_question_left_at(17);
-        assert_eq!(next_step(&sim), put_to_the_question(PurseAim::Kept));
+        assert_eq!(next_step(&sim), put_to_the_question(24, PurseAim::Kept));
     }
 
     #[test]
@@ -708,7 +844,7 @@ mod tests {
             (aether(750), out_of_reach_by(aether(110))),
         ] {
             let sim = with_purse(&day_35, purse);
-            assert_eq!(next_step(&sim), put_to_the_question(purse_aim));
+            assert_eq!(next_step(&sim), put_to_the_question(42, purse_aim));
         }
     }
 
@@ -716,23 +852,26 @@ mod tests {
     fn the_nets_come_before_a_research_that_costs_the_purse_aim() {
         // 25 dusks of 15 bring 375, the nets 60.
         let mut sim = with_purse(&covenant_month_at(home(), 21), aether(500));
-        assert_eq!(next_step(&sim), mend_the_nets(PurseAim::Kept));
+        assert_eq!(next_step(&sim), mend_the_nets(28, PurseAim::Kept));
         act_accepted(&mut sim, assign(BENCH_2, JobChoice::MendingNets));
-        let then = put_to_research("PLA-2d", out_of_reach_by(aether(65)));
+        let then = put_to_research("PLA-2d", 28, out_of_reach_by(aether(65)));
         assert_eq!(next_step(&sim), then);
     }
 
     #[test]
     fn a_research_that_keeps_the_purse_aim_comes_before_the_nets() {
         let sim = with_purse(&covenant_month_at(home(), 21), aether(625));
-        assert_eq!(next_step(&sim), put_to_research("PLA-2d", PurseAim::Kept));
+        assert_eq!(
+            next_step(&sim),
+            put_to_research("PLA-2d", 28, PurseAim::Kept)
+        );
     }
 
     #[test]
     fn a_purse_too_small_for_research_leaves_the_nets_for_their_pay() {
         let sim = with_purse(&covenant_month_at(home(), 21), aether(200) - 1);
         let short = out_of_reach_by(aether(165) + 1);
-        assert_eq!(next_step(&sim), mend_the_nets(short));
+        assert_eq!(next_step(&sim), mend_the_nets(28, short));
     }
 
     #[test]
@@ -741,10 +880,60 @@ mod tests {
         // 2 dusks of 10, 6 of 15 and the nets bring 170.
         let last_chance = with_purse(&covenant_month_at(home(), 38), 0);
         let short = out_of_reach_by(aether(630));
-        assert_eq!(next_step(&last_chance), mend_the_nets(short));
+        assert_eq!(next_step(&last_chance), mend_the_nets(45, short));
         let too_late = with_purse(&covenant_month_at(home(), 39), 0);
         assert!(too_late.offers(BENCH_2).contains(&JobChoice::MendingNets));
-        assert!(!matches!(next_step(&too_late), NextStep::PutToWork(_)));
+        assert!(!matches!(next_step(&too_late), NextStep::PutToWork { .. }));
+    }
+
+    /// Day 43 of a Month in which Long Count, begun on day 1, was stopped with `days_left` of its
+    /// 10 bench-days to do.
+    fn long_count_stopped_with(days_left: BenchDays) -> HomeSim {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_quietly_to_tick(&mut sim, dusk_of(10 - days_left) + 1);
+        act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+        run_quietly_to_tick(&mut sim, dawn_of(43) + 1);
+        sim
+    }
+
+    fn go_on_with_long_count(end: WorkEnd) -> Work {
+        Work {
+            bench: BENCH_1,
+            job: research("PLA-2c"),
+            start: WorkStart::GoOn,
+            price: 0,
+            end,
+            purse_aim: PurseAim::Kept,
+        }
+    }
+
+    #[test]
+    fn a_stopped_job_is_judged_by_the_days_that_remain() {
+        for (days_left, end) in [(2, 44), (3, 45)] {
+            let go_on = NextStep::PutToWork {
+                work: go_on_with_long_count(WorkEnd::OnDay(end)),
+                reason: WorkReason::NewFinding,
+            };
+            assert_eq!(next_step(&long_count_stopped_with(days_left)), go_on);
+        }
+        let too_late = go_on_with_long_count(WorkEnd::AfterTheMonth);
+        let open = open_while_time_runs(&long_count_stopped_with(4));
+        assert_eq!(open, Some(OpenOrder::PutToWork(too_late)));
+    }
+
+    #[test]
+    fn stopped_nets_go_on_though_new_ones_are_as_free() {
+        let mut sim = with_purse(&covenant_month_at(home(), 21), 0);
+        let nets = |sim: &HomeSim| match next_step(sim) {
+            NextStep::PutToWork { work, .. } => (work.job, work.price, work.start),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(nets(&sim), (JobChoice::MendingNets, 0, WorkStart::Begin));
+        act_accepted(&mut sim, assign(BENCH_2, JobChoice::MendingNets));
+        run_quietly_to_tick(&mut sim, dawn_of(22) + 1);
+        act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_2 });
+        assert_eq!(nets(&sim), (JobChoice::MendingNets, 0, WorkStart::GoOn));
     }
 
     // The purse at the Month's end.
@@ -856,7 +1045,8 @@ mod tests {
         let expected = build("PLA-2c.People", Aim::Hearth, 1);
         assert_eq!(next_step(&enough), expected);
         let too_little = lamp_out_with(57, 61, aether(570) - 1);
-        assert_eq!(next_step(&too_little), run_until_the_trial());
+        let short = out_of_reach_by(1);
+        assert_eq!(next_step(&too_little), run_until_the_trial(short));
     }
 
     #[test]
@@ -864,7 +1054,7 @@ mod tests {
         // The Season Board gives 1 Hearth and takes 1 Guard.
         assert_eq!(
             next_step(&lamp_out_with(57, 60, aether(800))),
-            run_until_the_trial()
+            run_until_the_trial(PurseAim::Kept)
         );
     }
 
@@ -872,7 +1062,7 @@ mod tests {
     fn with_hearth_and_guard_at_their_aims_no_use_is_built() {
         assert_eq!(
             next_step(&lamp_out_with(58, 60, aether(1_000))),
-            run_until_the_trial()
+            run_until_the_trial(PurseAim::Kept)
         );
     }
 
@@ -889,7 +1079,11 @@ mod tests {
             let mut sim = lamp_out_with(57, guard, aether(800));
             let falls = measure_moves_on(41, Measure::Guard, -1);
             sim.state_mut().ledger.pending.push(falls);
-            assert_eq!(next_step(&sim), run_until_the_trial(), "Guard {guard}");
+            assert_eq!(
+                next_step(&sim),
+                run_until_the_trial(PurseAim::Kept),
+                "Guard {guard}"
+            );
         }
     }
 
@@ -898,7 +1092,7 @@ mod tests {
         let mut by_an_event = lamp_out_with(57, 61, aether(800));
         let rises = hearth_moves_on(40, 1);
         by_an_event.state_mut().ledger.pending.push(rises);
-        assert_eq!(next_step(&by_an_event), run_until_the_trial());
+        assert_eq!(next_step(&by_an_event), run_until_the_trial(PurseAim::Kept));
 
         let mut by_a_shelf = lamp_out_with(57, 61, aether(800));
         by_a_shelf.state_mut().ledger.shelves.push(Shelf {
@@ -906,7 +1100,7 @@ mod tests {
             placed_day: 31,
             built: false,
         });
-        assert_eq!(next_step(&by_a_shelf), run_until_the_trial());
+        assert_eq!(next_step(&by_a_shelf), run_until_the_trial(PurseAim::Kept));
     }
 
     #[test]
@@ -922,22 +1116,44 @@ mod tests {
     fn a_queued_echo_pays_for_what_a_use_takes_from_hearth() {
         // Fallow Trim gives 1 Guard and takes 1 Hearth.
         let mut sim = lamp_out_with(58, 59, aether(800));
-        assert_eq!(next_step(&sim), run_until_the_trial());
+        assert_eq!(next_step(&sim), run_until_the_trial(PurseAim::Kept));
         sim.state_mut().ledger.echo = EchoState::Queued { day: 35 };
         let expected = build("PLA-2c.Planet", Aim::Guard, 1);
         assert_eq!(next_step(&sim), expected);
     }
 
     // Rule 6.
-    /// Storm Salt was begun on day 31, so its Trial, on its bench-day 5, is the next peg.
-    fn run_until_the_trial() -> NextStep {
-        NextStep::LetTimeRun { until: Some(35) }
+    /// Storm Salt was begun on day 31, so its Trial, on its bench-day 5, is the next peg. The
+    /// Season Board, not recommended, is open.
+    fn run_until_the_trial(purse_aim: PurseAim) -> NextStep {
+        NextStep::LetTimeRun {
+            until: Some(35),
+            open: Some(OpenOrder::BuildUse {
+                use_id: "PLA-2c.People".into(),
+                price: aether(100),
+                purse_aim,
+            }),
+        }
+    }
+
+    fn day_time_runs_to(sim: &HomeSim) -> Option<Day> {
+        match next_step(sim) {
+            NextStep::LetTimeRun { until, .. } => until,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn open_while_time_runs(sim: &HomeSim) -> Option<OpenOrder> {
+        match next_step(sim) {
+            NextStep::LetTimeRun { open, .. } => open,
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
     fn on_the_last_day_time_runs_to_no_marked_day() {
         let sim = with_purse(&covenant_month_at(home(), 45), 0);
-        assert_eq!(next_step(&sim), NextStep::LetTimeRun { until: None });
+        assert_eq!(day_time_runs_to(&sim), None);
     }
 
     #[test]
@@ -946,8 +1162,7 @@ mod tests {
         act_accepted(&mut sim, assign(BENCH_1, ask_about_weather()));
         act_accepted(&mut sim, assign(BENCH_2, JobChoice::MendingNets));
         // Its Trial is on its bench-day 4; the nets pay on day 28.
-        let until_the_leads = NextStep::LetTimeRun { until: Some(24) };
-        assert_eq!(next_step(&sim), until_the_leads);
+        assert_eq!(day_time_runs_to(&sim), Some(24));
     }
 
     #[test]
@@ -958,8 +1173,7 @@ mod tests {
         run_quietly_to_tick(&mut sim, dawn_of(21) + 1);
         act_accepted(&mut sim, assign(BENCH_2, JobChoice::MendingNets));
         // Asked on day 17, it takes 8 bench-days; the nets pay on day 28.
-        let until_the_answer = NextStep::LetTimeRun { until: Some(24) };
-        assert_eq!(next_step(&sim), until_the_answer);
+        assert_eq!(day_time_runs_to(&sim), Some(24));
     }
 
     #[test]
@@ -975,8 +1189,78 @@ mod tests {
         };
         act_accepted(&mut sim, nurse);
         // The Trial of Storm Salt is on day 25.
-        let until_it_is_back = NextStep::LetTimeRun { until: Some(24) };
-        assert_eq!(next_step(&sim), until_it_is_back);
+        assert_eq!(day_time_runs_to(&sim), Some(24));
+    }
+
+    // What is open while time runs.
+    fn ready_the_season_board(end: WorkEnd, lacks: Aether60) -> OpenOrder {
+        OpenOrder::PutToWork(Work {
+            bench: BENCH_1,
+            job: JobChoice::ReadyUse {
+                use_id: "PLA-2c.People".into(),
+            },
+            start: WorkStart::Begin,
+            price: 0,
+            end,
+            purse_aim: out_of_reach_by(lacks),
+        })
+    }
+
+    fn shelf_on_the_first_plot(purse_aim: PurseAim) -> OpenOrder {
+        OpenOrder::PlaceShelf {
+            plot: PlotId(0),
+            price: aether(90),
+            purse_aim,
+        }
+    }
+
+    #[test]
+    fn a_use_to_ready_is_open_on_a_bench_that_no_rule_puts_to_work() {
+        let mut sim = with_purse(&covenant_month_at(home(), 21), 0);
+        act_accepted(&mut sim, assign(BENCH_2, JobChoice::MendingNets));
+        // 25 dusks of 15 bring 375, the nets 60.
+        let ready = ready_the_season_board(WorkEnd::OnDay(24), aether(365));
+        assert_eq!(open_while_time_runs(&sim), Some(ready));
+    }
+
+    #[test]
+    fn work_that_ends_after_the_month_is_told_as_such() {
+        let sim = with_purse(&covenant_month_at(home(), 45), 0);
+        let ready = ready_the_season_board(WorkEnd::AfterTheMonth, aether(785));
+        assert_eq!(open_while_time_runs(&sim), Some(ready));
+    }
+
+    #[test]
+    fn a_shelf_is_told_before_work_that_ends_after_the_month() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        run_quietly_to_tick(&mut sim, dawn_of(40) + 1);
+        assert!(sim.offers(BENCH_2).contains(&JobChoice::MendingNets));
+        let shelf = shelf_on_the_first_plot(PurseAim::Kept);
+        assert_eq!(open_while_time_runs(&sim), Some(shelf));
+    }
+
+    #[test]
+    fn an_order_that_keeps_the_purse_aim_is_told_before_one_that_costs_it() {
+        let mut sim = lamp_out_with(60, 62, aether(1_000));
+        act_accepted(&mut sim, build_use("PLA-2c.People"));
+        assert_eq!(sim.buttons().len(), 1);
+        // 15 dusks of 18 and the nets bring 330: the shelf leaves 800, a use for 100 cannot.
+        let sim = with_purse(&sim, aether(560));
+        let shelf = shelf_on_the_first_plot(PurseAim::Kept);
+        assert_eq!(open_while_time_runs(&sim), Some(shelf));
+    }
+
+    #[test]
+    fn nothing_is_open_with_both_benches_at_work_and_a_purse_too_small_for_a_shelf() {
+        let mut sim = covenant_month_at(home(), 21);
+        act_accepted(&mut sim, assign(BENCH_1, research("PLA-2d")));
+        act_accepted(&mut sim, assign(BENCH_2, JobChoice::MendingNets));
+        let too_poor = with_purse(&sim, aether(90) - 1);
+        assert_eq!(open_while_time_runs(&too_poor), None);
+        let shelf = shelf_on_the_first_plot(out_of_reach_by(aether(365)));
+        let just_enough = with_purse(&sim, aether(90));
+        assert_eq!(open_while_time_runs(&just_enough), Some(shelf));
     }
 
     // Every rule, in every state of a played Month.
@@ -1022,9 +1306,45 @@ mod tests {
         }
     }
 
+    /// Does `action` in a copy of `sim`, and checks what it takes from the purse and leaves of its
+    /// Aim.
+    fn assert_costs(sim: &HomeSim, action: HomeAction, price: Aether60, aim: PurseAim) -> HomeSim {
+        let done = after(sim, action);
+        assert_eq!(sim.ledger().aether - done.ledger().aether, price);
+        assert_eq!(purse_aim(&state_of(&done), sim.data()), aim);
+        done
+    }
+
+    fn assert_work_holds(sim: &HomeSim, work: &Work) {
+        assert_eq!(work.price, sim.price(&work.job));
+        let order = assign(work.bench, work.job.clone());
+        let begun = assert_costs(sim, order, work.price, work.purse_aim);
+        let end = end_of_work_on(&begun, work.bench);
+        match work.end {
+            WorkEnd::OnDay(day) => assert_eq!(day, end),
+            WorkEnd::AfterTheMonth => assert!(end > sim.data().clock.month_days),
+        }
+    }
+
+    fn assert_open_order_holds(sim: &HomeSim, order: &OpenOrder) {
+        let (action, price, aim) = match order {
+            OpenOrder::PutToWork(work) => return assert_work_holds(sim, work),
+            OpenOrder::BuildUse {
+                use_id,
+                price,
+                purse_aim,
+            } => (build_use(use_id), price, purse_aim),
+            OpenOrder::PlaceShelf {
+                plot,
+                price,
+                purse_aim,
+            } => (HomeAction::PlaceShelf { plot: *plot }, price, purse_aim),
+        };
+        assert_costs(sim, action, *price, *aim);
+    }
+
     /// Does what `step` offers in a copy of `sim`, and checks what the hint promises.
     fn assert_offer_holds(sim: &HomeSim, step: &NextStep) {
-        let purse = sim.ledger().aether;
         match step {
             NextStep::BeginNextMonth => assert!(sim.ledger().closed),
             NextStep::Answer(card) => {
@@ -1037,63 +1357,124 @@ mod tests {
                 assert_eq!(is_settled_today, prompts.contains(&Prompt::Call));
                 assert_eq!(is_settled_today, sim.blocked());
             }
-            NextStep::PutToWork(work) => {
-                assert_eq!(work.price, sim.price(&work.job));
-                assert!(work.price <= purse);
-                let begun = after(sim, assign(work.bench, work.job.clone()));
-                assert_eq!(purse - begun.ledger().aether, work.price);
-                assert!(end_of_work_on(&begun, work.bench) <= sim.data().clock.month_days);
-                assert_eq!(purse_aim(&state_of(&begun), sim.data()), work.purse_aim);
+            NextStep::PutToWork { work, .. } => {
+                assert_ne!(work.end, WorkEnd::AfterTheMonth);
+                assert_work_holds(sim, work);
             }
             NextStep::BuildUse { use_id, price, .. } => {
-                let build = HomeAction::BuildUse {
-                    use_id: use_id.clone(),
-                };
-                let built = after(sim, build);
-                assert_eq!(purse - built.ledger().aether, *price);
-                let kept = purse_aim(&state_of(&built), sim.data());
-                assert_eq!(kept, PurseAim::Kept);
+                assert_costs(sim, build_use(use_id), *price, PurseAim::Kept);
             }
-            NextStep::LetTimeRun { until } => {
+            NextStep::LetTimeRun { until, open } => {
                 assert!(!sim.blocked());
                 assert!(until.is_none_or(|day| day >= sim.day()));
                 assert_nothing_known_comes_before(sim, *until);
+                if let Some(order) = open {
+                    assert_open_order_holds(sim, order);
+                }
             }
         }
     }
 
-    fn assert_every_offer_holds(log: &str, pack: Option<SlicePack>) {
-        let log = HomeLog::from_text(log).unwrap();
-        let mut sim = home_with(home().data().clone(), log.setup.clone(), pack);
-        let mut last = None;
-        replay_steps(&mut sim, &log, dawn_of(47), |_, sim| {
-            let step = next_step(sim);
-            if last.as_ref() != Some(&step) {
-                assert_offer_holds(sim, &step);
-                last = Some(step);
-            }
-        });
-        assert_eq!(last, Some(NextStep::BeginNextMonth));
+    fn recorded_months() -> [(HomeLog, HomeSim); 3] {
+        let two_topics = include_str!("../tests/fixtures/two_topics_four_aims.log");
+        let storm_salt = include_str!("../tests/fixtures/storm_salt_first.log");
+        let free_use = include_str!("../tests/fixtures/free_use_close.log");
+        [
+            (two_topics, Some(test_pack())),
+            (storm_salt, Some(test_pack())),
+            (free_use, None),
+        ]
+        .map(|(log, pack)| {
+            let log = HomeLog::from_text(log).unwrap();
+            let sim = home_with(home().data().clone(), log.setup.clone(), pack);
+            (log, sim)
+        })
     }
 
     #[test]
     fn what_is_offered_holds_in_every_state_of_the_recorded_months() {
-        let two_topics = include_str!("../tests/fixtures/two_topics_four_aims.log");
-        assert_every_offer_holds(two_topics, Some(test_pack()));
-        let storm_salt = include_str!("../tests/fixtures/storm_salt_first.log");
-        assert_every_offer_holds(storm_salt, Some(test_pack()));
-        let free_use = include_str!("../tests/fixtures/free_use_close.log");
-        assert_every_offer_holds(free_use, None);
+        for (log, mut sim) in recorded_months() {
+            let mut last = None;
+            replay_steps(&mut sim, &log, dawn_of(47), |_, sim| {
+                let step = next_step(sim);
+                if last.as_ref() != Some(&step) {
+                    assert_offer_holds(sim, &step);
+                    last = Some(step);
+                }
+            });
+            assert_eq!(last, Some(NextStep::BeginNextMonth));
+        }
+    }
+
+    /// Whether a player gives this order without a card. No catch-all arm, so that a new action
+    /// must be decided.
+    fn needs_no_card(action: &HomeAction) -> bool {
+        match action {
+            HomeAction::Assign { .. }
+            | HomeAction::BuildUse { .. }
+            | HomeAction::PlaceShelf { .. } => true,
+            // It only takes work away.
+            HomeAction::Stop { .. } => false,
+            HomeAction::Dismiss(_)
+            | HomeAction::FileTender { .. }
+            | HomeAction::GoToWeighing
+            | HomeAction::RecordWeighing(_)
+            | HomeAction::StartWeighing
+            | HomeAction::CloseMonth
+            | HomeAction::PickLead { .. }
+            | HomeAction::AnswerEvent { .. }
+            | HomeAction::NameQuietArea { .. }
+            | HomeAction::ChooseTrial { .. } => false,
+        }
+    }
+
+    /// Every order that needs no card, whether the rules allow it or not.
+    fn every_order(data: &HomeData) -> Vec<HomeAction> {
+        let uses = || data.tree.iter().flat_map(|entry| &entry.uses);
+        let topics = data.jobs.research.topics.iter();
+        let tags = data.jobs.question.tags.iter();
+        let jobs: Vec<JobChoice> = topics
+            .map(|topic| research(&topic.discovery))
+            .chain([JobChoice::MendingNets])
+            .chain(uses().map(|row| JobChoice::ReadyUse {
+                use_id: row.id.clone(),
+            }))
+            .chain(tags.map(|tag| JobChoice::AskQuestion { tag: tag.clone() }))
+            .collect();
+        let work = [BENCH_1, BENCH_2]
+            .into_iter()
+            .flat_map(|bench| jobs.iter().map(move |job| assign(bench, job.clone())));
+        let shelves =
+            (0..data.shelf.plots).map(|plot| HomeAction::PlaceShelf { plot: PlotId(plot) });
+        work.chain(uses().map(|row| build_use(&row.id)))
+            .chain(shelves)
+            .collect()
+    }
+
+    #[test]
+    fn nothing_is_open_only_where_the_rules_refuse_every_order() {
+        let mut states_with_nothing_open = 0;
+        for (log, mut sim) in recorded_months() {
+            let orders = every_order(sim.data());
+            let mut given = log.commands.iter().map(|command| &command.action);
+            assert!(given.all(|action| orders.contains(action) == needs_no_card(action)));
+            replay_steps(&mut sim, &log, dawn_of(47), |_, sim| {
+                if let NextStep::LetTimeRun { open: None, .. } = next_step(sim) {
+                    let allowed = orders.iter().find(|order| sim.check(order).is_ok());
+                    assert_eq!(allowed, None, "tick {}", sim.tick());
+                    states_with_nothing_open += 1;
+                }
+            });
+        }
+        assert!(states_with_nothing_open > 0);
     }
 
     /// What a player who trusts the hint does; `None` where it lets time run.
     fn obey(sim: &HomeSim, step: &NextStep, battle: &WeighingReport) -> Option<HomeAction> {
         match step {
             NextStep::BeginNextMonth | NextStep::LetTimeRun { .. } => None,
-            NextStep::PutToWork(work) => Some(assign(work.bench, work.job.clone())),
-            NextStep::BuildUse { use_id, .. } => Some(HomeAction::BuildUse {
-                use_id: use_id.clone(),
-            }),
+            NextStep::PutToWork { work, .. } => Some(assign(work.bench, work.job.clone())),
+            NextStep::BuildUse { use_id, .. } => Some(build_use(use_id)),
             NextStep::Answer(card) | NextStep::LookAt { card, .. } => {
                 Some(answer(sim, card, battle))
             }
@@ -1157,7 +1538,7 @@ mod tests {
                 None => sim.step(&[]),
             }
             assert!(!sim.events().iter().any(is_chosen_by_default), "{step:?}");
-            if let NextStep::PutToWork(begun) = step {
+            if let NextStep::PutToWork { work: begun, .. } = step {
                 work.push(begun.job.kind());
             }
         }
