@@ -1030,20 +1030,23 @@ fn verify_residency(
     if !city.draws() {
         return;
     }
-    let missing = city
+    let mut missing = city
         .parts
         .iter()
-        .find(|part| models.scene(part.path).is_none());
-    let first = if let Some(part) = missing {
-        part.path
+        .filter(|part| models.scene(part.path).is_none());
+    let (first, count) = if let Some(part) = missing.next() {
+        // The render error handler can release every model at once. The
+        // first name alone doesn't tell us how much of the city was lost.
+        (part.path, 1 + missing.count())
     } else if roots.single().is_err() || !instances.complete(city.parts.len()) {
-        "city instance"
+        ("city instance", 1)
     } else {
         return;
     };
+    instances.log_wait(&city.parts, &models);
     city.fail(
         &CityProblem::Incomplete {
-            missing: 1,
+            missing: count,
             first: first.to_owned(),
         },
         writer.map(ResMut::into_inner),

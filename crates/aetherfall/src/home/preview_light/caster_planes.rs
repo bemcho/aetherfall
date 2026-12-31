@@ -397,17 +397,37 @@ impl Beam {
         let mut way = Way::OverRock;
         while depth_m < bottom_m {
             depth_m += depth_m * STEP_SHARE + STEP_M;
-            let here = self.across(depth_m);
-            way = way.max(ground.way_through(&passed.merge(&here)));
-            if way == Way::BesideTheIsland {
+            if depth_m >= bottom_m {
                 return bottom_m;
             }
+            let here = self.across(depth_m);
+            let crossed = ground.way_through(&passed.merge(&here));
+            if crossed == Way::BesideTheIsland {
+                return bottom_m;
+            }
+            if way == Way::OverRock && crossed == Way::OverGaps {
+                way = Way::OverGaps;
+                // Rock alone can never end this beam again. If one corner stays
+                // above every cell's lower face, no remaining step can hide it.
+                if self.clears_floor(depth_m, bottom_m, ground.highest_floor_m()) {
+                    return bottom_m;
+                }
+            }
             if ground.hides(&here, way) {
-                return depth_m.min(bottom_m);
+                return depth_m;
             }
             passed = here;
         }
         bottom_m
+    }
+
+    /// Each corner travels in a straight line. Check its lower endpoint,
+    /// using the same arithmetic and inclusive boundary as the box test.
+    fn clears_floor(&self, from_m: f32, to_m: f32, floor_m: f32) -> bool {
+        self.rays.iter().any(|ray| {
+            let lower = if ray.per_m.y < 0.0 { to_m } else { from_m };
+            self.eye.y + ray.at(lower).y >= floor_m
+        })
     }
 
     /// The box round the beam's cross-section.
@@ -884,6 +904,29 @@ pub(super) mod tests {
         let texels_m = [0.5, 1.5];
         for (slice, texel_m) in slices(&city_cascades(), &texels_m).zip(texels_m) {
             assert_eq!(slice.margin_m, MARGIN_M + MARGIN_TEXELS * texel_m);
+        }
+    }
+
+    #[test]
+    fn one_corner_must_clear_the_floor_for_the_whole_remaining_beam() {
+        let ray = |start, slope| Ray {
+            from: Vec3A::Y * start,
+            per_m: Vec3A::Y * slope,
+        };
+        let rising = ray(-3.0, 1.0);
+        let falling = ray(2.0, -1.0);
+        let mut beam = Beam {
+            eye: Vec3A::Y * 10.0,
+            rays: [rising, falling, rising, falling],
+        };
+        // Different corners clear the floor at each end, but none in the middle.
+        assert!(beam.across(1.0).max.y > 10.0 && beam.across(4.0).max.y > 10.0);
+        assert!(beam.across(2.5).max.y < 10.0);
+        assert!(!beam.clears_floor(1.0, 4.0, 10.0));
+        for corner in [ray(4.0, -1.0), ray(-1.0, 1.0), ray(0.0, 0.0)] {
+            beam.rays[3] = corner;
+            assert!(beam.clears_floor(1.0, 4.0, 10.0));
+            assert!(!beam.clears_floor(1.0, 4.0, 10.0_f32.next_up()));
         }
     }
 

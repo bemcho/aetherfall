@@ -484,7 +484,10 @@ the texture quality selected below.
 The 4 GB preset also limits textures embedded in city models to 512 pixels
 on their longest side when a suitable mip level exists. It packs normals,
 tangents and eligible indices into smaller buffers while keeping the original
-geometry, texture coordinates and vertex colours.
+geometry, texture coordinates and vertex colours. On foot this preset uses
+up to 1024 pixels for the character's textures and 512 for the Weigh House
+rooms and gate. The hall's lighting probes retain their full resolution.
+Greenhouse maps also use the 512-pixel limit on the 4 GB preset.
 
 All five presets keep the 92 ground sheets. At 4–12 GB, Auto uses the fitted
 earth surface at every distance. The distant earth model includes
