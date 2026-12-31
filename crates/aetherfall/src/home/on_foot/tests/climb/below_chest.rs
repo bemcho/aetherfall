@@ -9,8 +9,8 @@ use super::{
 };
 
 const RATES: [u16; 3] = [20, 60, 144];
-/// 0.703 of the body's 1.74 m.
-const CHEST_M: f32 = 1.223;
+/// 0.76 of the body's 1.74 m.
+const CHEST_M: f32 = 1.322;
 /// Too deep for the rear boot of the clip.
 const THICK_M: f32 = 0.3;
 

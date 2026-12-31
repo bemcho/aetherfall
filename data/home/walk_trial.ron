@@ -70,9 +70,10 @@
         run_ahead_s: 0.3,
         lowest_m: 0.4,
         height_share: 0.86,
-        // The chest joint of the surveyor's skeleton, 1.224 m over the soles, as
-        // a share of height_m. What ends below it is gone over without a hang.
-        chest_share: 0.703,
+        // The middle of the surveyor's chest, 1.322 m over the soles, as a share
+        // of height_m. It lies halfway from the skeleton's chest joint to the
+        // neck. What ends below it is gone over without a hang.
+        chest_share: 0.76,
         thickest_m: 0.7,
         aside_m: 0.4,
         rise_m_s: 1.2,

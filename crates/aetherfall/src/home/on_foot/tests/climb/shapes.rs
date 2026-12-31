@@ -648,6 +648,12 @@ fn a_bar_with_a_wall_close_behind_is_not_taken() {
     });
 }
 
+/// Climbs from in front and comes down on the floor behind, past `z`.
+fn goes_over(on: &Stone, past: f32) {
+    let w = climbs(on, SHORT_OF_THE_FACE, 0.);
+    assert!(w.feet.y.abs() < 0.01 && w.feet.z < -(FRONT + past), "{w:?}");
+}
+
 /// A broad enough coping takes two boots side by side even when it is
 /// narrower than the shoulders. One tap commits the pull, not a step off.
 #[test]

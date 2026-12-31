@@ -130,8 +130,12 @@ fn the_chest_of_the_rules_is_the_surveyors_own() {
     let skin = world
         .get::<Skin>(world.resource::<OnFoot>().figure)
         .unwrap();
-    let chest = skin.layout().chest.expect("a chest joint");
-    let measured = skin.joint(&skin.bind, chest).translation.y;
+    let height_of = |joint: Option<usize>| {
+        let joint = joint.expect("a full skeleton");
+        skin.joint(&skin.bind, joint).translation.y
+    };
+    let rig = skin.layout();
+    let measured = height_of(rig.chest).midpoint(height_of(rig.neck));
     let rules = WalkRules::in_metres();
     let written = rules.body().height_m * rules.climb.chest_share;
     assert!(

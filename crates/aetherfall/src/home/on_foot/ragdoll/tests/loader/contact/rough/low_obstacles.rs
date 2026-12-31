@@ -340,3 +340,97 @@ fn no_obstacle_below_the_chest_is_hung_from() {
     assert!(tries > 1_000, "only {tries} tries");
     assert!(hung.is_empty(), "{} hang: {hung:#?}", hung.len());
 }
+
+/// DIAGNOSIS, not to stay: which limit of the template's search says no at the owner's railings.
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn which_limit_finds_no_way_over() {
+    let mut city = OnTheStairs::open();
+    let rules = city.rules;
+    let m = |v| rules.scale.metres(v);
+    for (east, south, up, heading) in [
+        (-29.05, 203.93, 7.57, Vec2::NEG_X),
+        (-29.05, 206.5, 7.5, Vec2::NEG_X),
+        (-43.05, 200.6, 16.98, Vec2::X),
+        (-43.05, 188.6, 20.34, Vec2::X),
+        (-42.75, 162.5, 31.15, Vec2::X),
+        (-37.75, 190.05, 13.87, Vec2::X),
+        (54.5, 83.4, 36., Vec2::NEG_Y),
+    ] {
+        let place = Vec3::new(east, ROOT + up + 1., south);
+        let feet = city.standing_at(place, heading).feet;
+        let stone = city.stone_at(feet);
+        print_the_stone_ahead(stone, feet, yaw_of(heading), &rules);
+        let base = gt_collision::OverLimits {
+            lowest_m: m(0.4),
+            highest_m: rules.body().height_m * 0.86,
+            bent_m: m(1.65),
+            thickest_m: m(0.7),
+            deepest_m: m(1000.),
+            stand: rules.limits(),
+        };
+        for (name, limits, reach_m) in [
+            ("as the game asks", base, 0.8),
+            ("reach 1.5", base, 1.5),
+            (
+                "deepest 3",
+                gt_collision::OverLimits {
+                    deepest_m: m(3.),
+                    ..base
+                },
+                0.8,
+            ),
+            (
+                "highest 2",
+                gt_collision::OverLimits {
+                    highest_m: m(2.),
+                    ..base
+                },
+                0.8,
+            ),
+            (
+                "bent 0.8",
+                gt_collision::OverLimits {
+                    bent_m: m(0.8),
+                    ..base
+                },
+                0.8,
+            ),
+            (
+                "thickest 0.2",
+                gt_collision::OverLimits {
+                    thickest_m: m(0.2),
+                    ..base
+                },
+                0.8,
+            ),
+            (
+                "thickest 1.5",
+                gt_collision::OverLimits {
+                    thickest_m: m(1.5),
+                    ..base
+                },
+                0.8,
+            ),
+            (
+                "lowest 0.7",
+                gt_collision::OverLimits {
+                    lowest_m: m(0.7),
+                    ..base
+                },
+                0.8,
+            ),
+            (
+                "lowest 0.9",
+                gt_collision::OverLimits {
+                    lowest_m: m(0.9),
+                    ..base
+                },
+                0.8,
+            ),
+        ] {
+            let over = stone.over(feet, heading * m(reach_m), rules.body(), limits);
+            println!("LIMIT {east} {south} {name}: {over:?}");
+        }
+    }
+}
