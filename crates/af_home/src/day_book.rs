@@ -3,6 +3,7 @@
 //! out. The save keeps it, because a state does not tell the days that led to it (Gregory, "Game
 //! Engine Architecture", 14.4.5).
 
+pub use crate::save_fit::UnknownName;
 use crate::{
     command::{HomeAction, HomeEvent},
     data::HomeData,
@@ -10,6 +11,7 @@ use crate::{
     ids::{BenchId, PlotId, ProjectId},
     ledger::{Bench, Job, Ledger, TrialManner},
     measures::{BuildFrom, Cause, CauseLine},
+    save_fit::{self, Names},
     time::{BenchDays, Day},
     weighing::ResultName,
 };
@@ -241,13 +243,14 @@ pub struct Moment<'a> {
 }
 
 /// Why a book is not that of the Month it was saved with.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DayBookMisfit {
     NotOfTheMonth { day: Day, month_days: Day },
     AfterToday { day: Day, today: Day },
     OutOfOrder { day: Day, after: Day },
     PurseNotTheLedgers { book: Aether60, ledger: Aether60 },
     AetherBeyondCount { day: Day },
+    NamesTheUnknown { day: Day, name: UnknownName },
 }
 
 impl std::fmt::Display for DayBookMisfit {
@@ -272,6 +275,9 @@ impl std::fmt::Display for DayBookMisfit {
                 f,
                 "the day book's Aether is more than can be counted on day {day}"
             ),
+            Self::NamesTheUnknown { day, name } => {
+                write!(f, "the day book's day {day} names {name}")
+            }
         }
     }
 }
@@ -322,7 +328,7 @@ impl DayBook {
     }
 
     /// Whether this can be the book of a Month that stands at `ledger`. Every sum of a book that
-    /// passes can be reckoned.
+    /// passes can be reckoned, and all that it names exists.
     ///
     /// # Errors
     /// The first page that such a Month cannot have.
@@ -330,7 +336,8 @@ impl DayBook {
         self.check_days(ledger.day, data.clock.month_days)?;
         self.check_order()?;
         self.check_purse(ledger.aether)?;
-        self.check_sums()
+        self.check_sums()?;
+        self.check_names(data)
     }
 
     fn check_days(&self, today: Day, month_days: Day) -> Result<(), DayBookMisfit> {
@@ -370,6 +377,21 @@ impl DayBook {
                     .and_then(|amount| total.checked_add(amount))
                     .ok_or(DayBookMisfit::AetherBeyondCount { day: page.day })?;
             }
+        }
+        Ok(())
+    }
+
+    /// By the check of the ledger's own names.
+    fn check_names(&self, data: &HomeData) -> Result<(), DayBookMisfit> {
+        for page in &self.pages {
+            let mut names = Names::default();
+            for line in &page.lines {
+                line.fact.tell_names(&mut names);
+            }
+            save_fit::check_names(&names, data).map_err(|name| DayBookMisfit::NamesTheUnknown {
+                day: page.day,
+                name,
+            })?;
         }
         Ok(())
     }
@@ -436,6 +458,48 @@ impl Fact {
             (Self::WorkResumed { .. }, Self::WorkStopped { .. })
                 | (Self::WorkStopped { .. }, Self::WorkResumed { .. })
         )
+    }
+
+    /// Adds each id and index of this fact to `names`. Those of cards are left out, as in the
+    /// ledger: the pack check answers for them.
+    fn tell_names<'a>(&'a self, names: &mut Names<'a>) {
+        match self {
+            Self::Income { by_events } => by_events.iter().for_each(|held| names.event(&held.id)),
+            Self::EventIncomeEnded { id } | Self::EventOpened { id } => names.event(id),
+            Self::JobPaid { job } | Self::TrialHeld { job } => names.job(job),
+            Self::WorkBegun { bench, job }
+            | Self::WorkResumed { bench, job }
+            | Self::WorkStopped { bench, job }
+            | Self::WorkDone { bench, job } => {
+                names.bench(*bench);
+                names.job(job);
+            }
+            Self::BenchAway { bench, .. } | Self::BenchBack { bench } => names.bench(*bench),
+            Self::TrialChosen { discovery, .. } => names.trial(discovery),
+            Self::ShelfPlaced { plot } | Self::ShelfBuilt { plot } => names.plot(*plot),
+            Self::QuietSayNamed { discovery, area } => names.use_in(discovery, *area),
+            Self::UseBuilt { use_id, .. } => names.use_id(use_id),
+            Self::MarkSet { mark } => names.mark(mark),
+            Self::EventAnswered { id, choice, target } => {
+                names.choice(id, choice);
+                match target {
+                    Some(ChoiceTarget::Bench(bench)) => names.bench(*bench),
+                    Some(ChoiceTarget::Job(job)) => names.job(job),
+                    None => {}
+                }
+            }
+            Self::MeasureMoved { cause, .. } => names.cause(cause),
+            Self::LeadsDrawn { .. } | Self::LeadPicked { .. } => {}
+            Self::TenderFiled { .. }
+            | Self::WentToWeighing
+            | Self::Weighed { .. }
+            | Self::SayRead { .. }
+            | Self::AetherBanked { .. }
+            | Self::LampOut
+            | Self::EchoFired
+            | Self::TrustMoved { .. }
+            | Self::MonthClosed => {}
+        }
     }
 
     /// A line that leaves the purse alone.

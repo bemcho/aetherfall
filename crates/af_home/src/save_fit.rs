@@ -13,7 +13,8 @@ use crate::{
     sim::starting_discoveries,
     time::dawn_of,
 };
-use std::{collections::BTreeSet, fmt::Display};
+use af_cards::use_row::Area;
+use std::{borrow::Cow, collections::BTreeSet, fmt};
 
 /// `state` is one that a Month can stand at, whatever rules it was saved under. A damaged save file
 /// may hold any other.
@@ -22,8 +23,9 @@ use std::{collections::BTreeSet, fmt::Display};
 /// When its clock stands beyond the Month, or it names what neither `data` nor the save has.
 pub(crate) fn check_state(state: &HomeState, data: &HomeData) -> Result<(), String> {
     check_clock(state, data)?;
-    check_names(&state.ledger, data)?;
-    check_the_trials(&state.ledger, data)?;
+    check_names(&names_in(&state.ledger), data)
+        .map_err(|unknown| format!("the save holds {unknown}"))?;
+    check_each_trial_is_held_once(&state.ledger)?;
     check_the_projects_at_work(&state.ledger)
 }
 
@@ -60,51 +62,160 @@ pub(crate) fn fit_to_rules(mut state: HomeState, data: &HomeData) -> Result<Home
     Ok(state)
 }
 
-/// Every id and index in the ledger is one the rules have. Card ids are left to the pack check.
-fn check_names(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    let discovery = discoveries_named(ledger).find(|id| data.entry(id).is_none());
-    refuse_missing("discovery", discovery)?;
-    let use_id = uses_named(ledger).find(|id| data.use_row(id).is_none());
-    refuse_missing("use", use_id)?;
-    let event = events_named(ledger).find(|id| events::event(data, id).is_none());
-    refuse_missing("event", event)?;
-    let choice = choices_named(ledger).find(|(event, choice)| !has_choice(data, event, choice));
+/// The ids and indexes in a part of a save, each to be one the rules have. Card ids are left to the
+/// pack check.
+#[derive(Default)]
+pub(crate) struct Names<'a> {
+    discoveries: Vec<&'a str>,
+    uses: Vec<Cow<'a, str>>,
+    events: Vec<&'a str>,
+    /// Each with its event.
+    choices: Vec<(&'a str, &'a str)>,
+    marks: Vec<&'a str>,
+    question_tags: Vec<&'a str>,
+    benches: Vec<BenchId>,
+    plots: Vec<PlotId>,
+    trials: Vec<&'a str>,
+}
+
+impl<'a> Names<'a> {
+    pub(crate) fn discovery(&mut self, id: &'a str) {
+        self.discoveries.push(id);
+    }
+
+    pub(crate) fn use_id(&mut self, id: &'a str) {
+        self.uses.push(Cow::Borrowed(id));
+    }
+
+    /// The use of `discovery` in `area`, by the id the tree file must give it
+    /// (`HomeData::validate_tree`).
+    pub(crate) fn use_in(&mut self, discovery: &'a str, area: Area) {
+        self.discovery(discovery);
+        self.uses.push(Cow::Owned(format!("{discovery}.{area:?}")));
+    }
+
+    pub(crate) fn event(&mut self, id: &'a str) {
+        self.events.push(id);
+    }
+
+    pub(crate) fn choice(&mut self, event: &'a str, choice: &'a str) {
+        self.event(event);
+        self.choices.push((event, choice));
+    }
+
+    pub(crate) fn mark(&mut self, mark: &'a str) {
+        self.marks.push(mark);
+    }
+
+    pub(crate) fn bench(&mut self, id: BenchId) {
+        self.benches.push(id);
+    }
+
+    pub(crate) fn plot(&mut self, id: PlotId) {
+        self.plots.push(id);
+    }
+
+    /// Only a research topic's Trial asks how it is held.
+    pub(crate) fn trial(&mut self, discovery: &'a str) {
+        self.discovery(discovery);
+        self.trials.push(discovery);
+    }
+
+    pub(crate) fn job(&mut self, job: &'a Job) {
+        match job {
+            Job::Research { discovery } => self.discovery(discovery),
+            Job::ReadyUse { use_id } => self.use_id(use_id),
+            Job::MendingNets | Job::AskQuestion => {}
+        }
+    }
+
+    pub(crate) fn cause(&mut self, cause: &'a Cause) {
+        match cause {
+            Cause::Shelf { plot } => self.plot(*plot),
+            Cause::Use { use_id, .. } => self.use_id(use_id),
+            Cause::Event { id, choice } => self.choice(id, choice),
+            Cause::EventEnded { id } => self.event(id),
+            Cause::Echo | Cause::Trust { .. } => {}
+        }
+    }
+}
+
+/// An id or index that a save holds and the rules do not know.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum UnknownName {
+    NotInTheGame { kind: &'static str, name: String },
+    TrialNotResearched { discovery: String },
+}
+
+impl fmt::Display for UnknownName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotInTheGame { kind, name } => {
+                write!(f, "{kind} {name}, which this game does not have")
+            }
+            Self::TrialNotResearched { discovery } => write!(
+                f,
+                "a Trial of discovery {discovery}, which this game's Month does not research"
+            ),
+        }
+    }
+}
+
+/// # Errors
+/// The first of `names` that `data` does not have.
+pub(crate) fn check_names(names: &Names, data: &HomeData) -> Result<(), UnknownName> {
+    let mut discoveries = names.discoveries.iter();
+    refuse_missing("discovery", discoveries.find(|id| data.entry(id).is_none()))?;
+    let mut uses = names.uses.iter();
+    refuse_missing("use", uses.find(|id| data.use_row(id).is_none()))?;
+    let mut events = names.events.iter();
+    refuse_missing("event", events.find(|id| events::event(data, id).is_none()))?;
+    let mut choices = names.choices.iter();
+    let choice = choices.find(|(event, choice)| !has_choice(data, event, choice));
     refuse_missing(
         "choice",
         choice.map(|(event, choice)| format!("{choice} of event {event}")),
     )?;
-    let mut marks = ledger.marks.iter();
+    let mut marks = names.marks.iter();
+    let has = |known: &[String], name: &str| known.iter().any(|known| known == name);
     refuse_missing(
         "Mark",
-        marks.find(|mark| !data.mark.slice_marks.contains(mark)),
+        marks.find(|mark| !has(&data.mark.slice_marks, mark)),
     )?;
-    let mut tags = ledger.question.iter().map(|question| &question.tag);
+    let mut tags = names.question_tags.iter();
     refuse_missing(
         "question tag",
-        tags.find(|tag| !data.jobs.question.tags.contains(tag)),
+        tags.find(|tag| !has(&data.jobs.question.tags, tag)),
     )?;
-    let bench = benches_named(ledger).find(|id| usize::from(id.0) >= data.jobs.hall_jobs.len());
+    let mut benches = names.benches.iter();
+    let bench = benches.find(|id| usize::from(id.0) >= data.jobs.hall_jobs.len());
     refuse_missing("Bench", bench.map(|id| shown_number(id.0)))?;
-    let plot = plots_named(ledger).find(|id| id.0 >= data.shelf.plots);
-    refuse_missing("Plot", plot.map(|id| shown_number(id.0)))
+    let mut plots = names.plots.iter();
+    let plot = plots.find(|id| id.0 >= data.shelf.plots);
+    refuse_missing("Plot", plot.map(|id| shown_number(id.0)))?;
+    let mut trials = names.trials.iter();
+    match trials.find(|discovery| data.jobs.research.topic(discovery).is_none()) {
+        Some(discovery) => Err(UnknownName::TrialNotResearched {
+            discovery: (*discovery).to_owned(),
+        }),
+        None => Ok(()),
+    }
 }
 
-/// Only a research topic's Trial asks how it is held, and it is asked or answered, never both.
-fn check_the_trials(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
+/// A Trial is asked or answered, never both.
+fn check_each_trial_is_held_once(ledger: &Ledger) -> Result<(), String> {
     let mut seen = BTreeSet::new();
-    for discovery in trials_asked(ledger).chain(ledger.trial_manners.keys()) {
-        if data.jobs.research.topic(discovery).is_none() {
-            return Err(format!(
-                "the save holds a Trial of discovery {discovery}, which this game's Month does not research"
-            ));
-        }
-        if !seen.insert(discovery) {
-            return Err(format!(
-                "the save holds the Trial of discovery {discovery} more than once"
-            ));
-        }
+    let mut held = trials_held(ledger);
+    match held.find(|discovery| !seen.insert(*discovery)) {
+        Some(discovery) => Err(format!(
+            "the save holds the Trial of discovery {discovery} more than once"
+        )),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+fn trials_held(ledger: &Ledger) -> impl Iterator<Item = &String> {
+    trials_asked(ledger).chain(ledger.trial_manners.keys())
 }
 
 fn trials_asked(ledger: &Ledger) -> impl Iterator<Item = &String> {
@@ -130,11 +241,15 @@ fn check_the_projects_at_work(ledger: &Ledger) -> Result<(), String> {
     }
 }
 
-fn refuse_missing(kind: &str, missing: Option<impl Display>) -> Result<(), String> {
+fn refuse_missing(
+    kind: &'static str,
+    missing: Option<impl fmt::Display>,
+) -> Result<(), UnknownName> {
     missing.map_or(Ok(()), |name| {
-        Err(format!(
-            "the save holds {kind} {name}, which this game does not have"
-        ))
+        Err(UnknownName::NotInTheGame {
+            kind,
+            name: name.to_string(),
+        })
     })
 }
 
@@ -143,60 +258,69 @@ fn shown_number(index: u8) -> u16 {
     u16::from(index) + 1
 }
 
-fn discoveries_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
-    let researched = ledger
-        .projects
-        .values()
-        .filter_map(|project| match &project.job {
-            Job::Research { discovery } => Some(discovery),
-            Job::MendingNets | Job::ReadyUse { .. } | Job::AskQuestion => None,
-        });
-    let covenanted = ledger.covenant.iter().map(|covenant| &covenant.discovery);
-    let tendered = tenders(ledger).map(|tender| &tender.discovery);
-    let settled = ledger.quiet_says.iter().map(|quiet| &quiet.discovery);
-    let quiet_cards = ledger.prompts.iter().filter_map(|prompt| match prompt {
-        Prompt::QuietSay { discovery } => Some(discovery),
-        _ => None,
-    });
-    ledger
-        .discoveries
-        .keys()
-        .chain(researched)
-        .chain(covenanted)
-        .chain(tendered)
-        .chain(settled)
-        .chain(quiet_cards)
-        .chain(trials_asked(ledger))
-        .chain(ledger.trial_manners.keys())
-}
-
-fn uses_named(ledger: &Ledger) -> impl Iterator<Item = String> {
-    let being_readied = ledger
-        .projects
-        .values()
-        .filter_map(|project| match &project.job {
-            Job::ReadyUse { use_id } => Some(use_id),
-            Job::Research { .. } | Job::MendingNets | Job::AskQuestion => None,
-        });
-    let in_causes = causes(ledger).filter_map(|cause| match cause {
-        Cause::Use { use_id, .. } => Some(use_id),
-        _ => None,
-    });
-    ledger
-        .readied
-        .iter()
-        .chain(being_readied)
-        .chain(ledger.built.iter().map(|built| &built.use_id))
-        .chain(ledger.covenant.iter().map(|covenant| &covenant.use_id))
-        .chain(ledger.quiet_says.iter().map(|quiet| &quiet.use_id))
-        .chain(in_causes)
-        .cloned()
-        .chain(tenders(ledger).map(tendered_use))
-}
-
-/// The use a Tender names, by the id the tree file must give it (`HomeData::validate_tree`).
-fn tendered_use(tender: &Tender) -> String {
-    format!("{}.{:?}", tender.discovery, tender.area)
+/// Every id and index in `ledger`.
+fn names_in(ledger: &Ledger) -> Names<'_> {
+    let mut names = Names::default();
+    for discovery in ledger.discoveries.keys() {
+        names.discovery(discovery);
+    }
+    for project in ledger.projects.values() {
+        names.job(&project.job);
+        project.bench.into_iter().for_each(|id| names.bench(id));
+    }
+    for covenant in &ledger.covenant {
+        names.discovery(&covenant.discovery);
+        names.use_id(&covenant.use_id);
+    }
+    for quiet in &ledger.quiet_says {
+        names.discovery(&quiet.discovery);
+        names.use_id(&quiet.use_id);
+    }
+    for tender in tenders(ledger) {
+        names.use_in(&tender.discovery, tender.area);
+    }
+    for use_id in &ledger.readied {
+        names.use_id(use_id);
+    }
+    for built in &ledger.built {
+        names.use_id(&built.use_id);
+    }
+    for (event, choice) in &ledger.events_done {
+        names.choice(event, choice);
+    }
+    for effect in &ledger.pending {
+        match effect {
+            Pending::Measure { cause, .. } => names.cause(cause),
+            Pending::Income { id, .. } => names.event(id),
+        }
+    }
+    for line in &ledger.causes {
+        names.cause(&line.cause);
+    }
+    for prompt in &ledger.prompts {
+        match prompt {
+            Prompt::QuietSay { discovery } => names.discovery(discovery),
+            Prompt::Event { id } => names.event(id),
+            // `trials_held` has the Trials, and the other cards name nothing.
+            _ => {}
+        }
+    }
+    for discovery in trials_held(ledger) {
+        names.trial(discovery);
+    }
+    for mark in &ledger.marks {
+        names.mark(mark);
+    }
+    for question in &ledger.question {
+        names.question_tags.push(&question.tag);
+    }
+    for bench in &ledger.benches {
+        names.bench(bench.id);
+    }
+    for shelf in &ledger.shelves {
+        names.plot(shelf.plot);
+    }
+    names
 }
 
 /// The Tenders filed, weighed and cut in the Tally Wall.
@@ -204,30 +328,6 @@ fn tenders(ledger: &Ledger) -> impl Iterator<Item = &Tender> {
     let weighed = ledger.weighing.iter().flat_map(|w| &w.tenders);
     let in_the_tally = ledger.tally_line.iter().flat_map(|line| &line.tenders);
     ledger.tenders.iter().chain(weighed).chain(in_the_tally)
-}
-
-/// What moved the measures, and what is still to move them.
-fn causes(ledger: &Ledger) -> impl Iterator<Item = &Cause> {
-    let to_come = ledger.pending.iter().filter_map(|effect| match effect {
-        Pending::Measure { cause, .. } => Some(cause),
-        Pending::Income { .. } => None,
-    });
-    ledger.causes.iter().map(|line| &line.cause).chain(to_come)
-}
-
-fn events_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
-    let held_incomes = ledger.pending.iter().filter_map(|effect| match effect {
-        Pending::Income { id, .. } => Some(id),
-        Pending::Measure { .. } => None,
-    });
-    let in_causes = causes(ledger).filter_map(|cause| match cause {
-        Cause::Event { id, .. } | Cause::EventEnded { id } => Some(id),
-        _ => None,
-    });
-    open_cards(ledger)
-        .chain(answered_events(ledger))
-        .chain(held_incomes)
-        .chain(in_causes)
 }
 
 fn open_cards(ledger: &Ledger) -> impl Iterator<Item = &String> {
@@ -241,38 +341,8 @@ fn answered_events(ledger: &Ledger) -> impl Iterator<Item = &String> {
     ledger.events_done.iter().map(|(event, _)| event)
 }
 
-/// Each (event id, choice id) the ledger holds.
-fn choices_named(ledger: &Ledger) -> impl Iterator<Item = (&String, &String)> {
-    let in_causes = causes(ledger).filter_map(|cause| match cause {
-        Cause::Event { id, choice } => Some((id, choice)),
-        _ => None,
-    });
-    ledger
-        .events_done
-        .iter()
-        .map(|(event, choice)| (event, choice))
-        .chain(in_causes)
-}
-
 fn has_choice(data: &HomeData, event: &str, choice: &str) -> bool {
     events::event(data, event).is_some_and(|event| event.choices.iter().any(|c| c.id == choice))
-}
-
-fn benches_named(ledger: &Ledger) -> impl Iterator<Item = BenchId> {
-    let at_work = ledger.projects.values().filter_map(|project| project.bench);
-    ledger.benches.iter().map(|bench| bench.id).chain(at_work)
-}
-
-fn plots_named(ledger: &Ledger) -> impl Iterator<Item = PlotId> {
-    let in_causes = causes(ledger).filter_map(|cause| match cause {
-        Cause::Shelf { plot } => Some(*plot),
-        _ => None,
-    });
-    ledger
-        .shelves
-        .iter()
-        .map(|shelf| shelf.plot)
-        .chain(in_causes)
 }
 
 /// Whether another dawn can come: from "Close the Month" on, the clock stands for good.
