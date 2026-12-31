@@ -55,16 +55,27 @@ pub(super) mod fixtures {
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
 
-    /// The staged Month of day 8 with a list whose second line names an event no game has.
-    pub fn day_8_with_unread_days() -> SaveFile {
-        let staged = read_save(&Path::new(STAGED).join("board_day8.ron")).unwrap();
-        let purse = staged.state.ledger.aether;
+    /// What the player reads when the list of a running Month begins again.
+    pub const PAST_DAYS_UNREAD: &str =
+        "The list of past days could not be read. It begins again today.";
+    /// What the player reads when they look at a finished Month.
+    pub const FINISHED_DAYS_UNREAD: &str =
+        "The list of days of this finished Month could not be read. Its file still holds it.";
+
+    /// `save`, of day 8 or later, with a list whose second line names an event no game has.
+    pub fn with_unread_days(save: SaveFile) -> SaveFile {
+        let purse = save.state.ledger.aether;
         let lines = r#"(fact:LampOut),(fact:EventOpened(id:"flood"))"#;
         let book = format!("(pages:[(day:8,purse:{purse},lines:[{lines}])])");
         SaveFile {
             day_book: ron::from_str(&book).unwrap(),
-            ..staged
+            ..save
         }
+    }
+
+    /// The staged Month of day 8 with such a list.
+    pub fn day_8_with_unread_days() -> SaveFile {
+        with_unread_days(read_save(&Path::new(STAGED).join("board_day8.ron")).unwrap())
     }
 
     /// That save at `path`, and the bytes of the file.
