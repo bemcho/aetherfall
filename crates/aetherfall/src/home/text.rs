@@ -462,6 +462,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("save.failed", &["error"]),
     ("save.not_kept", &["error"]),
     ("save.set_aside", &["bad"]),
+    ("save.past_days_unread", &[]),
     ("save.no_next_month", &["error"]),
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),
@@ -5472,6 +5473,10 @@ mod tests {
         assert_eq!(
             set_aside_line(Path::new("/d/save.bad.ron"), &text),
             "Your save could not be read and was kept as /d/save.bad.ron. A new Month has begun."
+        );
+        assert_eq!(
+            text.line("save.past_days_unread"),
+            "The list of past days could not be read. It begins again today."
         );
         for key in [
             "save.failed",

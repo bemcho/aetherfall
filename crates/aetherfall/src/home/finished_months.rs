@@ -18,7 +18,7 @@ use bevy::prelude::{info, warn};
 
 use super::{
     save_folder::keep_name_of,
-    save_slot::{SaveError, SaveJob},
+    save_slot::{SaveError, SaveJob, text_at},
     saved_games::slots_folder,
 };
 
@@ -98,10 +98,8 @@ fn file_name(number: u32, hash: u64) -> String {
 
 /// The closed Month at `path`. None lies where there is no file, or where the file is no save.
 fn closed_month_at(path: &Path) -> Result<Option<ClosedMonth>, String> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if holds_no_month(error.kind()) => return Ok(None),
-        Err(error) => return Err(format!("could not read save {}: {error}", path.display())),
+    let Some(text) = text_at(path)? else {
+        return Ok(None);
     };
     let closed = ron::from_str::<SaveFile>(&text)
         .ok()
@@ -110,14 +108,6 @@ fn closed_month_at(path: &Path) -> Result<Option<ClosedMonth>, String> {
         hash: state_hash(&save),
         text,
     }))
-}
-
-/// No file, no folder to hold one, or bytes that are no text.
-fn holds_no_month(kind: io::ErrorKind) -> bool {
-    matches!(
-        kind,
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidData
-    )
 }
 
 /// As `HomeSim::state_hash`, of the state as the file holds it.

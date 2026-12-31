@@ -638,6 +638,7 @@
     "save.failed": (text: "The Table could not be saved: {error}", draft: true, source: "M13"),
     "save.not_kept": (text: "The finished Month could not be kept, so the Table was not saved: {error}", draft: true, source: "owner 2026-12-23"),
     "save.set_aside": (text: "Your save could not be read and was kept as {bad}. A new Month has begun.", draft: true, source: "M13"),
+    "save.past_days_unread": (text: "The list of past days could not be read. It begins again today.", draft: true, source: "DF-orc-1, 31/12/2026"),
     "save.no_next_month": (text: "No new Month can begin: {error}. The finished Month stays.", draft: true, source: "H8, 31/12/2026"),
     "weighing_not_finished.title": (text: "The Weighing was not finished", draft: true, source: "M13"),
     "weighing_not_finished.button": (text: "Go to the Cradle", draft: true, source: "M13"),

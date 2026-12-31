@@ -57,6 +57,7 @@ use super::{
     },
     text::{HomeText, no_next_month_line, save_failed_line, set_aside_line},
     travel::CradleReached,
+    unread_days,
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
 
@@ -1000,6 +1001,7 @@ impl HomeGame {
             text: save_text(&self.sim.save()),
             tick: self.sim.tick(),
             hash: self.sim.state_hash(),
+            rules: Arc::new(self.sim.data().clone()),
         }
     }
 
@@ -1245,7 +1247,7 @@ impl SaveWriter {
             return Err(SaveError::NotWritten("Rock City is unavailable".into()));
         }
         self.settle();
-        let result = write_home_save(&job.path, &job.text, &self.writes);
+        let result = write_home_save(&job, &self.writes);
         log_written(&job, &result);
         result
     }
@@ -1291,16 +1293,18 @@ impl SaveWriter {
 }
 
 fn start_write(job: SaveJob, writes: Arc<AtomicU64>) -> (SaveJob, Task<Result<(), SaveError>>) {
-    let (path, text) = (job.path.clone(), job.text.clone());
-    let task = IoTaskPool::get().spawn(async move { write_home_save(&path, &text, &writes) });
+    let pending = job.clone();
+    let task = IoTaskPool::get().spawn(async move { write_home_save(&pending, &writes) });
     (job, task)
 }
 
-/// The one place that replaces the save file, so a finished Month in it is kept here first.
-fn write_home_save(path: &Path, text: &str, writes: &AtomicU64) -> Result<(), SaveError> {
+/// The one place that replaces the save file, so a finished Month in it, or a list of past days
+/// that this game cannot read, is kept here first.
+fn write_home_save(job: &SaveJob, writes: &AtomicU64) -> Result<(), SaveError> {
     writes.fetch_add(1, Ordering::Relaxed);
-    finished_months::keep_before_replacing(path)?;
-    write_save_text(path, text).map_err(SaveError::NotWritten)
+    finished_months::keep_before_replacing(&job.path)?;
+    unread_days::keep_before_replacing(&job.path, &job.rules)?;
+    write_save_text(&job.path, &job.text).map_err(SaveError::NotWritten)
 }
 
 fn log_written(job: &SaveJob, result: &Result<(), SaveError>) {
@@ -1399,7 +1403,8 @@ fn raise_alert(alerts: &mut HomeAlerts, text: String, day: Day) {
     alerts.0.push(alert);
 }
 
-/// Logs the loaded save and marks a gate save for the "Weighing was not finished" card, logs a
+/// Logs the loaded save, alerts a list of past days that could not be read with it and marks a gate
+/// save for the "Weighing was not finished" card, logs a
 /// closed save that started a new Month, alerts a set-aside save and logs an ignored
 /// `--home-record` or `--age-seed`, once.
 fn tell_what_opening_found(
@@ -1414,6 +1419,11 @@ fn tell_what_opening_found(
         Opened::New => {}
         Opened::Loaded { path, hash } => {
             info!("{}", loaded_line(game.sim.tick(), path, *hash));
+            if let Some(misfit) = game.sim.refused_day_book() {
+                warn!("{}", unread_days::unread_line(path, misfit));
+                let line = look.text.line("save.past_days_unread").to_owned();
+                raise_alert(&mut alerts, line, game.sim.day());
+            }
             *at_the_gate = LoadedAtTheGate::opened_on(&game.sim);
         }
         Opened::NewAfterClosed => info!("{NEW_AFTER_CLOSED_LINE}"),
@@ -2466,7 +2476,7 @@ mod tests {
             let pending = job.clone();
             let task = IoTaskPool::get().spawn(async move {
                 ready.await;
-                write_home_save(&pending.path, &pending.text, &writes)
+                write_home_save(&pending, &writes)
             });
             self.in_flight = Some((job, task));
         }
@@ -2566,6 +2576,10 @@ mod tests {
         assert_eq!(loaded(&save).state_hash(), queued.hash);
     }
 
+    fn builtin_rules() -> Arc<HomeData> {
+        Arc::new(HomeData::builtin().unwrap())
+    }
+
     #[test]
     fn a_save_due_during_a_write_is_written_after_it() {
         IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
@@ -2576,6 +2590,7 @@ mod tests {
             text: format!("the save at {tick}\n"),
             tick,
             hash: u64::from(tick),
+            rules: builtin_rules(),
         };
         let mut writer = SaveWriter::default();
         writer.submit(job(1));
@@ -2635,6 +2650,7 @@ mod tests {
             text: text.to_owned(),
             tick: 1,
             hash: 1,
+            rules: builtin_rules(),
         };
         let mut writer = SaveWriter::default();
         writer.submit(job("in flight"));
@@ -2654,6 +2670,7 @@ mod tests {
             text: format!("the Month {hash}"),
             tick: 1,
             hash,
+            rules: builtin_rules(),
         };
         let mut writer = SaveWriter::default();
         writer.submit(job(1));

@@ -138,6 +138,7 @@ mod row_conditions;
 mod tree_wall;
 pub(crate) mod trial_card;
 mod ui_toggle;
+mod unread_days;
 mod walkers;
 mod watch;
 

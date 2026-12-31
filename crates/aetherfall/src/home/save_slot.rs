@@ -4,17 +4,20 @@
 //! the app's `SaveWriter`. No Bevy here.
 
 use std::{
-    fmt, fs,
+    fmt, fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use af_cards::pack::SlicePack;
 use af_home::{
     data::HomeData,
-    save::read_save,
+    save::{read_save, write_save_text},
     sim::{HomeSetup, HomeSim},
     time::HomeTick,
 };
+
+use super::save_folder::keep_name_of;
 
 /// What opening the save found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +41,8 @@ pub struct SaveJob {
     pub text: String,
     pub tick: HomeTick,
     pub hash: u64,
+    /// The rules of the game that writes: they tell what of the file before it can still be read.
+    pub rules: Arc<HomeData>,
 }
 
 /// Why a save was not written. Either way the file holds what it held.
@@ -153,19 +158,63 @@ fn set_aside(path: &Path, reason: &str) -> Result<PathBuf, String> {
     Ok(bad)
 }
 
-/// `<stem>.bad.ron` beside `path`, or `<stem>.bad-2.ron`, `<stem>.bad-3.ron` and on when taken, so
-/// an earlier bad save is never overwritten.
+/// The first of `set_aside_names` that is free, so an earlier bad save is never overwritten.
 pub fn set_aside_path(path: &Path) -> PathBuf {
+    set_aside_names(path)
+        .find(|candidate| !taken(candidate))
+        .expect("an unbounded range has a free name")
+}
+
+/// `<stem>.bad.ron` beside `path`, then `<stem>.bad-2.ron`, `<stem>.bad-3.ron` and on.
+fn set_aside_names(path: &Path) -> impl Iterator<Item = PathBuf> {
     let stem = path
         .file_stem()
         .map_or_else(|| "save".into(), |stem| stem.to_string_lossy());
-    (1..)
-        .map(|n| match n {
-            1 => path.with_file_name(format!("{stem}.bad.ron")),
-            n => path.with_file_name(format!("{stem}.bad-{n}.ron")),
-        })
-        .find(|candidate| !taken(candidate))
-        .expect("an unbounded range has a free name")
+    (1..).map(move |n| match n {
+        1 => path.with_file_name(format!("{stem}.bad.ron")),
+        n => path.with_file_name(format!("{stem}.bad-{n}.ron")),
+    })
+}
+
+/// Keeps `text`, which the file at `path` holds, whole in a file named as a save set aside, and
+/// gives that file. One that holds it already, from a try whose save was not written, is enough.
+///
+/// # Errors
+/// When it is not safely on the disk: the file at `path` must then not be replaced.
+pub fn keep_a_copy_aside(path: &Path, text: &str) -> Result<PathBuf, String> {
+    let kept = set_aside_names(path)
+        .take_while(|name| taken(name))
+        .find(|name| fs::read(name).is_ok_and(|held| held == text.as_bytes()));
+    let copy = match kept {
+        Some(copy) => copy,
+        None => {
+            let copy = set_aside_path(path);
+            write_save_text(&copy, text)?;
+            copy
+        }
+    };
+    keep_name_of(&copy).map_err(|error| format!("could not sync {}: {error}", copy.display()))?;
+    Ok(copy)
+}
+
+/// The text of the save file at `path`; `None` where there is no file, or one that is no text.
+///
+/// # Errors
+/// When the file may hold a save that cannot be looked at now.
+pub fn text_at(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if holds_no_save(error.kind()) => Ok(None),
+        Err(error) => Err(format!("could not read save {}: {error}", path.display())),
+    }
+}
+
+/// No file, no folder to hold one, or bytes that are no text.
+fn holds_no_save(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidData
+    )
 }
 
 /// A name that exists, or whose existence cannot be checked, is not free.
@@ -205,7 +254,7 @@ mod tests {
     use af_home::{
         command::HomeAction,
         ids::ProjectId,
-        save::{SaveFile, save_text, write_save_text},
+        save::{SaveFile, save_text},
         testkit::{self, replay_events},
         time::dusk_of,
         trace::HomeLog,
@@ -217,7 +266,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        home::{cards::NewMonthButton, driver::HomeGame, hud_alerts::HomeAlerts},
+        home::{
+            cards::NewMonthButton,
+            driver::{HomeGame, SaveWriter},
+            hud_alerts::HomeAlerts,
+            unread_days::fixtures::{block_the_copy, write_unread_days},
+        },
         tests::{Scratch, launch_app_with},
         widgets::ui_fixtures::{
             SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen,
@@ -279,8 +333,11 @@ mod tests {
                 hash: sim.state_hash()
             }
         );
-        assert_eq!(sim.tick(), saved.state.tick);
-        assert_eq!(save_text(&sim.save()), save_text(&saved));
+        assert_eq!(sim.save().state, saved.state);
+        assert_eq!(sim.save().setup, saved.setup);
+        // A save from before there was a day book begins one today.
+        assert_eq!(sim.day_book().from_day(), Some(sim.ledger().day));
+        assert_eq!(sim.refused_day_book(), None);
     }
 
     #[test]
@@ -324,6 +381,63 @@ mod tests {
         );
         let alerts = app.world().resource::<HomeAlerts>().0.list();
         assert!(alerts.iter().any(|alert| alert.text == notice));
+    }
+
+    const UNREAD_DAYS: &str = "The list of past days could not be read. It begins again today.";
+
+    /// Writes the save of the running Month as a save point does.
+    fn write_the_save(app: &mut App) -> Result<(), SaveError> {
+        let job = app.world().resource::<HomeGame>().save_job();
+        app.world_mut().resource_mut::<SaveWriter>().flush(job)
+    }
+
+    #[test]
+    fn a_month_whose_past_days_cannot_be_read_goes_on_and_the_screen_says_so() {
+        let scratch = Scratch::new("save-slot-unread-days");
+        let path = scratch.0.join("save.ron");
+        let old = write_unread_days(&path);
+
+        let mut app = home_on_the_screen(&scratch, &path);
+        assert!(is_on_the_screen(&mut app, UNREAD_DAYS));
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert_eq!((sim.tick(), sim.day()), (1_800, 8));
+        assert_eq!(sim.day_book().from_day(), Some(8));
+        // Nothing is written yet, so nothing is kept.
+        let bad = scratch.0.join("save.bad.ron");
+        assert!(!bad.exists());
+        assert_eq!(fs::read(&path).unwrap(), old);
+
+        write_the_save(&mut app).unwrap();
+        assert_eq!(fs::read(&bad).unwrap(), old);
+        let saved = read_save(&path).unwrap();
+        assert_eq!(saved.day_book_misfit(&data()), None);
+        write_the_save(&mut app).unwrap();
+        assert!(!scratch.0.join("save.bad-2.ron").exists());
+    }
+
+    #[test]
+    fn a_save_with_unread_days_is_not_replaced_while_it_cannot_be_kept() {
+        let scratch = Scratch::new("save-slot-unread-days-blocked");
+        let path = scratch.0.join("save.ron");
+        let old = write_unread_days(&path);
+        let mut app = home_on_the_screen(&scratch, &path);
+        let block = block_the_copy(&scratch.0.join("save.bad.ron"));
+
+        assert!(write_the_save(&mut app).is_err());
+        assert_eq!(fs::read(&path).unwrap(), old);
+
+        fs::remove_dir(block).unwrap();
+        write_the_save(&mut app).unwrap();
+        assert_eq!(fs::read(scratch.0.join("save.bad.ron")).unwrap(), old);
+    }
+
+    #[test]
+    fn a_month_whose_past_days_can_be_read_raises_no_alert() {
+        let scratch = Scratch::new("save-slot-read-days");
+        let path = staged_copy(&scratch, "board_day8");
+        let app = home_on_the_screen(&scratch, &path);
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        assert!(alerts.iter().all(|alert| alert.text != UNREAD_DAYS));
     }
 
     /// The staged `free_use_d46` closed, and the save it is written to.
