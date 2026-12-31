@@ -2294,7 +2294,7 @@ class R6Ktx2Release(SyntheticCity):
         })
         own = {"register": "c877ca97bf541e3e684057245fe6cee8dcc32324247322ef3b2e031c5cdcf29d",
                "register_size": 170819,
-               "distance_bounds": "213835249cd4d9454196efe54f5a5b5e86046803832f7ee6947227e13e3457a7",
+               "distance_bounds": "099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
                "sums": "4d26189dad955cdffea192d82d044b4a17286b8d36eded6f78170ced392d4097"}
         for field, pin in own.items():
             with self.subTest(field=field):
@@ -4689,7 +4689,7 @@ class PiecesCity(LanternCity):
         super().setUp()
         self.real_kinds = release.LEVELLED_KINDS
         few = {part: kind._replace(counts=dict.fromkeys(PIECES[part].kinds, PIECES[part].each),
-                                   earlier_counts={})
+                                   earlier_counts=())
                for part, kind in release.LEVELLED_KINDS.items()}
         patched = patch.object(release, "LEVELLED_KINDS", few)
         patched.start()
@@ -4851,7 +4851,7 @@ class PiecesWithLevels(PieceRules, PiecesCity):
         self.assertEqual({part: dict(kind.counts) for part, kind in self.real_kinds.items()}, {
             "flight-steps": {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60},
             "city-lamps": {"street": 202, "head": 52, "bridge": 10},
-            "stair-rails": {"post": 124, "bars": 109, "rail": 109},
+            "stair-rails": {"post": 110, "bars": 99, "rail": 99},
             "side-rails": {"bay": 205, "end": 205},
             "short-steps": {"short": 216},
             "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
@@ -4882,20 +4882,24 @@ class PiecesWithLevels(PieceRules, PiecesCity):
             with self.subTest(kind=kind, count=count), \
                     self.assertRaisesRegex(ValueError, f"{count} times piece of the stair {kind}"):
                 release.require_counts({**stair.counts, kind: count}, stair, "the stair")
-        self.assertEqual({part: dict(kind.earlier_counts) for part, kind in self.real_kinds.items()
+        self.assertEqual({part: kind.earlier_counts for part, kind in self.real_kinds.items()
                           if kind.earlier_counts},
-                         {"flight-steps": {"walked": 15},
-                          "side-rails": {"bay": 40, "end": 14},
-                          "great-doors": {"great-door": 76, "city-lamp-wall": 76}})
+                         {"flight-steps": ({"walked": 15},),
+                          "stair-rails": ({"post": 116, "bars": 103, "rail": 103},
+                                          {"post": 124, "bars": 109, "rail": 109}),
+                          "side-rails": ({"bay": 40, "end": 14},),
+                          "great-doors": ({"great-door": 76, "city-lamp-wall": 76},)})
 
     def test_the_great_stair_has_the_railing_of_one_city(self):
         """The side passages open first, then the two railings by the lowest lanterns go."""
         rails = self.real_kinds["stair-rails"]
         for posts, spans in ((124, 109), (116, 103), (110, 99)):
             release.require_counts({"post": posts, "bars": spans, "rail": spans}, rails, "the rail")
-        for posts, spans in ((116, 99), (110, 103), (113, 101), (109, 99), (110, 98)):
+        no_city, mixed = "times piece of the stairs' rails", "numbers of two cities mixed"
+        for posts, spans, refusal in ((116, 99, mixed), (110, 103, mixed), (113, 101, no_city),
+                                      (109, 99, no_city), (110, 98, no_city)):
             with self.subTest(posts=posts, spans=spans), \
-                    self.assertRaisesRegex(ValueError, "times piece of the stairs' rails"):
+                    self.assertRaisesRegex(ValueError, refusal):
                 release.require_counts({"post": posts, "bars": spans, "rail": spans}, rails,
                                        "the rail")
 

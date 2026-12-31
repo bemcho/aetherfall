@@ -1467,7 +1467,7 @@ class LevelledKind(NamedTuple):
     turned: frozenset = frozenset()       # the kinds whose pieces may be turned upright
     without_far: frozenset = frozenset()  # the kinds that are not drawn far away
     without_place: frozenset = frozenset()  # the kinds of one piece, whose name tells no place
-    earlier_counts: Mapping = MappingProxyType({})  # by kind, how many the cities before had
+    earlier_counts: tuple = ()  # by kind, what other numbers a city before had: one mapping a city
     shortest: Mapping = MappingProxyType({})  # by kind whose pieces share a mesh at several
                                               # lengths, the least share of its size in depth
 
@@ -1480,9 +1480,11 @@ class LevelledKind(NamedTuple):
 
     def counts_of(self, shape):
         """How many pieces of the kind `shape` a city may have, the newest city's number first."""
-        now = self.counts[shape]
-        before = self.earlier_counts.get(shape, now)
-        return [now] if before == now else [now, before]
+        return list(dict.fromkeys(counts[shape] for counts in self.city_counts()))
+
+    def city_counts(self):
+        """By kind, how many pieces each city has, the newest city first."""
+        return [self.counts, *({**self.counts, **earlier} for earlier in self.earlier_counts)]
 
     def levels_of(self, shape, tier):
         """The levels a piece of the kind `shape` has in `tier`."""
@@ -1498,11 +1500,11 @@ STEP_COUNTS_TO_R12 = {"walked": 15}
 # With the old courtyard house its door and its two wall lamps leave the city in R13.
 DOOR_COUNTS = {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}
 DOOR_COUNTS_TO_R12 = {"great-door": 76, "city-lamp-wall": 76}
-RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
-# The two side passages lose four posts and three spans each. In R26 the two railings outward from
-# the lowest lanterns go as well, three posts and two spans each.
-OPEN_RAIL_COUNTS = {"post": 116, "bars": 103, "rail": 103}
-FREE_LANTERN_RAIL_COUNTS = {"post": 110, "bars": 99, "rail": 99}
+# First the two side passages lost four posts and three spans each. In R26 the two railings outward
+# from the lowest lanterns go as well, three posts and two spans each.
+RAIL_COUNTS = {"post": 110, "bars": 99, "rail": 99}
+RAIL_COUNTS_TO_R25 = {"post": 116, "bars": 103, "rail": 103}
+RAIL_COUNTS_BEFORE_THE_PASSAGES = {"post": 124, "bars": 109, "rail": 109}
 # A bay is the bars and the rail, an end is a post of its own. On the landings a bay has the post
 # before it, and the end is the last post of a run. R26 has them on the landings and the flights.
 # The cities from R13 to R25 have them on the 14 landings and in the 4 bays of the forecourt alone:
@@ -1531,12 +1533,13 @@ def stone_kind(noun, counts, **more):
 
 
 LEVELLED_KINDS = MappingProxyType({
-    STEP_PART: stone_kind("piece of the stair", STEP_COUNTS, earlier_counts=STEP_COUNTS_TO_R12),
+    STEP_PART: stone_kind("piece of the stair", STEP_COUNTS, earlier_counts=(STEP_COUNTS_TO_R12,)),
     RAIL_PART: stone_kind("piece of the stairs' rails", RAIL_COUNTS,
-                          turned=frozenset(RAIL_COUNTS)),
+                          turned=frozenset(RAIL_COUNTS),
+                          earlier_counts=(RAIL_COUNTS_TO_R25, RAIL_COUNTS_BEFORE_THE_PASSAGES)),
     SIDE_RAIL_PART: stone_kind("piece of the side stairs' rails", SIDE_RAIL_COUNTS,
                                turned=frozenset(SIDE_RAIL_COUNTS),
-                               earlier_counts=SIDE_RAIL_COUNTS_TO_R25,
+                               earlier_counts=(SIDE_RAIL_COUNTS_TO_R25,),
                                shortest=SHORTEST_SIDE_RAIL),
     SHORT_STEP_PART: stone_kind("step of the short stairs", {"short": 216}),
     ROOF_GARDEN_PART: stone_kind("piece of the roof garden", ROOF_GARDEN_COUNTS,
@@ -1559,7 +1562,7 @@ LEVELLED_KINDS = MappingProxyType({
                    rf"{'|'.join(DISTANCES)})-(?P<place>[0-9]{{3}})"),
         DOOR_COUNTS, DOOR_SIZES,
         dict.fromkeys(DOOR_SIZES, "stair-lantern-"), {"detail": DISTANCES, "distance": DISTANCES},
-        turned=frozenset(DOOR_SIZES), earlier_counts=DOOR_COUNTS_TO_R12),
+        turned=frozenset(DOOR_SIZES), earlier_counts=(DOOR_COUNTS_TO_R12,)),
 })
 
 
@@ -1637,14 +1640,11 @@ def require_own_places(stands, kind):
 
 def require_counts(found, kind, name):
     """As many pieces of each kind as the newest city has, or as the cities before had."""
-    if kind.counts == RAIL_COUNTS and dict(found) in (OPEN_RAIL_COUNTS, FREE_LANTERN_RAIL_COUNTS):
-        return
     for shape in kind.counts:
         counts = kind.counts_of(shape)
         require(found[shape] in counts, f"{found[shape]} times {kind.noun} {shape}, "
                                         f"not {' or '.join(map(str, counts))}: {name}")
-    counted = {shape: found[shape] for shape in kind.counts}
-    require(counted in (kind.counts, {**kind.counts, **kind.earlier_counts}),
+    require({shape: found[shape] for shape in kind.counts} in kind.city_counts(),
             f"{kind.noun}: numbers of two cities mixed: {name}")
 
 
@@ -3198,8 +3198,8 @@ R25_KTX2 = R24_KTX2._replace(
     }),
     sums="3554a6e0d5d90f1ff7dce4699083c8dd1580b56c11505dfb4691e57e090a863f")
 # R26 has the railing one real metre over the steps on the side flights and the east flight. At the
-# two turns of the east flight it runs on level, 0.84 m over the step (owner, 31/12/2026: "keep the
-# smooth rail"). The two railings outward from the great stair's lowest lanterns are gone.
+# two turns of the east flight it runs on level, 0.84 m over the step of who stands 0.4 m from it
+# (owner, 31/12/2026: "keep the smooth rail"). The two railings outward from the great stair's lowest lanterns are gone.
 R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({
@@ -3208,7 +3208,7 @@ R26_KTX2 = R25_KTX2._replace(
     }),
     register="c877ca97bf541e3e684057245fe6cee8dcc32324247322ef3b2e031c5cdcf29d",
     register_size=170819,
-    distance_bounds="213835249cd4d9454196efe54f5a5b5e86046803832f7ee6947227e13e3457a7",
+    distance_bounds="099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
     sums="4d26189dad955cdffea192d82d044b4a17286b8d36eded6f78170ced392d4097")
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R26_KTX2
