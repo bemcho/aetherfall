@@ -790,6 +790,21 @@ fn print_the_stone_ahead(stone: &Stone, feet: Vec3, yaw: f32, rules: &WalkRules)
     println!("AHEAD yaw {:.0}: tops {tops:?}", yaw.to_degrees());
 }
 
+/// The first refusal of each kind, and how many there were of it.
+fn counted(notes: Vec<ClimbRefusal>) -> Vec<(ClimbRefusal, u32)> {
+    let mut kinds: Vec<(ClimbRefusal, u32)> = Vec::new();
+    for note in notes {
+        match kinds
+            .iter_mut()
+            .find(|(kind, _)| discriminant(kind) == discriminant(&note))
+        {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((note, 1)),
+        }
+    }
+    kinds
+}
+
 /// Ninety frames of the keys. Prints each kind of refusal once, with the
 /// value it had first and how often it came.
 fn try_keys(mut walker: Walker, keys: Keys, stone: &Stone, rules: &WalkRules) -> Tried {
@@ -806,16 +821,7 @@ fn try_keys(mut walker: Walker, keys: Keys, stone: &Stone, rules: &WalkRules) ->
             break;
         }
     }
-    let mut kinds: Vec<(ClimbRefusal, u32)> = Vec::new();
-    for note in take_refusals() {
-        match kinds
-            .iter_mut()
-            .find(|(kind, _)| discriminant(kind) == discriminant(&note))
-        {
-            Some((_, count)) => *count += 1,
-            None => kinds.push((note, 1)),
-        }
-    }
+    let kinds = counted(take_refusals());
     println!(
         "TRY yaw {:.0} {keys:?}: climbed {climbed}, refused {kinds:?}",
         yaw.to_degrees()
