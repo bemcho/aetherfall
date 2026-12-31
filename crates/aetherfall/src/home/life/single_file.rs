@@ -11,6 +11,10 @@ use crate::home::crowd::Route;
 
 /// Over how many times the way they fall back they do it: at three quarters of their pace.
 const FALLS_BACK_OVER: f32 = 3.0;
+/// How much of the way between a place and the lane a party goes straight ahead that is in single
+/// file on the lane. Those who stand side by side have no room between them for the first step of
+/// one across the other.
+const STRAIGHT_SHARE: f32 = 1.0 / 3.0;
 
 /// A place on somebody's way: how far along the route it counts for on their party's clock, how far
 /// along it lies, and how far to the right.
@@ -28,6 +32,8 @@ pub(super) struct Course {
     pub passages: Vec<Passage>,
     /// How far along the route their first place and their last one count for.
     pub seats_along_m: [f32; 2],
+    /// How far they go straight ahead out of their first place and into their last one.
+    pub straight_m: [f32; 2],
     /// Between which `along_m` they are out of their row.
     out_of_row_m: Vec<[f32; 2]>,
 }
@@ -60,6 +66,8 @@ impl SingleFile {
         let lanes = 1..legs_m.len() - 1;
         let lanes_m = &legs_m[lanes.clone()];
         let in_file = in_file(lanes_m, &is_narrow[lanes], change.length_m());
+        let starts_and_ends_in_file = [in_file[0], in_file[in_file.len() - 1]];
+        let straight_m = straight_m(route.end_legs_m(), starts_and_ends_in_file);
         let courses = (0..rows.len())
             .map(|seat| {
                 let own = OwnChange {
@@ -67,7 +75,7 @@ impl SingleFile {
                     falls_back_m: falls_back_m[seat],
                     rights_m: [rows[seat].right_m, file[seat].right_m],
                 };
-                own.course(lanes_m, &in_file, route.length_m())
+                own.course(lanes_m, &in_file, route.length_m(), straight_m)
             })
             .collect();
         Self {
@@ -115,6 +123,18 @@ fn in_file(lanes_m: &[[f32; 2]], is_narrow: &[bool], change_m: f32) -> Vec<bool>
     in_file
 }
 
+/// How far a party goes straight ahead on the way out of its first place and on the way into its
+/// last one, which are `ways_m` long.
+fn straight_m(ways_m: [f32; 2], are_in_file: [bool; 2]) -> [f32; 2] {
+    [0, 1].map(|end| {
+        if are_in_file[end] {
+            ways_m[end] * STRAIGHT_SHARE
+        } else {
+            0.0
+        }
+    })
+}
+
 /// How a party changes between its rows and its file.
 #[derive(Clone, Copy)]
 struct Change {
@@ -140,7 +160,13 @@ struct OwnChange {
 }
 
 impl OwnChange {
-    fn course(&self, lanes_m: &[[f32; 2]], in_file: &[bool], length_m: f32) -> Course {
+    fn course(
+        &self,
+        lanes_m: &[[f32; 2]],
+        in_file: &[bool],
+        length_m: f32,
+        straight_m: [f32; 2],
+    ) -> Course {
         let Change {
             most_m,
             falls_m,
@@ -208,6 +234,7 @@ impl OwnChange {
                 behind_m(starts_in_file),
                 length_m + waited_m + behind_m(ends_in_file),
             ],
+            straight_m,
             out_of_row_m,
         }
     }
@@ -236,7 +263,7 @@ mod tests {
         let narrow = [false, true, false];
         let in_file = in_file(&LANES_M, &narrow, own.change.length_m());
         assert_eq!(in_file, narrow);
-        own.course(&LANES_M, &in_file, 164.0)
+        own.course(&LANES_M, &in_file, 164.0, [0.0; 2])
     }
 
     /// Fails if somebody would have to catch up: they then pass more of the route than its clock.

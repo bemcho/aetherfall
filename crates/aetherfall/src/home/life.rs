@@ -2727,6 +2727,14 @@ impl StreetLife {
         }
     }
 
+    /// The route of `walker`'s party and their own way over it, for a test's message.
+    #[cfg(test)]
+    pub(in crate::home) fn way_in_words(&self, walker: WalkerId) -> String {
+        let (_, party, seat) = self.place_of(walker);
+        let (route, track) = (&party.trip.route, &party.trip.itineraries[seat].track);
+        format!("{route:?} walked as {track:?}")
+    }
+
     /// The number of the party `walker` travels with. Someone alone is a party.
     pub(in crate::home) fn party_of(&self, walker: WalkerId) -> usize {
         if let Some((_, (group, _))) = self.play_place_of(walker) {

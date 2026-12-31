@@ -129,9 +129,10 @@ fn two_walk_in_file_on_the_narrow_way_and_side_by_side_in_the_courts() {
                 assert!(both.iter().all(|moment| !moment.state.is_beside));
                 in_file.insert(party);
             } else if both.iter().all(is_along_a_court) {
-                // Whoever is on the outside of a corner comes level again on the way after it.
+                // Between two corners the outer one may stay behind by what one of them costs: as
+                // far as the two walk apart.
                 assert!(
-                    south_m < east_m && east_m > bodies_m,
+                    south_m < east_m + 0.01 && east_m > bodies_m,
                     "party {party} at {clock_s}: {both:?}"
                 );
                 assert!(both.iter().all(|moment| moment.state.is_beside));
@@ -160,6 +161,8 @@ fn nobody_jumps_or_touches_anybody_over_a_narrow_way() {
 fn a_party_over_the_narrow_way_is_at_its_next_stop_on_the_timetables_time_to_the_bit() {
     /// Less than a clock of ten minutes tells apart from the time itself, many times over.
     const JUST_AFTER_S: f32 = 1e-3;
+    /// Rounding of a place. Whoever still walks goes forty times as far in that time.
+    const SAME_PLACE_M: f32 = 1e-4;
     let table = table_with_a_narrow_pass();
     let (mut fine, mut coarse) = (courts_life(&table, 14), courts_life(&table, 14));
     let walkers: Vec<Walker> = fine.walkers().cloned().collect();
@@ -179,7 +182,8 @@ fn a_party_over_the_narrow_way_is_at_its_next_stop_on_the_timetables_time_to_the
                 walks.insert(id, (ends_s, took_it || is_on_the_narrow_way(moment.at)));
             } else if let Some((ends_s, took_it)) = walks.remove(&id) {
                 let there = fine.moment(id, ends_s + JUST_AFTER_S);
-                assert_eq!(there.at, moment.at, "{id:?} at {ends_s}");
+                let moved_m = distance(there.at, moment.at);
+                assert!(moved_m < SAME_PLACE_M, "{id:?} at {ends_s}: {moved_m} m");
                 assert_eq!(there.state.speed_mps, 0.0, "{id:?} at {ends_s}");
                 arrived_over_it += usize::from(took_it);
             }
@@ -202,7 +206,8 @@ fn nobody_hurries_to_change_rows() {
     let walkers: Vec<Walker> = life.walkers().cloned().collect();
     let mut before: Vec<Moment> = Vec::new();
     let mut straight_steps = 0;
-    let mut hasty: Vec<String> = Vec::new();
+    // By the way it happens on.
+    let mut hasty: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for step in 0..=STEPS {
         let clock_s = f32::from(step) * STEP_S;
         life.advance(clock_s);
@@ -210,14 +215,15 @@ fn nobody_hurries_to_change_rows() {
             .iter()
             .map(|walker| life.moment(walker.id, clock_s))
             .collect();
-        for (was, is) in before.iter().zip(&now) {
+        for ((was, is), walker) in before.iter().zip(&now).zip(&walkers) {
             let is_straight = was.facing == is.facing && is.facing[0] * is.facing[1] == 0.0;
             let walks = [was, is].map(|moment| moment.state.speed_mps > 0.0);
             if is_straight && walks == [true; 2] {
                 let speed_m_s = distance(was.at, is.at) / STEP_S;
                 if speed_m_s > is.state.speed_mps * HASTE {
                     let from = was.at;
-                    hasty.push(format!(
+                    let way = life.way_in_words(walker.id);
+                    hasty.entry(way).or_default().push(format!(
                         "{speed_m_s} m/s at {clock_s} from {from:?}: {is:?}"
                     ));
                 }
@@ -227,8 +233,11 @@ fn nobody_hurries_to_change_rows() {
         before = now;
     }
     assert!(straight_steps > 0);
-    let some: Vec<&String> = hasty.iter().step_by(hasty.len() / 40 + 1).collect();
-    assert!(hasty.is_empty(), "{} steps: {some:#?}", hasty.len());
+    let first_and_last = hasty
+        .iter()
+        .map(|(way, steps)| (way, steps.len(), [&steps[0], &steps[steps.len() - 1]]));
+    let some: Vec<_> = first_and_last.collect();
+    assert!(hasty.is_empty(), "{some:#?}");
 }
 
 /// Fails if two who stand side by side at the end of a narrow way cannot get into file from there:

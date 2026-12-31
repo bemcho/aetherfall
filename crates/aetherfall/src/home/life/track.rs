@@ -5,7 +5,7 @@
 
 use super::{heading, single_file::Course};
 use crate::home::crowd::{Point, Route, between, distance};
-use std::ops::RangeInclusive;
+use std::{iter, ops::RangeInclusive};
 
 /// The cosine of 150°. Round a sharper corner the two places a companion looks from and to pass so
 /// close by each other that the way between them would whirl round.
@@ -115,23 +115,30 @@ impl Track {
 
     /// From a spot in a berth over `course` to the spot in the next one.
     pub fn on_a_course(route: &Route, course: &Course, seats: [Point; 2]) -> Self {
-        let last = course.passages.len() - 1;
-        let seat = |end: usize, lies_m: f32, right_m: f32| Place {
-            along_m: course.seats_along_m[end],
-            lies_m,
-            right_m,
-            at: seats[end],
+        let ends_m = [0.0, route.length_m()];
+        // `ahead_m` past the place at one end of the route, straight on from it.
+        let from_seat = |end: usize, ahead_m: f32| {
+            let [east, south] = seats[end];
+            let (middle, [to_east, to_south]) = route.at(ends_m[end], 0.0);
+            Place {
+                along_m: course.seats_along_m[end] + ahead_m,
+                lies_m: ends_m[end] + ahead_m,
+                right_m: (south - middle[1]) * to_east - (east - middle[0]) * to_south,
+                at: [east + to_east * ahead_m, south + to_south * ahead_m],
+            }
         };
+        let [out_m, in_m] = course.straight_m;
         let over_the_lanes = course.passages.iter().map(|passage| Place {
             along_m: passage.along_m,
             lies_m: passage.lies_m,
             right_m: passage.right_m,
             at: route.at(passage.lies_m, passage.right_m).0,
         });
-        let places = [seat(0, 0.0, course.passages[0].right_m)]
-            .into_iter()
+        let places = iter::once(from_seat(0, 0.0))
+            .chain((out_m > 0.0).then(|| from_seat(0, out_m)))
             .chain(over_the_lanes)
-            .chain([seat(1, route.length_m(), course.passages[last].right_m)]);
+            .chain((in_m > 0.0).then(|| from_seat(1, -in_m)))
+            .chain([from_seat(1, 0.0)]);
         Self::through(route, places.collect())
     }
 
