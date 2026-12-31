@@ -1592,27 +1592,52 @@ def levelled_stand(node, shape, kind, label):
     return tuple(node["translation"]), turn_upright(rotation, label)
 
 
+# The doors at the foot of the two lantern towers. The tower's own arch is their frame.
+ARCH_DOORS = frozenset({"077", "078"})
+HINGE = 2.23, 0.79, 0.16  # A leaf's pivot in its frame: to the side, over the sill, and forward.
+
+
 def require_hinges(stands, sizes):
-    """Every movable door has two panels, each on the pivot of its own stone frame."""
+    """Every movable door has two panels: each on the pivot of its own stone frame, or, in the arch
+    of a tower, both as far apart as on a frame."""
     def places(shape):
         return {place for name, place in stands if name == shape}
 
-    left, right = places("door-left"), places("door-right")
+    left, right, framed = map(places, ("door-left", "door-right", "great-door"))
     if not left and not right:
         return  # The earlier cities have a single rigid mesh for the frame and leaves.
-    require(left == right == places("great-door"), "the frames do not all have paired leaves")
-    for place in sorted(left):
-        frame = "great-door", place
-        (east, up, south), angle = stands[frame]
-        scale, *_ = sizes[frame]
-        c, s = math.cos(angle), math.sin(angle)
-        for side, x in (("door-left", -2.23), ("door-right", 2.23)):
-            leaf = side, place
-            pivot, turn = stands[leaf]
-            expected = (east + scale * (x * c + .16 * s), up + scale * .79,
-                        south + scale * (.16 * c - x * s))
-            require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
-                    and sizes[leaf] == sizes[frame], f"{side}-{place}: hinge off its frame")
+    require(left == right and left in (framed, framed | ARCH_DOORS) and not framed & ARCH_DOORS,
+            "the frames do not all have paired leaves")
+    for place in sorted(framed):
+        require_leaves_on_frame(place, stands, sizes)
+    for place in sorted(left - framed):
+        require_leaves_meet(place, stands, sizes)
+
+
+def require_leaves_on_frame(place, stands, sizes):
+    frame = "great-door", place
+    (east, up, south), angle = stands[frame]
+    scale, *_ = sizes[frame]
+    side, rise, ahead = HINGE
+    c, s = math.cos(angle), math.sin(angle)
+    for shape, x in (("door-left", -side), ("door-right", side)):
+        leaf = shape, place
+        pivot, turn = stands[leaf]
+        expected = (east + scale * (x * c + ahead * s), up + scale * rise,
+                    south + scale * (ahead * c - x * s))
+        require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
+                and sizes[leaf] == sizes[frame], f"{shape}-{place}: hinge off its frame")
+
+
+def require_leaves_meet(place, stands, sizes):
+    """The two leaves of a door without a frame are of one size and turn, and meet in the middle."""
+    left, right = ("door-left", place), ("door-right", place)
+    ((east, up, south), angle), (pivot, turn) = stands[left], stands[right]
+    scale, *_ = sizes[left]
+    width = 2 * HINGE[0] * scale
+    expected = east + width * math.cos(angle), up, south - width * math.sin(angle)
+    require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
+            and sizes[left] == sizes[right], f"door {place}: its two leaves do not meet")
 
 
 def levelled_pieces(doc, kind):
