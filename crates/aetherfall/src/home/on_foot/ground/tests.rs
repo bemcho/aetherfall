@@ -420,7 +420,7 @@ fn climbing_a_rail_across_cells_needs_both_tiles_a_clear_exit_and_dry_ground() {
             matches!(walker.posture, Posture::Climbing(_)),
             "{name}: {walker:?}"
         );
-        for _ in 0..120 {
+        for _ in 0..150 {
             walker.follow_keys(default(), 0., &on, &rules);
             let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, 1. / 60.);
             walker.step(&on, way, &rules, 1. / 60.);

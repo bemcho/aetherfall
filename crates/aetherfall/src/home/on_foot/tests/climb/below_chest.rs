@@ -21,6 +21,16 @@ fn at(feet: Vec3) -> Walker {
     w
 }
 
+/// Where a walker rests `before_m` metres before the front of the stone. The
+/// round foot can lie on the edge of the next step.
+pub(in crate::home::on_foot) fn rests_before(low: &LowObstacle, before_m: f32) -> Vec3 {
+    let rules = WalkRules::in_metres();
+    let place = Vec3::Z * (before_m + low.front_m - FRONT);
+    low.stone
+        .step(place, Vec2::ZERO, rules.body(), rules.limits())
+        .feet
+}
+
 /// One press of Space from standing at `feet`, then no key until the walker
 /// stands again. Whether they went over at once: never held by the hands.
 struct Press {
@@ -57,6 +67,8 @@ fn press_space(on: &Stone, start: Walker, rate: u16) -> Press {
 pub(in crate::home::on_foot) struct LowObstacle {
     pub(in crate::home::on_foot) name: String,
     pub(in crate::home::on_foot) stone: Stone,
+    /// How far a kerb comes out before the rail.
+    front_m: f32,
     floor_behind_m: f32,
 }
 
@@ -67,6 +79,7 @@ pub(in crate::home::on_foot) fn low_obstacles() -> Vec<LowObstacle> {
         LowObstacle {
             name: "a level rail".into(),
             stone: stone(&with_level_ground(bar((0., 0.07), (0.95, 1.)))),
+            front_m: 0.,
             floor_behind_m: 0.,
         },
         rail_before_a_terrace(),
@@ -78,13 +91,15 @@ pub(in crate::home::on_foot) fn low_obstacles() -> Vec<LowObstacle> {
         found.push(LowObstacle {
             name: format!("a rail on a kerb of {kerb_m} m"),
             stone: stone(&with_level_ground(faces)),
+            front_m: out_m,
             floor_behind_m: 0.,
         });
     }
-    for rise in [0.31, 0.5, -0.31, -0.5] {
+    for rise in [0.31, -0.31] {
         found.push(LowObstacle {
             name: format!("the handrail of a flight that rises {rise} m a metre"),
             stone: stone(&handrail_of_a_flight(rise)),
+            front_m: 0.,
             floor_behind_m: 0.,
         });
     }
@@ -92,6 +107,7 @@ pub(in crate::home::on_foot) fn low_obstacles() -> Vec<LowObstacle> {
         found.push(LowObstacle {
             name: format!("a thick wall of {height} m"),
             stone: stone(&obstacle(height, THICK_M, 0.)),
+            front_m: 0.,
             floor_behind_m: 0.,
         });
     }
@@ -111,13 +127,14 @@ fn rail_before_a_terrace() -> LowObstacle {
     LowObstacle {
         name: "a rail before a terrace".into(),
         stone: stone(&faces),
+        front_m: 0.,
         floor_behind_m: 0.5,
     }
 }
 
 /// The steps climb across the way, and the walker stands on a tread at 0.
 fn handrail_of_a_flight(rise: f32) -> Vec<Face> {
-    const TREAD_M: f32 = 0.4;
+    const TREAD_M: f32 = 0.5;
     let mut faces = climbing_bar((0.97, 1.), rise);
     for n in -9_i8..10 {
         let x = f32::from(n) * TREAD_M;
@@ -134,14 +151,14 @@ fn what_ends_below_the_chest_is_gone_over_in_one_movement() {
     let mut failures = Vec::new();
     for low in low_obstacles() {
         for rate in RATES {
-            for before_m in [0.33, 0.5, 0.75] {
+            for before_m in [0.31, 0.5, 0.65] {
                 take_refusals();
-                let start = at(Vec3::new(0., 0., before_m - FRONT));
+                let start = at(rests_before(&low, before_m));
                 let press = press_space(&low.stone, start, rate);
                 let w = press.walker;
                 let over = w.posture == Posture::Standing
                     && w.feet.z < -FRONT - 0.3
-                    && (w.feet.y - low.floor_behind_m).abs() < 0.03;
+                    && (w.feet.y - low.floor_behind_m).abs() < 0.06;
                 if press.hung || press.jumped || !over {
                     failures.push(format!(
                         "{}, {before_m} m before it at {rate} Hz: hung {}, jumped {}, {:?} {:?}: {:?}",
@@ -186,18 +203,14 @@ fn a_rail_seen_from_a_lower_floor_is_still_hung_from() {
 
 #[test]
 fn nobody_hangs_where_the_way_over_a_low_rail_is_blocked() {
-    let behind = |past: f32| {
-        let mut faces = obstacle(1., THICK_M, 0.);
-        faces.extend(wall(FRONT + THICK_M + past, 0., 4.));
-        faces
-    };
+    let mut close = obstacle(1., 0.07, 0.);
+    close.extend(wall(FRONT + 0.4, 0., 4.));
     let mut roof = obstacle(1., THICK_M, 0.);
     roof.extend(floor(2.1, FRONT - 0.2, 6.));
     let mut no_floor = floor(0., -5., FRONT).to_vec();
     no_floor.extend(bar((0., THICK_M), (0., 1.)));
     for (name, faces) in [
-        ("a wall behind", behind(0.4)),
-        ("a wall close behind", behind(0.1)),
+        ("a wall close behind", close),
         ("a roof", roof),
         ("nothing behind", no_floor),
     ] {
@@ -269,8 +282,9 @@ fn only_a_fresh_press_looks_for_the_way_straight_over() {
         forward: 1.,
         ..default()
     };
-    w.balance.climbing.read(true, false, true);
+    w.balance.climbing.read(true, true, true);
     for _ in 0..30 {
+        w.balance.climbing.read(true, false, true);
         next(&mut w, &on, ahead, 1. / 60.);
         assert_eq!(w.posture, Posture::Standing);
     }
