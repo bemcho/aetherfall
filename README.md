@@ -53,8 +53,10 @@ downloaded. Options of the game can follow, for example `sh aether.sh --rock-cit
 | `sh aether.sh` | `powershell -ExecutionPolicy Bypass -File aether.ps1` |
 
 On Linux the installer also puts Aetherfall into the menu of applications, as
-`~/.local/share/applications/aetherfall.desktop`. The taskbar takes the game's icon from
-there. Each installation writes that file anew. Delete it to take the game out of the menu.
+`~/.local/share/applications/aetherfall.desktop`, and a shortcut `aetherfall.desktop` on
+the desktop. The taskbar takes the game's icon from the menu's file. Each installation
+writes both files anew. Delete them to take the game out of the menu and off the desktop.
+On Windows it puts a shortcut `Aetherfall` into the Start menu and on the desktop.
 
 `--yes` installs missing tools without asking; the script still asks before it
 deletes. `--into FOLDER` says where to put the game, for example
@@ -308,6 +310,10 @@ belong to another city. It looks for each of the two in this order: the place th
 beside the `city` folder that it uses, then in `walk` in the
 [data folder](#the-city-files). With neither the game says so and stays as it is.
 Starts with `--bot`, `--paused-start`, `--home-replay` or a battle flag have no walk.
+
+The first walk prepares a smaller render mesh for the surveyor. Later launches
+reuse its index and vertex order from `cache/surveyor.bin` in the data folder.
+The game rebuilds this file if it is missing, damaged or out of date.
 
 Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with the
 player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at

@@ -3,13 +3,9 @@
 //! clearance or slope, so another planting can reuse only the checked parts.
 //! Fixed filenames bound disk use. Losing a file only costs a rebuild.
 
-use std::{
-    fs::{self, File},
-    io::{self, Read as _, Write as _},
-    path::PathBuf,
-    time::Instant,
-};
+use std::{io, path::PathBuf, time::Instant};
 
+use crate::home::cache_file;
 use bevy::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -23,15 +19,7 @@ const VERSION: &[u8] = b"aetherfall-camera-map-v2";
 /// 256 columns, with a tag and at most three heights per cell.
 const MAX_BYTES: usize = MOST_CELLS * 4 + MOST_CELLS / 256 * 13 + 128;
 
-pub(super) fn folder(server: &AssetServer) -> Option<PathBuf> {
-    // A hot-reloaded model can differ from its launch digest. Tests supply a private folder.
-    if cfg!(test) || server.watching_for_changes() {
-        return None;
-    }
-    gt_settings::data_folder(crate::GAME_ID)
-        .ok()
-        .map(|dir| dir.join("cache"))
-}
+pub(super) use crate::home::cache_file::folder;
 
 pub(super) fn matches_file(part: &PartFile, bytes: &[u8]) -> bool {
     part.digest
@@ -114,18 +102,9 @@ impl Entry {
     }
 
     pub(super) fn load(&self, started: Instant) -> Option<Read> {
-        let file = File::open(&self.path).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(meta.len() as usize);
-        file.take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        let (checksum, payload) = bytes.split_first_chunk::<32>()?;
-        let mut input = Input(payload);
-        if input.take::<32>()? != self.key || Sha256::digest(payload)[..] != checksum[..] {
+        let payload = cache_file::read(&self.path, MAX_BYTES)?;
+        let mut input = Input(&payload);
+        if input.take::<32>()? != self.key {
             return None;
         }
         let triangles = usize::try_from(u64::from_le_bytes(input.take()?)).ok()?;
@@ -182,34 +161,7 @@ impl Entry {
         for height in &map.heights {
             payload.extend(height.to_le_bytes());
         }
-        // A killed writer releases the lock. Its unfinished file can be discarded
-        // by the next writer, while concurrent readers still see a complete map.
-        let folder = self.path.parent().expect("a file inside the cache folder");
-        fs::create_dir_all(folder)?;
-        let lock = File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(folder.join("camera.lock"))?;
-        lock.try_lock()?;
-        let temp = folder.join("camera.tmp");
-        if let Err(error) = fs::remove_file(&temp)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error);
-        }
-        let mut file = File::create_new(&temp)?;
-        let write = || {
-            file.write_all(&Sha256::digest(&payload))?;
-            file.write_all(&payload)?;
-            drop(file);
-            fs::rename(&temp, &self.path)
-        };
-        let result = write();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
+        cache_file::store(&self.path, "camera", &payload)
     }
 }
 
@@ -261,6 +213,7 @@ mod tests {
         home::cover_map::{CoverMap, Crown},
         tests::Scratch,
     };
+    use std::fs::{self, File};
 
     fn landscape() -> Scenery {
         Scenery {
