@@ -28,6 +28,7 @@ pub(in crate::home) enum GameTabRow {
     CityClouds,
     StoneGrain,
     LanternLight,
+    NextStep,
 }
 
 /// Puts the places in their order. Call it once for an app.
@@ -51,6 +52,7 @@ pub(super) fn set_the_order(app: &mut App) {
             GameTabRow::CityClouds,
             GameTabRow::StoneGrain,
             GameTabRow::LanternLight,
+            GameTabRow::NextStep,
         )
             .chain(),
     )
@@ -180,6 +182,7 @@ mod tests {
                 "Clouds over the city",
                 "Fine stone grain",
                 "Lantern light",
+                "Next step",
                 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
                 "Climbing",
             ]

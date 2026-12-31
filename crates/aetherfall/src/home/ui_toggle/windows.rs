@@ -791,6 +791,7 @@ mod tests {
             hud_model::{Alert, AlertKind},
             layout::Place,
             library::{OpenLibrary, fixtures::mount_library, question_homes::at_the_trial},
+            month_window::{OpenTheMonth, add_month_window},
             news::{
                 self,
                 fixtures::{WORLD_FIXTURE_IDS, staged_cache},
@@ -826,12 +827,13 @@ mod tests {
     }
 
     /// Homes that open every window between them.
-    const HOMES: [fn(Controls) -> App; 5] = [
+    const HOMES: [fn(Controls) -> App; 6] = [
         after_the_say,
         at_the_tender,
         with_the_leads,
         with_the_free_use,
         at_the_science_bench,
+        with_the_month,
     ];
 
     fn after_the_say(controls: Controls) -> App {
@@ -871,6 +873,16 @@ mod tests {
 
     fn with_the_free_use(controls: Controls) -> App {
         home_on_screen(free_use_sim(), controls).0
+    }
+
+    fn with_the_month(controls: Controls) -> App {
+        let (mut app, _) = home_on_screen(staged_at(dusk_of(10) + 1), |app| {
+            add_month_window(app);
+            controls(app);
+        });
+        app.world_mut().trigger(OpenTheMonth);
+        settle(&mut app);
+        app
     }
 
     /// Live Home with the Science Bench that F8 opens.

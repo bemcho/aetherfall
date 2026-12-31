@@ -93,6 +93,8 @@ mod scene;
 pub(crate) mod script;
 mod sounds;
 mod sun_shadows;
+#[cfg(test)]
+mod table_fixture;
 pub mod text;
 mod time_buttons;
 pub(crate) mod tooltips;
@@ -118,6 +120,8 @@ mod hud_model;
 mod input;
 mod kite;
 mod library;
+mod month_window;
+pub(crate) use month_window::MonthInView;
 mod month_words;
 pub(crate) mod nature;
 #[allow(
@@ -127,6 +131,7 @@ pub(crate) mod nature;
 mod news;
 mod news_fetch;
 mod news_panel;
+mod next_step_line;
 mod next_step_words;
 
 #[cfg(test)]
@@ -300,6 +305,8 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
         light::add_light(app);
         hud::add_hud(app);
         time_buttons::add_time_buttons(app);
+        month_window::add_month_window(app);
+        next_step_line::add_next_step_line(app);
         if flags.offers_walk() {
             on_foot::add(app);
         }
@@ -310,6 +317,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
             driver::register_slots(app, flags);
         }
     }
+    next_step_line::add_row(app);
     picture::add(app, flags);
     app.insert_resource(mode)
         .add_systems(OnEnter(AppState::Home), spawn_home)

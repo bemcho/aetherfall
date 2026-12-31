@@ -876,6 +876,9 @@
     "month.part.event.the-long-night": (text: "lamp oil", draft: true, source: "owner 31/12/2026, The Month"),
 
     // The hint line under the date: what to do next, why, and what it costs an Aim.
+    "next_step.label": (text: "Next step", draft: true, source: "owner 31/12/2026, next step"),
+    "next_step.on": (text: "On", draft: true, source: "owner 31/12/2026, next step"),
+    "next_step.off": (text: "Off", draft: true, source: "owner 31/12/2026, next step"),
     "next.label": (text: "Next:", draft: true, source: "owner 31/12/2026, next step"),
     "next.work": (text: "Put {bench} to work: {job}, {price}.", draft: true, source: "owner 31/12/2026, next step"),
     "next.work_again": (text: "Put {bench} back to work: {job}, {price}.", draft: true, source: "owner 31/12/2026, next step"),

@@ -1809,7 +1809,7 @@ mod tests {
 
     // The full list includes the On foot heading and the final Reset button.
     const CONTROL_ROWS: usize =
-        30 + cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))) as usize;
+        32 + cfg!(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))) as usize;
 
     fn assert_page(app: &mut App, tab: &str, size: UVec2, inset: f32, gap: f32) -> f32 {
         assert_selected_tab(app, tab);

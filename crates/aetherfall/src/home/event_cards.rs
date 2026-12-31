@@ -10,6 +10,8 @@
 //! unless the filing toast, the tree wall or the news digest is in the way. Then it tries the foot
 //! of the screen. If neither place fits, it stays out of sight until there is room.
 
+use std::ops::RangeInclusive;
+
 use af_home::{
     command::{HomeAction, Prompt},
     events::{self, ScriptedEvent},
@@ -29,6 +31,7 @@ use super::{
     driver::{HomeGame, HomeLook},
     hud_alerts::AlertButton,
     news_panel::NewsPanel,
+    next_step_line::HintRoom,
     text::{ChoiceRow, HomeText, event_body, event_rows, event_title},
     tree_wall::TREE_WALL_WINDOW,
     ui_toggle::home_ui_shown,
@@ -342,6 +345,7 @@ fn keep_the_echo_line_clear(
     toasts_and_digests: ToastsAndDigests,
     windows: Query<(&Draggable, Face)>,
     alerts: Query<Face, With<AlertButton>>,
+    hint: Option<Res<HintRoom>>,
     mut lines: EchoLines,
 ) {
     let tree_walls = windows
@@ -358,9 +362,10 @@ fn keep_the_echo_line_clear(
         .filter_map(rect_if_seen)
         .map(|alert| alert.min.y)
         .fold(f32::INFINITY, f32::min);
+    let own_top = ECHO_TOP_PX + hint.map_or(0., |room| room.0);
     for (measured, centre, screen, mut node, mut visibility) in &mut lines {
         let foot = (screen.logical_size().y - ECHO_FOOT_PX).min(alerts_top - PANEL_MARGIN_PX);
-        let top = clear_top(ui_rect(measured, centre), foot, &in_the_way);
+        let top = clear_top(ui_rect(measured, centre), own_top..=foot, &in_the_way);
         if let Some(top) = top.map(Val::Px)
             && node.top != top
         {
@@ -379,14 +384,15 @@ fn rect_if_seen(
     seen.get().then(|| ui_rect(node, centre))
 }
 
-/// The top of the first place where `line` covers nothing in its way: its own, or the one that ends
-/// at `foot`.
-fn clear_top(line: Rect, foot: f32, in_the_way: &[Rect]) -> Option<f32> {
+/// The top of the first place in `room` where `line` covers nothing in its way: its own, at the start
+/// of the room, or the one at the end.
+fn clear_top(line: Rect, room: RangeInclusive<f32>, in_the_way: &[Rect]) -> Option<f32> {
     let height = line.height();
-    [ECHO_TOP_PX, foot - height].into_iter().find(|&top| {
+    let (own_top, foot) = room.into_inner();
+    [own_top, foot - height].into_iter().find(|&top| {
         let place = Rect::new(line.min.x, top, line.max.x, top + height);
         let is_clear = |panel: &Rect| place.intersect(*panel).is_empty();
-        top >= ECHO_TOP_PX && in_the_way.iter().all(is_clear)
+        top >= own_top && in_the_way.iter().all(is_clear)
     })
 }
 
@@ -1315,8 +1321,8 @@ mod tests {
     fn the_echo_line_never_goes_up_into_the_top_row() {
         let line = Rect::new(400.0, 112.0, 880.0, 182.0);
         let wall = Rect::new(150.0, 112.0, 1130.0, 255.0);
-        assert_eq!(clear_top(line, 350.0, &[]), Some(ECHO_TOP_PX));
-        assert_eq!(clear_top(line, 350.0, &[wall]), Some(280.0));
-        assert_eq!(clear_top(line, 90.0, &[wall]), None);
+        assert_eq!(clear_top(line, ECHO_TOP_PX..=350.0, &[]), Some(ECHO_TOP_PX));
+        assert_eq!(clear_top(line, ECHO_TOP_PX..=350.0, &[wall]), Some(280.0));
+        assert_eq!(clear_top(line, ECHO_TOP_PX..=90.0, &[wall]), None);
     }
 }

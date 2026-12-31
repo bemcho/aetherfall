@@ -49,6 +49,8 @@ use super::{
     input::PreviousSpeed,
     kite::KiteLifetime,
     layout::TableLayout,
+    month_window::MonthView,
+    next_step_line::Hint,
     pick::HomeSelection,
     save_folder, save_on_disk,
     save_slot::{
@@ -740,6 +742,8 @@ fn forget_the_old_month(world: &mut World) {
     reset::<FlyQueue>(world);
     reset::<PreviousSpeed>(world);
     reset::<FreeUseLater>(world);
+    reset::<MonthView>(world);
+    reset::<Hint>(world);
 }
 
 fn reset<R: Resource<Mutability = Mutable> + Default>(world: &mut World) {

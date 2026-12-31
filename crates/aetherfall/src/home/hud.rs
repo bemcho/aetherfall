@@ -31,6 +31,7 @@ use super::{
     hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
     layout::{Place, TableLayout},
     library::OpenLibrary,
+    month_window::OpenTheMonth,
     pick::HomeSelection,
     refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name, month_begins_lines},
@@ -45,7 +46,7 @@ use crate::{
         ACTION_GAP_PX, ACTION_HEIGHT_PX, DIALOG_INSET_PX, DISABLED_TEXT, FOCUS_RING_PX, FirstLine,
         RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec, surface,
     },
-    widgets::{self, Corner, Draggable, MODAL_LAYER, WindowHeader},
+    widgets::{self, Corner, Draggable, Dragged, MODAL_LAYER, WindowHeader},
 };
 
 pub(super) const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
@@ -253,6 +254,10 @@ struct StackBar;
 /// The Docket strip's panel.
 #[derive(Component)]
 struct DocketPanel;
+
+/// The Docket's name, which opens The Month.
+#[derive(Component)]
+pub(super) struct DocketTitle;
 
 /// The Docket strip's `n days` header.
 #[derive(Component)]
@@ -831,22 +836,27 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         ))
         .id();
     commands.entity(panel).with_children(|body| {
-        body.spawn((
-            HomeHud,
-            WindowHeader,
-            widgets::row(),
-            children![
-                (
-                    HomeHud,
-                    widgets::label(
-                        theme,
-                        text.line("docket.title"),
-                        widgets::TEXT_PX,
-                        UiFont::Heading,
-                        UiTheme::PRIMARY_TEXT
-                    )
-                ),
-                (
+        body.spawn((HomeHud, WindowHeader, widgets::row()))
+            .with_children(|header| {
+                header
+                    .spawn((
+                        HomeHud,
+                        DocketTitle,
+                        widgets::label(
+                            theme,
+                            text.line("docket.title"),
+                            widgets::TEXT_PX,
+                            UiFont::Heading,
+                            UiTheme::PRIMARY_TEXT,
+                        ),
+                    ))
+                    // It takes the click and leaves the press to the header, which drags the window.
+                    .insert(Pickable {
+                        should_block_lower: false,
+                        is_hoverable: true,
+                    })
+                    .observe(open_the_month_on_click);
+                header.spawn((
                     HomeHud,
                     DocketDays,
                     widgets::label(
@@ -854,13 +864,23 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
                         "",
                         widgets::SMALL_TEXT_PX,
                         UiFont::Mono,
-                        UiTheme::SECONDARY_TEXT
-                    )
-                ),
-            ],
-        ));
+                        UiTheme::SECONDARY_TEXT,
+                    ),
+                ));
+            });
         body.spawn((HomeHud, DocketRows, widgets::column()));
     });
+}
+
+/// The click that ends a drag of the Docket opens nothing.
+fn open_the_month_on_click(
+    click: On<PointerClick>,
+    dragged: Query<(), With<Dragged>>,
+    mut commands: Commands,
+) {
+    if click.button == PointerButton::Primary && dragged.is_empty() {
+        commands.trigger(OpenTheMonth);
+    }
 }
 
 fn spawn_stack(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
