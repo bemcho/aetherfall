@@ -394,6 +394,15 @@ fn proven_areas(
     let mut proven = Vec::with_capacity(plans.len());
     let mut refusal = None;
     for (index, plan) in plans.iter().enumerate() {
+        if let Some(host) = &plan.lives_with {
+            proven.push(Area {
+                name: plan.name.clone(),
+                people: Some(plan.people),
+                streets: None,
+                lives_with: plans.iter().position(|other| other.name == *host),
+            });
+            continue;
+        }
         let benches = areas::benches_of(index, plans, &all_benches);
         let streets = match area_streets(table, grid, plan, room, &benches) {
             Ok(streets) => Some(streets),
@@ -407,6 +416,7 @@ fn proven_areas(
             name: plan.name.clone(),
             people: Some(plan.people),
             streets,
+            lives_with: None,
         });
     }
     match refusal {

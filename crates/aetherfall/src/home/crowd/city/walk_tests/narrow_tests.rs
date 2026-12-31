@@ -238,3 +238,91 @@ fn ten_minutes_of_every_shipped_area_come_out_the_same_again() {
     }
     assert_eq!(once, again);
 }
+
+/// Where somebody of a linked area is: on its own wide ways or at the far end of the link.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Own,
+    Far,
+}
+
+/// The ends of the narrow ways of `plan` that lie on no other of its ways.
+fn far_ends(plan: &AreaPlan) -> Vec<Point> {
+    let ways: Vec<[Point; 2]> = plan.ways().map(|way| way.run.map(map_point)).collect();
+    let narrow = plan.narrow_runs.iter().flat_map(|narrow| narrow.run);
+    let meets = |end: Point| {
+        ways.iter()
+            .filter(|way| off_path_m(*way, end) == 0.0)
+            .count()
+    };
+    narrow
+        .map(map_point)
+        .filter(|&end| meets(end) == 1)
+        .collect()
+}
+
+fn side_of_the_link(plan: &AreaPlan, far: &[Point], at: Point) -> Option<Side> {
+    /// Who waits at a dead end stands no farther from it than this.
+    const AT_THE_END_M: f32 = 15.0;
+    let is_far = far.iter().any(|&end| distance(end, at) < AT_THE_END_M);
+    let mut wide = plan.runs.iter().map(|run| run.map(map_point));
+    let is_own = wide.any(|way| off_path_m(&way, at) < plan.half_width_m());
+    match (is_far, is_own) {
+        (true, _) => Some(Side::Far),
+        (_, true) => Some(Side::Own),
+        _ => None,
+    }
+}
+
+/// An hour of every shipped area with a link: people go over it, and they come back.
+#[test]
+fn people_use_every_shipped_link_in_both_directions() {
+    let Some(table) = installed_table() else {
+        return;
+    };
+    let residents = ResidentRules::shipped();
+    let mut life = StreetLife::on(&table, areas_on(&table), &residents).expect("people");
+    let linked: BTreeMap<String, (AreaPlan, Vec<Point>)> = areas::shipped()
+        .into_iter()
+        .filter(|plan| !plan.narrow_runs.is_empty())
+        .map(|plan| {
+            let far = far_ends(&plan);
+            (plan.name.clone(), (plan, far))
+        })
+        .collect();
+    let people = life.walkers().filter(|walker| walker.role != Role::Dog);
+    let people: Vec<(WalkerId, String)> = people
+        .map(|walker| (walker.id, life.area_of(walker.id).to_owned()))
+        .filter(|(_, area)| linked.contains_key(area))
+        .collect();
+    let mut sides: BTreeMap<WalkerId, Side> = BTreeMap::new();
+    // By area who went to the far end and who came from it, once for each time.
+    let mut crossings: BTreeMap<&str, [Vec<WalkerId>; 2]> = BTreeMap::new();
+    for second in 0..=3_600_u16 {
+        let clock_s = f32::from(second);
+        life.advance(clock_s);
+        for (id, area) in &people {
+            let (plan, far) = &linked[area];
+            let Some(side) = side_of_the_link(plan, far, life.moment(*id, clock_s).at) else {
+                continue;
+            };
+            if sides.insert(*id, side).is_some_and(|before| before != side) {
+                let [there, back] = crossings.entry(area).or_default();
+                let list = if side == Side::Far { there } else { back };
+                list.push(*id);
+            }
+        }
+    }
+    for name in linked.keys() {
+        let [there, back] = crossings.get(name.as_str()).cloned().unwrap_or_default();
+        let different = |ids: &[WalkerId]| ids.iter().collect::<BTreeSet<_>>().len();
+        say(&format!(
+            "the link of {name} in an hour: {} people go there {} times, {} come back {} times",
+            different(&there),
+            there.len(),
+            different(&back),
+            back.len()
+        ));
+        assert!(!there.is_empty() && !back.is_empty(), "{name}");
+    }
+}

@@ -468,6 +468,71 @@ class StoneTests(unittest.TestCase):
             ways.find_ways(level_land(40, 40), [], (area,))
 
 
+class LinkTests(unittest.TestCase):
+    """A meadow of full width in the north of a stone floor, and a narrow way south from it."""
+
+    LINK = ((32, 12), (32, 56))
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def found(self, link=LINK, posts=()):
+        faces = {
+            (east, south): floor(east * TILE, south * TILE, (east + 1) * TILE, (south + 1) * TILE)
+            for east in (0, 1)
+            for south in (0, 1)
+        }
+        for east, south in posts:
+            tile = east // TILE, south // TILE
+            faces[tile] += wall((east + 0.5, south), (east + 0.5, south + 1))
+        stone = write_tiles(self.folder, faces)
+        links = ((link, ways.Width(2)),)
+        meadow = ways.Area("the meadow", 2, (0, 0, 63, 24), links=links)
+        guests = ways.Area("the lane", 1, lives_with="the meadow")
+        with patch.object(ways, "net_in", lambda site, area: [ways.Line(0, 12, 12, 52)]):
+            return ways.find_ways(level_land(64, 64), [], (meadow, guests), stone)
+
+    def test_a_link_is_written_as_a_narrow_way_of_its_area(self):
+        meadow, lane = self.found(posts=[(37, 40)])
+        self.assertEqual(meadow.links, [(self.LINK, ways.Width(2))])
+        self.assertEqual((lane.runs, lane.links, lane.in_the_way), ([], [], []))
+        things = [(one.east, one.south) for one in meadow.in_the_way]
+        self.assertTrue(any(abs(e - 37.5) < 1 and abs(s - 40.5) < 1 for e, s in things), things)
+        source = self.folder / "heights.bin"
+        source.write_bytes(b"")
+        meadow_text, lane_text = ways.streets_ron([meadow, lane], [source]).split(
+            'name: "the lane"'
+        )
+        self.assertIn("(run: ((32, 12), (32, 56)), half_width: 2),", meadow_text)
+        self.assertIn('lives_with: Some("the meadow"),', lane_text)
+        self.assertNotIn("runs: [", lane_text)
+
+    def test_a_link_that_stone_stands_in_is_an_error(self):
+        with self.assertRaisesRegex(ways.CannotFindWays, "the meadow: a link is not free at 32, 37"):
+            self.found(posts=[(32, 40)])
+
+    def test_a_link_that_ends_where_nobody_can_wait_is_an_error(self):
+        with self.assertRaisesRegex(ways.CannotFindWays, "the meadow.*nobody can wait"):
+            self.found(posts=[(28, 60), (36, 60), (32, 62), (26, 50), (38, 50), (26, 56), (38, 56)])
+
+    def test_stone_in_the_areas_own_ways_is_not_named_for_a_link(self):
+        # The game refuses an area with a thing in its way, and those ways are not found on stone.
+        meadow, _ = self.found(posts=[(27, 9)])
+        for one in meadow.in_the_way:
+            self.assertFalse(12 <= one.east <= 52 and abs(one.south - 12) < 5 + one.radius, one)
+
+    def test_a_link_keeps_the_areas_apart_like_any_way(self):
+        def of(name, runs, links=()):
+            return ways.AreaWays(ways.Area(name, 1), runs, [], (2, 0), list(links))
+
+        link = ((10, 0), (10, 30)), ways.Width(2)
+        one = of("one", [((0, 0), (20, 0))], [link])
+        with self.assertRaisesRegex(ways.CannotFindWays, "one and other are too near"):
+            ways.keep_apart([one, of("other", [((0, 50), (20, 50))])])
+
+
 class GameSiteTests(unittest.TestCase):
     PLACE = ways.Place((30, 30), (30, 39), ways.PARTY_REACH)
 

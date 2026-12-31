@@ -15,6 +15,11 @@ ways then also keep off the cells that the walking tiles show without a free flo
 water. Its places are judged to the cell as berths.rs judges them (`GameSite`), and the stone
 beside its ways is written with the other things.
 
+An area may be linked to the ways of a neighbour (`links`). A link is laid by hand, narrower than
+the area's own ways, and checked on the real stone: a cell that is not free, or an end where nobody
+can wait, is an error. The people of the neighbour then live with the area (`lives_with`). They
+keep their line in AREAS, and with it their numbers, so nobody of the other areas changes.
+
 A way is a straight run over whole map cells, east or south. Every cell of it has ground without a
 step for WAY_CELLS to each side and nothing in the way. In the way are furniture, playgrounds and
 each plant that reaches between a person's shin and the top of their head. Lower plants are walked
@@ -143,6 +148,7 @@ class Width:
 
 
 FULL = Width()
+Link = tuple[Run, Width]
 
 
 @dataclass(frozen=True)
@@ -158,6 +164,10 @@ class Area:
     # Whether its ways also keep off what only the walking tiles know: posts, lamps and walls that
     # the walk map has as ground.
     on_stone: bool = False
+    # Narrower ways to a neighbour, laid by hand and checked on the real stone.
+    links: tuple[Link, ...] = ()
+    # The area before this one whose ways its people walk. They have none of their own.
+    lives_with: str | None = None
 
 
 # The free square reaches from about east -54 to 60 and south 46 to 126. One run crosses it north to
@@ -1134,8 +1144,13 @@ class AreaWays:
     area: Area
     runs: list[Run]
     in_the_way: list[Circle]
-    # For parties and for people alone; not counted for ways laid by hand.
+    # For parties and for people alone, on the ways found here; not counted for those laid by hand.
     places: tuple[int, int] | None
+    links: list[Link] = field(default_factory=list)
+
+    @property
+    def all_runs(self) -> list[Run]:
+        return [*self.runs, *(run for run, _ in self.links)]
 
 
 def find_ways(
@@ -1148,7 +1163,7 @@ def find_ways(
     sites: dict[Width, Site] = {}
     found = []
     for area in areas:
-        if area.laid:
+        if area.laid or area.lives_with:
             found.append(AreaWays(area, list(area.laid), [], None))
             continue
         if area.on_stone:
@@ -1157,7 +1172,8 @@ def find_ways(
             if area.width not in sites:
                 sites[area.width] = Site.of(ground, circles, area.width)
             site, stone_things = sites[area.width], []
-        found.append(area_ways(site, area, circles + stone_things))
+        own = area_ways(site, area, circles + stone_things)
+        found.append(with_links(own, ground, circles, stone) if area.links else own)
     keep_apart(found)
     return found
 
@@ -1166,7 +1182,7 @@ def keep_apart(found: list[AreaWays]) -> None:
     """The game refuses the whole file when people of two areas could meet."""
     for index, ways in enumerate(found):
         for before in found[:index]:
-            pairs = itertools.product(ways.runs, before.runs)
+            pairs = itertools.product(ways.all_runs, before.all_runs)
             if any(gap(one, other) < LEAST_BETWEEN_AREAS for one, other in pairs):
                 raise CannotFindWays(f"{before.area.name} and {ways.area.name} are too near")
 
@@ -1210,6 +1226,57 @@ def area_ways(site: Site, area: Area, things: list[Circle]) -> AreaWays:
     return AreaWays(area, runs, without_covered(near), places)
 
 
+def with_links(
+    own: AreaWays, ground: Ground, circles: list[Circle], stone: Stone | None
+) -> AreaWays:
+    """The area's ways with its links, and with what stands beside those."""
+    area = own.area
+    lines = [line_along(run, area.width) for run in own.runs]
+    links = [line_along(run, width) for run, width in area.links]
+    beside = []
+    for width in dict.fromkeys(link.width for link in links):
+        narrow = [link for link in links if link.width == width]
+        site, things = site_on_stone(ground, circles, box_round(area, narrow), stone)
+        for link in narrow:
+            check_link(site, area, link, [*lines, *links])
+        beside += circles_near(circles + things, [link.run for link in narrow], width)
+    # The area's own ways may be found on the walk map alone, and the game takes no thing in a way.
+    clear = [thing for thing in beside if not any(is_in_way(thing, line) for line in lines)]
+    return replace(
+        own, in_the_way=without_covered(own.in_the_way + clear), links=list(area.links)
+    )
+
+
+def line_along(run: Run, width: Width) -> Line:
+    (west, north), (east, south) = run
+    if north == south:
+        return Line(0, north, west, east, width)
+    return Line(1, west, north, south, width)
+
+
+def box_round(area: Area, links: list[Line]) -> Area:
+    """The area as if it lay round these links, all of one width."""
+    starts, ends = zip(*(link.run for link in links))
+    west, north = map(min, zip(*starts))
+    east, south = map(max, zip(*ends))
+    return replace(area, box=(west, north, east, south), width=links[0].width, on_stone=True)
+
+
+def check_link(site: Site, area: Area, link: Line, net: list[Line]) -> None:
+    for east, south in cells_between(*link.run):
+        column, row = (cell - at for cell, at in zip((east, south), site.ground.north_west))
+        if not site.open[row, column]:
+            raise CannotFindWays(f"{area.name}: a link is not free at {east}, {south}")
+    _, dead_ends = lanes_and_dead_ends(net)
+    for end, at in zip(link.ends, link.run):
+        if at in dead_ends and not site.has_room_at(link, end, net):
+            raise CannotFindWays(f"{area.name}: nobody can wait where a link ends at {at}")
+
+
+def is_in_way(thing: Circle, line: Line) -> bool:
+    return line.distance_to((thing.east, thing.south)) < line.width.cells + thing.radius
+
+
 HEADER = """\
 // Where the city's people walk: its areas, how many people each has and the ways they walk there.
 // Written by tools/find_city_ways.py, which says how it finds them. Change its areas and run it
@@ -1218,6 +1285,8 @@ HEADER = """\
 // The runs are straight, east or south, over whole cells of the city's walk map, in city units.
 // Where two cross, people turn. The people of an area stay in it. `half_width` is from a way's
 // middle to its side where that is under the full 5: people walk there in single file.
+// `narrow_runs` are ways with less room than the others of their area. People who live with
+// another area walk its ways.
 // `in_the_way` are the circles (east, south, radius) of furniture, plants and, in some areas, real
 // stone near the ways, where nobody waits.
 //
@@ -1238,10 +1307,17 @@ def streets_ron(found: list[AreaWays], sources: list[Path]) -> str:
         lines.append(f"            people: {ways.area.people},")
         if ways.area.width != FULL:
             lines.append(f"            half_width: {ways.area.width.cells},")
-        lines.append("            runs: [")
-        for (west, north), (east, south) in ways.runs:
-            lines.append(f"                (({west}, {north}), ({east}, {south})),")
-        lines.append("            ],")
+        if ways.area.lives_with:
+            lines.append(f'            lives_with: Some("{ways.area.lives_with}"),')
+        if ways.runs:
+            written = [f"                {as_written(run)}," for run in ways.runs]
+            lines += ["            runs: [", *written, "            ],"]
+        if ways.links:
+            written = [
+                f"                (run: {as_written(run)}, half_width: {width.cells}),"
+                for run, width in ways.links
+            ]
+            lines += ["            narrow_runs: [", *written, "            ],"]
         if ways.in_the_way:
             lines.append("            in_the_way: [")
             circles = [
@@ -1254,6 +1330,11 @@ def streets_ron(found: list[AreaWays], sources: list[Path]) -> str:
             lines.append("            ],")
         lines.append("        ),")
     return "\n".join([*lines, "    ],", ")", ""])
+
+
+def as_written(run: Run) -> str:
+    (west, north), (east, south) = run
+    return f"(({west}, {north}), ({east}, {south}))"
 
 
 def read_layout(path: Path) -> dict:

@@ -20,7 +20,7 @@ use super::{
     CITY_NORTH_WEST, HALF_WIDTH_M, WaysError,
     areas::{self, AreaPlan},
     benches::Benches,
-    berths, city_areas, proven_areas, proven_lanes, proven_ways, stair,
+    berths, city_areas, map_point, proven_areas, proven_lanes, proven_ways, stair,
     tests::{square_map, square_runs},
     ways_of, with_places,
 };
@@ -30,7 +30,7 @@ use crate::home::{
     layout::{TableLayout, builtin_table},
     walkers::{
         figures::ResidentRules,
-        life::{Activity, Moment, NoStopLeft, Role, StreetLife, Walker},
+        life::{Activity, Moment, NoStopLeft, Role, StreetLife, Walker, WalkerId},
     },
 };
 use crate::tests::{Scratch, logged_by};
@@ -681,7 +681,8 @@ fn every_shipped_area_has_its_people_in_the_installed_city() {
     for walker in life.walkers().filter(|walker| walker.role != Role::Dog) {
         *people.entry(life.area_of(walker.id)).or_default() += 1;
     }
-    for plan in areas::shipped() {
+    let plans = areas::shipped();
+    for plan in plans.iter().filter(|plan| plan.lives_with.is_none()) {
         let name = plan.name.as_str();
         let lives_here = people.get(name).copied();
         let ways = places.get(name).map_or("not carried", String::as_str);
@@ -689,7 +690,10 @@ fn every_shipped_area_has_its_people_in_the_installed_city() {
             "{name}: {} people; {ways}",
             lives_here.unwrap_or(0)
         ));
-        assert_eq!(lives_here, Some(plan.people), "{name}");
+        let guests = plans.iter();
+        let guests = guests.filter(|other| other.lives_with.as_deref() == Some(name));
+        let expected = plan.people + guests.map(|guests| guests.people).sum::<u16>();
+        assert_eq!(lives_here, Some(expected), "{name}");
     }
 }
 

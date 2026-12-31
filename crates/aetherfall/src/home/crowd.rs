@@ -158,6 +158,8 @@ pub struct Area {
     /// None where the city does not carry its ways. Nobody walks there, and still its people count,
     /// so that those of the other areas are the same with and without it.
     pub streets: Option<Streets>,
+    /// The earlier area, by its index, whose ways its people walk instead of their own.
+    pub lives_with: Option<usize>,
 }
 
 impl Area {
@@ -167,6 +169,7 @@ impl Area {
             name: "the town".to_owned(),
             people: None,
             streets: Some(streets),
+            lives_with: None,
         }
     }
 }

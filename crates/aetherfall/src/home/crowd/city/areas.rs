@@ -39,6 +39,11 @@ pub(super) struct AreaPlan {
     /// width. Parties walk a narrow way in single file, one party at a time.
     #[serde(default = "full_half_width")]
     pub half_width: u8,
+    /// An area listed before this one, whose ways these people walk. They have none of their own,
+    /// and keep the numbers that their place in the list gives them.
+    #[serde(default)]
+    pub lives_with: Option<String>,
+    #[serde(default)]
     pub runs: Vec<Run>,
     /// Ways with less room than the others. A party walks these alone in single file.
     #[serde(default)]
@@ -68,6 +73,11 @@ impl AreaPlan {
             })
     }
 
+    /// Whether it is the area called `host`, with ways for others too.
+    fn takes_in(&self, host: &str) -> bool {
+        self.name == host && self.lives_with.is_none()
+    }
+
     /// How far `at` is from the nearest of its ways.
     fn off_ways_m(&self, at: Point) -> f32 {
         self.ways()
@@ -94,6 +104,9 @@ impl AreaPlan {
             Some(AreaFault::NoPeople)
         } else if !(NARROWEST_HALF_WIDTH..=full_half_width()).contains(&self.half_width) {
             Some(AreaFault::HalfWidth(self.half_width))
+        } else if self.lives_with.is_some() {
+            let has_ways = self.ways().next().is_some();
+            has_ways.then_some(AreaFault::WaysOfItsOwn)
         } else if self.runs.is_empty() {
             Some(AreaFault::NoWays)
         } else if let Some(width) = narrow_widths.find(|&width| !is_narrow(width)) {
@@ -129,6 +142,8 @@ fn gap_m(one: Run, other: Run) -> f32 {
 pub(super) enum AreaFault {
     NoPeople,
     NoWays,
+    /// It lives with another area and has ways all the same.
+    WaysOfItsOwn,
     HalfWidth(u8),
     /// A narrow way is not narrower than the others, or too narrow for anybody.
     NarrowHalfWidth(u8),
@@ -141,6 +156,7 @@ impl fmt::Display for AreaFault {
         match self {
             Self::NoPeople => write!(f, "has no people"),
             Self::NoWays => write!(f, "has no ways"),
+            Self::WaysOfItsOwn => write!(f, "lives with another area and has ways of its own"),
             Self::HalfWidth(width) => write!(
                 f,
                 "has ways {width} to a side, not {NARROWEST_HALF_WIDTH} to {}",
@@ -171,6 +187,8 @@ pub(super) enum AreasError {
     NoName(usize),
     NameTwice(String),
     Area(String, AreaFault),
+    /// No area with ways of the second name stands before the first.
+    NobodyToLiveWith([String; 2]),
     /// People of these two could walk into each other.
     TooNear([String; 2]),
 }
@@ -183,6 +201,10 @@ impl fmt::Display for AreasError {
             Self::NoName(index) => write!(f, "area {index} has no name"),
             Self::NameTwice(name) => write!(f, "two areas are called {name}"),
             Self::Area(name, fault) => write!(f, "{name} {fault}"),
+            Self::NobodyToLiveWith([name, host]) => write!(
+                f,
+                "{name} lives with {host}, and no area of that name with ways stands before it"
+            ),
             Self::TooNear([one, other]) => write!(
                 f,
                 "{one} and {other} are nearer to each other than {} m",
@@ -212,6 +234,12 @@ pub(super) fn parse(text: &str) -> Result<Vec<AreaPlan>, AreasError> {
         }
         if let Some(fault) = area.fault() {
             return Err(AreasError::Area(area.name.clone(), fault));
+        }
+        if let Some(host) = &area.lives_with
+            && areas[..index].iter().all(|before| !before.takes_in(host))
+        {
+            let names = [&area.name, host].map(String::clone);
+            return Err(AreasError::NobodyToLiveWith(names));
         }
         for before in &areas[..index] {
             if before.name == area.name {
@@ -298,6 +326,26 @@ mod tests {
         );
         // The people who show are counted out of those `residents.ron` has, which are the square's.
         assert_eq!(areas[0].1, ResidentRules::shipped().people);
+    }
+
+    #[test]
+    fn people_may_live_with_an_area_that_stands_before_theirs() {
+        let with = |host: &str| {
+            format!(r#"(name: "guests of {host}", people: 1, lives_with: Some("{host}"))"#)
+        };
+        let guests = with("meadow");
+        let areas = parse(&format!("(areas: [{MEADOW}, {guests}])")).expect("guests");
+        assert_eq!(areas[1].lives_with.as_deref(), Some("meadow"));
+        assert_eq!(areas[1].ways().count(), 0);
+        for refused in [
+            vec![guests.as_str(), MEADOW],
+            vec![MEADOW, &with("pasture")],
+            vec![MEADOW, &guests, &with("guests of meadow")],
+        ] {
+            assert!(matches!(refusal(&refused), AreasError::NobodyToLiveWith(_)));
+        }
+        let with_ways = MEADOW.replace("runs:", r#"lives_with: Some("pasture"), runs:"#);
+        assert_eq!(fault(&with_ways), AreaFault::WaysOfItsOwn);
     }
 
     #[test]
