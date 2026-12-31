@@ -175,13 +175,28 @@ fn obstacles(city: &mut OnTheStairs) -> Vec<Obstacle> {
     found.into_values().collect()
 }
 
-/// Space before `edge`, W while the hands hold, until the surveyor stands again. What it came to,
-/// the end over the start in real metres, and what refused on the picture of the press.
-fn press(
-    city: &mut OnTheStairs,
-    edge: &Obstacle,
-    keys: Keys,
-) -> Option<(Outcome, f32, Vec<ClimbRefusal>)> {
+/// One press of Space before an obstacle.
+struct Try {
+    came_to: Outcome,
+    /// The obstacle's top and the end of the try over its start, in real metres.
+    top_m: f32,
+    ends_m: f32,
+    /// The lip the hands hung from over the start. It can lie behind and above the obstacle's edge.
+    hung_m: Option<f32>,
+    /// What refused on the picture of the press.
+    refused: Vec<ClimbRefusal>,
+}
+
+impl Try {
+    fn hangs_below_the_chest(&self, rules: &WalkRules) -> bool {
+        let chest_m = rules.scale.real(rules.body().height_m) * rules.climb.chest_share;
+        self.hung_m.is_some_and(|lip_m| lip_m < chest_m)
+    }
+}
+
+/// Space before `edge`, W while the hands hold, until the surveyor stands again. Nothing where no
+/// one can stand to try it.
+fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
     let rules = city.rules;
     let m = |v| rules.scale.metres(v);
     let back = match keys {
@@ -205,7 +220,7 @@ fn press(
         ..city.surveyor
     };
     let (mut walker, yaw) = (start, start.facing);
-    let (mut hung, mut left) = (false, false);
+    let (mut hung_m, mut left) = (None, false);
     let mut refused = None;
     for frame in 0..LONGEST {
         let hangs = matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
@@ -222,7 +237,13 @@ fn press(
         if steering.jumps {
             refused = Some(take_refusals());
         }
-        hung |= matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
+        if let Posture::Climbing(climb) = walker.posture
+            && climb.hanging()
+        {
+            hung_m = climb
+                .held_lip()
+                .map(|lip| rules.scale.real(lip.y - start.feet.y));
+        }
         let busy = matches!(
             walker.posture,
             Posture::InTheAir(_) | Posture::Climbing(_) | Posture::Rolling(_)
@@ -234,49 +255,65 @@ fn press(
     }
     let front = edge.feet.xz() + edge.heading * m(edge.ahead_m);
     let past = (walker.feet.xz() - front).dot(edge.heading) > 0.;
-    let result = match (past, hung, left) {
+    let came_to = match (past, hung_m.is_some(), left) {
         (true, true, _) => Outcome::HangsThenOver,
         (true, false, _) => Outcome::Over,
         (false, true, _) => Outcome::Hangs,
         (false, false, true) => Outcome::Jumps,
         (false, false, false) => Outcome::Nothing,
     };
-    let ends_m = rules.scale.real(walker.feet.y - start.feet.y);
-    Some((result, ends_m, refused.unwrap_or_default()))
+    Some(Try {
+        came_to,
+        top_m: edge.top_m + rules.scale.real(edge.feet.y - start.feet.y),
+        ends_m: rules.scale.real(walker.feet.y - start.feet.y),
+        hung_m,
+        refused: refused.unwrap_or_default(),
+    })
 }
 
 /// As many surveyors as this try the obstacles at once.
 const SURVEYORS: usize = 4;
 
 /// A line for the table: where, how high, how pressed and what it came to.
-fn row(edge: &Obstacle, keys: Keys, came_to: Outcome, ends_m: f32, refused: &str) -> String {
+fn row(edge: &Obstacle, keys: Keys, tried: &Try) -> String {
     let [east, up, south] = (edge.feet - Vec3::Y * ROOT).to_array();
     let Obstacle {
-        heading,
-        ahead_m,
-        top_m,
-        ..
+        heading, ahead_m, ..
     } = edge;
+    let Try {
+        came_to,
+        top_m,
+        ends_m,
+        hung_m,
+        refused,
+    } = tried;
+    let lip = hung_m.map_or(String::new(), |lip_m| format!("{lip_m:.2}"));
+    let refused = counted(refused.clone());
     format!(
-        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{refused}"
+        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{lip};{refused:?}"
     )
 }
 
-/// Each way to come at each of these obstacles, as rows of the table.
-fn try_all(edges: &[Obstacle], surveyor: Walker) -> Vec<String> {
+/// Each way to come at each of these obstacles goes into the table. How many were tried, and those
+/// that hung below the chest.
+fn try_all(edges: &[Obstacle], surveyor: Walker) -> (usize, Vec<String>) {
     let mut city = OnTheStairs::with(surveyor);
-    let mut rows = Vec::new();
+    let mut tries = 0;
+    let mut hung = Vec::new();
     for edge in edges {
         for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
-            if let Some((came_to, ends_m, refused)) = press(&mut city, edge, keys) {
-                let refused = format!("{:?}", counted(refused));
-                let row = row(edge, keys, came_to, ends_m, &refused);
-                println!("LOW;{row}");
-                rows.push(row);
+            let Some(tried) = press(&mut city, edge, keys) else {
+                continue;
+            };
+            let row = row(edge, keys, &tried);
+            println!("LOW;{row}");
+            tries += 1;
+            if tried.hangs_below_the_chest(&city.rules) {
+                hung.push(row);
             }
         }
     }
-    rows
+    (tries, hung)
 }
 
 /// Prints a line for each low obstacle of the city and each way to come at it.
@@ -287,15 +324,19 @@ fn no_obstacle_below_the_chest_is_hung_from() {
     let edges = obstacles(&mut city);
     let surveyor = city.surveyor;
     let share = edges.len().div_ceil(SURVEYORS);
-    let rows: Vec<String> = std::thread::scope(|scope| {
-        let tries: Vec<_> = edges
+    let (mut tries, mut hung) = (0, Vec::new());
+    std::thread::scope(|scope| {
+        let surveyors: Vec<_> = edges
             .chunks(share)
             .map(|edges| scope.spawn(move || try_all(edges, surveyor)))
             .collect();
-        tries
-            .into_iter()
-            .flat_map(|tried| tried.join().expect("a surveyor's tries"))
-            .collect()
+        for one in surveyors {
+            let (tried, found) = one.join().expect("a surveyor's tries");
+            tries += tried;
+            hung.extend(found);
+        }
     });
-    println!("LOW {} tries", rows.len());
+    println!("LOW {tries} tries");
+    assert!(tries > 1_000, "only {tries} tries");
+    assert!(hung.is_empty(), "{} hang: {hung:#?}", hung.len());
 }
