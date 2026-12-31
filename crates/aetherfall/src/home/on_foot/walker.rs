@@ -405,9 +405,15 @@ impl Walker {
                 } else {
                     direction
                 };
-                if let Some(climb) =
-                    Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules)
-                {
+                let over =
+                    Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules);
+                // Only a fresh press may look any further than that.
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                let over = over.or_else(|| {
+                    (steering.jumps && self.balance.ready)
+                        .then(|| Climb::straight_over(self, forward, solid, rules))?
+                });
+                if let Some(climb) = over {
                     self.posture = Posture::Climbing(climb);
                     self.facing = yaw_of(climb.forward.xz());
                     return;

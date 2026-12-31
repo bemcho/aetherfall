@@ -21,8 +21,9 @@ const TOUCHING_M: f32 = 0.02;
 /// A hang that meets the floor is tried this much higher each time.
 const HANG_STEP_M: f32 = 0.05;
 const RAISE_SHOULDERS_M: f32 = 0.075;
-const CATCH_S: f32 = 0.22;
-const REACH_S: f32 = 0.18;
+pub(super) const CATCH_S: f32 = 0.22;
+pub(super) const REACH_S: f32 = 0.18;
+pub(super) const SHORTEST_PULL_S: f32 = 1.05;
 const JOIN: f32 = 0.54;
 /// The sill targets take over from the moving feet over this part of the pull.
 const SILL_BLEND: f32 = 0.12;
@@ -64,7 +65,7 @@ pub(super) struct Grip {
 impl Grip {
     /// Follow the two swept segments in proportion to their lengths.
     /// Cutting the corner can put the capsule through the coping.
-    fn settling_at(&self, end: Vec3, t: f32) -> Vec3 {
+    pub(super) fn settling_at(&self, end: Vec3, t: f32) -> Vec3 {
         if t >= 1. {
             return end;
         }
@@ -80,6 +81,16 @@ impl Grip {
         } else {
             corner.with_y((corner.y - (distance - back)).max(end.y))
         }
+    }
+
+    /// Straight over the ground from where the walker stood.
+    pub(super) fn start_from(&mut self, feet: Vec3) {
+        self.caught = feet;
+        self.back_first = false;
+    }
+
+    pub(super) fn pull_at_once(&mut self) {
+        self.pulling = true;
     }
 }
 
@@ -320,6 +331,7 @@ impl Climb {
                 continue;
             }
             if let Some(grab) = Self::at_wall(w, jump.from, stone, ahead.extend(0.).xzy(), rules)
+                && let Some(grab) = grab.held_or_gone_over(facing, rules)
                 && grab.can_pull(solid, rules)
             {
                 return Some(grab);
@@ -427,7 +439,7 @@ impl Climb {
 
     /// The grip on the stone in `direction`: a lip for each hand, room for
     /// the body in front of both, and a place to stand beyond.
-    fn at_wall(
+    pub(super) fn at_wall(
         w: &Walker,
         takeoff: Vec3,
         stone: &Stone,
@@ -555,7 +567,9 @@ impl Climb {
                     top_m: Some(scale.real(top - w.feet.y)),
                 });
             }
-            let stretched = feet_min.max(takeoff.y + m(0.045));
+            // Somebody who still stands there keeps the boots on the ground.
+            let lowest = (takeoff.y + m(0.045)).min(w.feet.y);
+            let stretched = feet_min.max(lowest);
             let ceiling = w.feet.y.min(feet_max + m(RAISE_SHOULDERS_M) + crouch);
             let above = (edge - forward * m(gap_m)).with_y(w.feet.y);
             let back_first = gap_m > gap;
@@ -614,7 +628,7 @@ impl Climb {
             landing,
             forward,
             approach_s: 0.,
-            rise_s: (hanging_m / rules.climb.pull_m_s).max(1.05),
+            rise_s: (hanging_m / rules.climb.pull_m_s).max(SHORTEST_PULL_S),
             elapsed_s: 0.,
             waiting_s: 0.,
             down_m_s: 0.,
@@ -622,7 +636,7 @@ impl Climb {
         })
     }
 
-    fn can_pull(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
+    pub(super) fn can_pull(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
         let Some(stone) = solid.climbing_stone() else {
             return false;
         };
@@ -698,6 +712,14 @@ impl Climb {
         }
     }
 
+    /// The hands of a pull without a hang are on the lip as its approach ends.
+    pub(super) fn close_the_hands(&mut self) {
+        let closed = self.elapsed_s - self.approach_s + REACH_S;
+        if let Some(grip) = &mut self.grip {
+            grip.age = grip.age.max(closed.min(CATCH_S));
+        }
+    }
+
     pub(in super::super) fn request_pull(
         &mut self,
         forward: bool,
@@ -745,7 +767,8 @@ impl Climb {
 
     pub(super) fn pulled_position(&self, feet: Vec3, rules: &WalkRules) -> Vec3 {
         // Falling the last bit, the body is where the sweep has it.
-        if self.hanging() || (self.phase() >= 1. && self.drops(rules)) {
+        let taking_hold = self.hanging() || self.elapsed_s < self.approach_s;
+        if taking_hold || (self.phase() >= 1. && self.drops(rules)) {
             return feet;
         }
         let grip = self.grip.unwrap();

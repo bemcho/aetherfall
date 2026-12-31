@@ -6,6 +6,8 @@ use gt_collision::{BodySize, Over, OverLimits, Support};
 use serde::Deserialize;
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod below_chest;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod grip;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod high_steps;
@@ -43,6 +45,8 @@ pub(super) struct ClimbRules {
     run_ahead_s: f32,
     lowest_m: f32,
     height_share: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) chest_share: f32,
     thickest_m: f32,
     aside_m: f32,
     rise_m_s: f32,
@@ -111,8 +115,7 @@ impl Climb {
         let stone = solid.climbing_stone()?;
         let scale = rules.scale;
         let climb = rules.climb;
-        let reach = scale.metres(climb.reach_m.max(speed_m_s * climb.run_ahead_s));
-        let ahead = direction * reach;
+        let ahead = direction * reach_ahead(speed_m_s, rules);
         let body = rules.body();
         let stand = rules.limits();
         if !stone.step(from, ahead, body, stand).blocked {
@@ -478,9 +481,12 @@ impl Climb {
     /// picture can pass. Never take the capsule diagonally through stone.
     fn on_the_way(&self, rules: &WalkRules) -> Vec3 {
         if self.elapsed_s < self.approach_s {
-            return self
-                .from
-                .lerp(self.takeoff, self.elapsed_s / self.approach_s);
+            let t = self.elapsed_s / self.approach_s;
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            if let Some(grip) = &self.grip {
+                return grip.settling_at(self.start, t);
+            }
+            return self.from.lerp(self.takeoff, t);
         }
         let u = self.phase();
         let high = self.exit.y + rules.scale.metres(CLEAR_M);
@@ -544,6 +550,8 @@ impl Climb {
         let end_s = self.approach_s + self.rise_s;
         let before = self.elapsed_s;
         self.elapsed_s += seconds;
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        self.close_the_hands();
         if self.elapsed_s < end_s {
             let here = self.on_the_way(rules);
             return solid.is_clear(here, rules.body()).then_some(here);
@@ -733,6 +741,14 @@ impl ClimbPose {
     pub(super) fn leaves(self) -> f32 {
         (1. - self.up - self.air - self.land).max(0.)
     }
+}
+
+/// A runner looks farther ahead for something to climb.
+fn reach_ahead(speed_m_s: f32, rules: &WalkRules) -> f32 {
+    let climb = rules.climb;
+    rules
+        .scale
+        .metres(climb.reach_m.max(speed_m_s * climb.run_ahead_s))
 }
 
 fn smooth(t: f32) -> f32 {
