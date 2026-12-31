@@ -1189,13 +1189,13 @@ fn install_streaming(app: &mut App) {
     // gt_stream accepts one state. Keep its GPU ledger active across Loading and Home.
     #[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     struct CityStreaming;
+    maps::add_city_packing(app);
     app.init_state::<CityStreaming>()
         .init_resource::<StartupGraphics>()
         .insert_resource(RenderErrorHandler(recover_from_out_of_memory))
         .add_systems(
             PostUpdate,
-            (maps::limit_model_images, maps::pack_city_meshes)
-                .after(bevy::asset::AssetEventSystems),
+            maps::limit_garden_images.after(bevy::asset::AssetEventSystems),
         )
         .add_plugins((
             PipelineBacklogPlugin,

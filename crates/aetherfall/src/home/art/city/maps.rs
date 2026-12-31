@@ -18,30 +18,54 @@ fn compact_city_asset(graphics: StartupGraphics, path: &AssetPath) -> bool {
         && path.label().is_some()
 }
 
-/// Garden dependencies and embedded city textures bypass the shared map pass.
+/// Garden GLBs load their maps as dependencies, without the city's pre-load pass.
 /// The renderer reads the same Added event after PostUpdate. Edit in place before
 /// extraction, without a second change event or another upload on the next frame.
-pub(super) fn limit_model_images(
+pub(super) fn limit_garden_images(
     graphics: Res<StartupGraphics>,
     mut events: MessageReader<AssetEvent<Image>>,
     server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    let Some(edge) = graphics.garden_map_edge() else {
+        return;
+    };
     for event in events.read() {
-        let AssetEvent::Added { id } = *event else {
-            continue;
-        };
-        let Some(path) = server.get_path(id) else {
-            continue;
-        };
-        let edge = if path.source().as_str() == Some(GARDENS_SOURCE) {
-            graphics.garden_map_edge()
-        } else if compact_city_asset(*graphics, &path) {
-            graphics.city_map_edge()
-        } else {
-            continue;
-        };
-        if let Some(edge) = edge
+        if let AssetEvent::Added { id } = *event
+            && let Some(path) = server.get_path(id)
+            && path.source().as_str() == Some(GARDENS_SOURCE)
+            && let Some(image) = images.get_mut_untracked(id)
+            && let Some(saved) = drop_large_mips(image, edge)
+        {
+            debug!("Garden map: {path} reduced to {edge} or smaller, saved {saved} bytes");
+        }
+    }
+}
+
+/// Bevy publishes LoadedWithDependencies during PreUpdate. Its Added events
+/// arrive in PostUpdate, too late for gt_stream's Update-time size measurement.
+pub(super) fn add_city_packing(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        (limit_embedded_images, pack_city_meshes)
+            .after(bevy::asset::AssetTrackingSystems)
+            .run_if(resource_equals(StartupGraphics::Minimum)),
+    );
+}
+
+fn limit_embedded_images(
+    graphics: Res<StartupGraphics>,
+    mut events: MessageReader<AssetEvent<Image>>,
+    server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let Some(edge) = graphics.city_map_edge() else {
+        return;
+    };
+    for event in events.read() {
+        if let AssetEvent::LoadedWithDependencies { id } = *event
+            && let Some(path) = server.get_path(id)
+            && compact_city_asset(*graphics, &path)
             && let Some(image) = images.get_mut_untracked(id)
             && let Some(saved) = drop_large_mips(image, edge)
         {
@@ -53,18 +77,15 @@ pub(super) fn limit_model_images(
 /// gt_stream measures the completed GLB in the following Update. Pack the
 /// directions before measurement and before stone samples copy the layout.
 /// Positions, UVs and vertex colours retain their original precision.
-pub(super) fn pack_city_meshes(
+fn pack_city_meshes(
     graphics: Res<StartupGraphics>,
     mut events: MessageReader<AssetEvent<Mesh>>,
     server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    if *graphics != StartupGraphics::Minimum {
-        return;
-    }
     let args = city_mesh_format();
     for event in events.read() {
-        if let AssetEvent::Added { id } = *event
+        if let AssetEvent::LoadedWithDependencies { id } = *event
             && let Some(path) = server.get_path(id)
             && compact_city_asset(*graphics, &path)
             && let Some(mesh) = meshes.get_mut_untracked(id)
@@ -258,18 +279,16 @@ mod tests {
         .init_asset::<AnimationClip>()
         .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC))
-        .insert_resource(StartupGraphics::Minimum)
-        .add_systems(
-            PostUpdate,
-            (limit_model_images, pack_city_meshes).after(bevy::asset::AssetEventSystems),
-        );
+        .insert_resource(StartupGraphics::Minimum);
+        add_city_packing(&mut app);
         app.finish();
         app.cleanup();
         let server = app.world().resource::<AssetServer>().clone();
         let model = server.load::<Gltf>("city://modules/detail/rc-04-reservoir-towers.glb");
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            app.update();
+            // Stop before Update, where the streamer reads the completed model.
+            app.world_mut().run_schedule(PreUpdate);
             if server.is_loaded_with_dependencies(model.id()) {
                 break;
             }
@@ -296,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn garden_dependencies_shrink_in_the_frame_they_arrive_without_changing_the_table() {
+    fn only_garden_dependencies_shrink_in_the_frame_they_arrive() {
         let mut app = App::new();
         let folder = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -315,7 +334,7 @@ mod tests {
         .insert_resource(StartupGraphics::Minimum)
         .add_systems(
             PostUpdate,
-            limit_model_images.after(bevy::asset::AssetEventSystems),
+            limit_garden_images.after(bevy::asset::AssetEventSystems),
         );
         let server = app.world().resource::<AssetServer>();
         let plant = server.load::<Image>("gardens://metal_base.ktx2");
