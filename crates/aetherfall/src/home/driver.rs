@@ -1443,6 +1443,7 @@ mod tests {
         ecs::{message::MessageCursor, schedule::SingleThreadedExecutor},
         input_focus::InputFocus,
         time::TimeUpdateStrategy,
+        ui::InteractionDisabled,
         ui_widgets::Activate,
     };
     use gt_settings::SettingsOpen;
@@ -3348,6 +3349,73 @@ mod tests {
         assert!(!closed(&save));
 
         assert_eq!(begun(&mut start_on(&save, &scratch)), at_the_card);
+    }
+
+    fn press_begin(app: &mut App) {
+        use crate::home::hud::PlaceholderBegin;
+
+        reach_tick(app, 1);
+        frames(app, 2);
+        let begin = the_one::<PlaceholderBegin>(app);
+        app.world_mut().trigger(Activate { entity: begin });
+        reach_tick(app, 2);
+    }
+
+    /// Presses the first choice the open event card lets the player take.
+    fn answer_the_open_card(app: &mut App) {
+        use crate::home::event_cards::{ChoiceButton, EventCard};
+
+        let world = app.world_mut();
+        let mut open =
+            world.query_filtered::<Entity, (With<ChoiceButton>, Without<InteractionDisabled>)>();
+        let choice = open.iter(world).next().expect("a choice to take");
+        world.trigger(Activate { entity: choice });
+        frames(app, 3);
+        assert_eq!(count::<EventCard>(app), 0);
+    }
+
+    /// Plays on at the fastest speed, answering each event on its card, until "Close the Month"
+    /// waits.
+    fn play_to_the_closing_page(app: &mut App) {
+        use crate::home::{cards::CloseMonthButton, event_cards::EventCard};
+
+        let month_days = game(app).sim.data().clock.month_days;
+        let most_frames = dawn_of(month_days + 1) * FIXED_STEPS_PER_HOME_TICK;
+        for _ in 0..most_frames {
+            if count::<CloseMonthButton>(app) == 1 {
+                return;
+            }
+            if count::<EventCard>(app) == 1 {
+                answer_the_open_card(app);
+            }
+            set_speed(app, HomeSpeed::Three);
+            app.update();
+        }
+        panic!("no closing page: {:?}", game(app).sim.ledger().prompts);
+    }
+
+    #[test]
+    fn a_later_month_is_played_in_the_app_from_its_start_card_to_the_next_month() {
+        let scratch = Scratch::new("home-later-month-played");
+        let mut app = start_on(&closed_save(&scratch), &scratch);
+        press_begin(&mut app);
+        let second = game(&app).sim.setup().clone();
+        let drawn = second.event_days.expect("a later Month keeps its days");
+
+        play_to_the_closing_page(&mut app);
+        let answered = &game(&app).sim.ledger().events_done;
+        let answered: Vec<_> = answered.iter().map(|(event, _)| event.clone()).collect();
+        assert_eq!(answered.len(), 6);
+        assert_eq!(
+            answered,
+            Vec::from_iter(drawn.into_iter().map(|day| day.id))
+        );
+
+        close_the_month(&mut app);
+        press_the_new_month_button(&mut app);
+        assert_a_new_month_is_on_the_screen(&mut app);
+        assert_eq!(second.carried.month.get(), 2);
+        assert_eq!(game(&app).sim.setup().carried.month.get(), 3);
     }
 
     #[test]

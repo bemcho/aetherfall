@@ -559,10 +559,10 @@ impl TableLayout {
             .or_else(|| builtin_label(use_id))
     }
 
-    /// Where the card of event `id` stands. `check_event_places` has found every event of the data.
+    /// Where the card of event `id` stands.
     pub fn event_place(&self, id: &str) -> Place {
         self.find_event_place(id)
-            .unwrap_or_else(|| panic!("table.ron: event_places: missing {id}"))
+            .unwrap_or_else(|| panic!("check_event_places let {id} start with no Place"))
     }
 
     /// This table's Place for the event, else the built-in table's.
