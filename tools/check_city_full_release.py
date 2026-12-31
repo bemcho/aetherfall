@@ -476,6 +476,13 @@ MEASURED_ROOFS = frozenset({"east-arcade-and-steps", "great-stair-annex", "inner
 # The parts that hold a whole pond and the lantern tower in it. Their roof in the table is the
 # tower alone, the box one clicks: the part's points higher than this above the deck.
 POND_TOWERS = frozenset({"rc-50-west-stair-lantern", "rc-58-east-stair-lantern"})
+# What the near model of each of them alone shows since R27: the stair, the lamp room, the terrace.
+INSIDE_A_POND_TOWER = MappingProxyType({
+    f"modules/detail/{part}.glb": re.compile(
+        rf"tower-{part[3:5]}-(?:step-\d\d|wall-\d\d-\d\d|column-\d\d|foot|landing|way-in|sill"
+        r"|terrace(?:-door-(?:west|east))?|rail-(?:bars|top|post-[12])|lamp-[123])")
+    for part in sorted(POND_TOWERS)})
+NOTHING = re.compile(r"(?!)")
 TOWER_ABOVE_M = 14
 # table_city.ron rounds roof heights to whole centimetres.
 ROOF_HEIGHT_M = 0.01 + 1e-9
@@ -2535,10 +2542,12 @@ def turned_places(raw, name):
 
 def node_places(raw, name):
     """Each node of a model by its name, without its tier's mark, and its translation. What stands in
-    the Weigh House's rooms counts to the node it was taken from: only the near model is parted so."""
+    the Weigh House's rooms counts to the node it was taken from: only the near model is parted so.
+    What stands inside a lantern tower is left out: only its near model shows it."""
     doc, _ = glb_chunks(raw, name)
+    inside = INSIDE_A_POND_TOWER.get(name, NOTHING)
     places = Counter((TIER_MARK.sub("", node.get("name", "")), tuple(node.get("translation", (0, 0, 0))))
-                     for node in doc["nodes"])
+                     for node in doc["nodes"] if not inside.fullmatch(node.get("name", "")))
     groups = [(node, place) for node, place in places
               if any(node.endswith(group) and (node.removesuffix(group), place) in places
                      for group in GROUPS_IN_THE_ROOMS)]

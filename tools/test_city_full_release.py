@@ -5639,6 +5639,34 @@ class PiecesOfR12(PieceRules, TowersCity):
                            lambda nodes: nodes[0].update(rotation=[0.5 ** 0.5, 0, 0, 0.5 ** 0.5]))
 
 
+class LanternTowers(unittest.TestCase):
+    """The near model of a lantern tower alone shows its stair, its lamp room and its terrace."""
+    WEST = "rc-50-west-stair-lantern"
+    INSIDE = ("tower-50-step-01", "tower-50-wall-07-12", "tower-50-column-31", "tower-50-foot",
+              "tower-50-landing", "tower-50-way-in", "tower-50-sill", "tower-50-terrace",
+              "tower-50-terrace-door-west", "tower-50-terrace-door-east", "tower-50-rail-bars",
+              "tower-50-rail-top", "tower-50-rail-post-2", "tower-50-lamp-3")
+
+    def places(self, tier, *inside, part=WEST):
+        names = (part, "tower-50-outside", *inside)
+        doc = {"nodes": [{"name": name, "mesh": mesh} for mesh, name in enumerate(names)]}
+        with patch.object(release, "glb_chunks", return_value=(doc, b"")):
+            return release.node_places(b"", f"modules/{tier}/{part}.glb")
+
+    def test_the_inside_is_near_alone(self):
+        self.assertEqual(self.places("detail", *self.INSIDE), self.places("distance"))
+
+    def test_far_away_no_inside_is_overlooked(self):
+        self.assertNotEqual(self.places("detail"), self.places("distance", self.INSIDE[0]))
+
+    def test_no_other_node_and_no_other_house_is_overlooked(self):
+        for node in ("tower-58-step-01", "tower-50-step-1", "tower-50-chimney"):
+            with self.subTest(node=node):
+                self.assertNotEqual(self.places("detail", node), self.places("distance"))
+        self.assertNotEqual(self.places("detail", self.INSIDE[0], part="rc-51-hall"),
+                            self.places("distance", part="rc-51-hall"))
+
+
 class NamedPieces(unittest.TestCase):
     """The garden stairs and the people's places: named pieces with a near, a middle and a far
     form each, and bodies that always draw."""
