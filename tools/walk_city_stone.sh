@@ -161,7 +161,7 @@ stone_setup() {
 }
 
 # walk_city_buildings.sh's pinned fixture. Neither value comes from the game under test.
-fixture_sha=7417d753713bad9c0adbaf2d5b387002ed2f573dd52c47d111a82c426fd56a73
+fixture_sha=8fd606a5ccf4a94bbffd42fa8e25a6ae894ef3d81598ff46c5b724dde463d5f6
 digest=fc46364c22de369c
 
 # The steps of one run, the events it must log in order and its views.
