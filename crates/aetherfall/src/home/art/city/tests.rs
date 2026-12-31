@@ -1254,6 +1254,8 @@ fn a_residency_failure_does_not_blame_the_installation() {
         first: "armillary.glb".to_owned(),
     };
     assert!(problem.to_string().contains("armillary.glb"));
+    assert!(problem.to_string().contains("passed validation"));
+    assert!(!problem.to_string().contains("missing"));
     assert!(problem.advice().contains("graphics memory"));
     assert!(!problem.advice().contains("Restore"));
 }
@@ -1270,6 +1272,20 @@ fn a_failed_city_leaves_no_part_in_the_scene() {
     assert!(placed(&mut app).is_empty());
     assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
     assert!(!city(&app).shows());
+}
+
+#[test]
+fn losing_the_whole_city_reports_every_part_after_startup() {
+    let scratch = Scratch::new("city-lost-all");
+    let mut app = shown_city(&scratch);
+    card_with(&mut app, []);
+    app.update();
+    let failure = city(&app).failure.as_deref().unwrap();
+    assert!(
+        failure.contains(&format!("Unloaded parts: {},", PARTS.len())),
+        "{failure}"
+    );
+    assert!(failure.contains("modules/detail/island.glb"), "{failure}");
 }
 
 #[test]

@@ -13,7 +13,7 @@ af_news = { workspace = true }
 af_sim = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 crc32fast = { workspace = true }
 rustls = { workspace = true }
@@ -33,6 +33,7 @@ gt_select = { workspace = true }
 gt_stream = { workspace = true }
 gt_surface = { workspace = true }
 png = { workspace = true }
+image = { version = "0.25", default-features = false }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
 # On-foot physics has its own world. Battles never install its plugins.

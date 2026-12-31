@@ -15,6 +15,8 @@
 //!   The rooms up there show only to an eye indoors, no look through the gate meets them. The stair
 //!   and the far hall do not show to an eye outdoors that stands too high to see past the lobby.
 
+mod textures;
+
 use std::collections::BTreeMap;
 
 use bevy::{
@@ -78,7 +80,9 @@ pub(super) fn register_source(app: &mut App) {
     if let Some(dir) = super::place_of("AETHERFALL_HOUSE_DIR", "house", "walk/house") {
         app.register_asset_source(
             SOURCE,
-            AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),
+            AssetSourceBuilder::new(move || {
+                Box::new(textures::HouseFiles(FileAssetReader::new(&dir)))
+            }),
         );
     }
 }

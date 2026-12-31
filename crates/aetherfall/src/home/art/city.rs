@@ -1035,20 +1035,23 @@ fn verify_residency(
     if !city.draws() {
         return;
     }
-    let missing = city
+    let mut missing = city
         .parts
         .iter()
-        .find(|part| models.scene(part.path).is_none());
-    let first = if let Some(part) = missing {
-        part.path
+        .filter(|part| models.scene(part.path).is_none());
+    let (first, count) = if let Some(part) = missing.next() {
+        // The render error handler can release every model at once. The
+        // first name alone doesn't tell us how much of the city was lost.
+        (part.path, 1 + missing.count())
     } else if roots.single().is_err() || !instances.complete(city.parts.len()) {
-        "city instance"
+        ("city instance", 1)
     } else {
         return;
     };
+    instances.log_wait(&city.parts, &models);
     city.fail(
         &CityProblem::Incomplete {
-            missing: 1,
+            missing: count,
             first: first.to_owned(),
         },
         writer.map(ResMut::into_inner),
@@ -1194,6 +1197,7 @@ fn install_streaming(app: &mut App) {
     // gt_stream accepts one state. Keep its GPU ledger active across Loading and Home.
     #[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     struct CityStreaming;
+    maps::add_city_packing(app);
     app.init_state::<CityStreaming>()
         .init_resource::<StartupGraphics>()
         .insert_resource(RenderErrorHandler(recover_from_out_of_memory))
@@ -1649,6 +1653,9 @@ fn stream_city(
     }
     let settled =
         city.has_what_it_streams(&models) && (missing > 0 || instances.complete(city.parts.len()));
+    if missing > 0 && (settled || city.draws()) {
+        instances.log_wait(&city.parts, &models);
+    }
     city.advance(
         &Progress {
             missing,
