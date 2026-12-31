@@ -478,7 +478,7 @@ class LinkTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def found(self, link=LINK, posts=()):
+    def found(self, *links, posts=()):
         faces = {
             (east, south): floor(east * TILE, south * TILE, (east + 1) * TILE, (south + 1) * TILE)
             for east in (0, 1)
@@ -488,7 +488,7 @@ class LinkTests(unittest.TestCase):
             tile = east // TILE, south // TILE
             faces[tile] += wall((east + 0.5, south), (east + 0.5, south + 1))
         stone = write_tiles(self.folder, faces)
-        links = ((link, ways.Width(2)),)
+        links = tuple((link, ways.Width(2)) for link in links or (self.LINK,))
         meadow = ways.Area("the meadow", 2, (0, 0, 63, 24), links=links)
         guests = ways.Area("the lane", 1, lives_with="the meadow")
         with patch.object(ways, "net_in", lambda site, area: [ways.Line(0, 12, 12, 52)]):
@@ -519,8 +519,12 @@ class LinkTests(unittest.TestCase):
 
     def test_a_link_that_misses_the_areas_ways_by_a_cell_is_an_error(self):
         # The game would find the area in two pieces and leave all of it empty.
-        with self.assertRaisesRegex(ways.CannotFindWays, "the meadow: a link joins no other way"):
-            self.found(link=((32, 13), (32, 56)))
+        with self.assertRaisesRegex(ways.CannotFindWays, "the meadow: .* not all joined"):
+            self.found(((32, 13), (32, 56)))
+
+    def test_a_chain_of_links_that_misses_the_areas_ways_is_an_error(self):
+        with self.assertRaisesRegex(ways.CannotFindWays, "the meadow: .* not all joined"):
+            self.found(((32, 13), (32, 40)), ((32, 40), (52, 40)))
 
     def test_stone_in_the_areas_own_ways_is_not_named_for_a_link(self):
         # The game refuses an area with a thing in its way, and those ways are not found on stone.

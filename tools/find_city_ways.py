@@ -1251,6 +1251,8 @@ def with_links(
         for link in narrow:
             check_link(site, area, link, [*lines, *links])
         beside += circles_near(circles + things, [link.run for link in narrow], width)
+    if not are_joined([*lines, *links]):
+        raise CannotFindWays(f"{area.name}: its ways and links are not all joined")
     # The area's own ways may be found on the walk map alone, and the game takes no thing in a way.
     clear = [thing for thing in beside if not any(is_in_way(thing, line) for line in lines)]
     return replace(
@@ -1279,11 +1281,20 @@ def check_link(site: Site, area: Area, link: Line, net: list[Line]) -> None:
         if not site.open[row, column]:
             raise CannotFindWays(f"{area.name}: a link is not free at {east}, {south}")
     _, dead_ends = lanes_and_dead_ends(net)
-    if len(link.pieces(net)) == 1 and set(link.run) <= set(dead_ends):
-        raise CannotFindWays(f"{area.name}: a link joins no other way")
     for end, at in zip(link.ends, link.run):
         if at in dead_ends and not site.has_room_at(link, end, net):
             raise CannotFindWays(f"{area.name}: nobody can wait where a link ends at {at}")
+
+
+def are_joined(net: list[Line]) -> bool:
+    """Whether people can get from every lane of the net to every other. The game leaves an area in
+    two pieces empty."""
+    left, _ = lanes_and_dead_ends(net)
+    reached = set(left.pop().run)
+    while joined := [lane for lane in left if reached & set(lane.run)]:
+        reached.update(*(lane.run for lane in joined))
+        left = [lane for lane in left if lane not in joined]
+    return not left
 
 
 def is_in_way(thing: Circle, line: Line) -> bool:

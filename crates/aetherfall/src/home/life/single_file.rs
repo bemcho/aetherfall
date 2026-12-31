@@ -152,9 +152,9 @@ impl SingleFile {
         for (track, course) in self.tracks(route, seats).iter().zip(&self.courses) {
             let clocks_m: Vec<f32> = course.clocks_m().collect();
             more_m.resize(clocks_m.len() - 1, 0.0_f32);
-            for (more_m, piece) in more_m.iter_mut().zip(clocks_m.windows(2)) {
+            for (most_m, piece) in more_m.iter_mut().zip(clocks_m.windows(2)) {
                 let walks_m = track.walked_at(piece[1]) - track.walked_at(piece[0]);
-                *more_m = more_m.max(walks_m - (piece[1] - piece[0]));
+                *most_m = most_m.max(walks_m - (piece[1] - piece[0]));
             }
         }
         for course in &mut self.courses {
@@ -327,15 +327,15 @@ impl<'a> LaidWay<'a> {
     /// Out of the first place and onto the first lane.
     fn starts_in_file(&mut self) {
         self.behind_m[0] = self.own.falls_back_m;
-        self.leaves_the_row();
+        self.begins_the_file();
     }
 
-    fn leaves_the_row(&mut self) {
+    fn begins_the_file(&mut self) {
         self.left_row = Some(self.passages.len());
     }
 
     /// At the passage laid last.
-    fn is_back_in_the_row(&mut self) {
+    fn ends_the_file(&mut self) {
         if let Some(left) = self.left_row.take() {
             self.out_of_row.push([left, self.passages.len() - 1]);
         }
@@ -378,7 +378,7 @@ impl<'a> LaidWay<'a> {
         if change.falls_m > 0.0 {
             self.pass(self.waited_m, apart_m + change.falls_m, row_right_m);
         }
-        self.is_back_in_the_row();
+        self.ends_the_file();
     }
 
     /// Who has no place in front falls back, then all step to the middle, where the lane ends.
@@ -390,7 +390,7 @@ impl<'a> LaidWay<'a> {
         } = *self.own;
         let steps_in_m = to_m - change.slides_m;
         let falls_from_m = steps_in_m - change.falls_m;
-        self.leaves_the_row();
+        self.begins_the_file();
         if change.falls_m > 0.0 {
             self.pass(self.waited_m, falls_from_m, row_right_m);
         }
@@ -401,7 +401,7 @@ impl<'a> LaidWay<'a> {
     fn turns_off_in_file(&mut self, last_m: f32) {
         self.behind_m[1] = self.own.falls_back_m;
         self.pass_in_file(last_m);
-        self.is_back_in_the_row();
+        self.ends_the_file();
     }
 }
 
