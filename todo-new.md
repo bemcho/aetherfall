@@ -184,7 +184,12 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[DF-orc-1] Rail climb: rare cases without a test.** No affected city rail is known. Cover starting a second climb during the 0.12 s landing fade, a newly closed gate while waiting for a bystander and the system that defers tile swaps. See [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/rails-animation-confirm.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/rails-animation-confirm.md).
 
 - [ ] **[agent4] A long drop is refused near a house with rooms.** `home/on_foot/ground/climb.rs` (`may`) asks whether any room lies within a sphere around the whole way down, so a deep drop beside the Weigh House counts as inside it. Test the swept box of the way instead. S. Found by the review of `task/climb-railing`, 30/12/2026.
-- [ ] **[agent4] A lip of 0.78 to 0.95 m that the vault's clip does not fit is still refused.** A standing figure's arms reach no lower than 0.95 m, so such a wall needs a crouched hold, which is a new animation. M. Found while repairing `task/climb-railing`, 30/12/2026.
+- [ ] **[agent4] A lip of 0.78 to 0.95 m that the vault's clip does not fit is still refused.** A standing figure's arms reach no lower than 0.95 m, so such a wall needs a crouched hold, which is a new animation. M. Found while repairing `task/climb-railing`, 30/12/2026. Examples in R26: beside the side stairs at east −102, south 66.3 and east −46.2, south 196.6 the edge lies 0.90 m high and **Space** is refused, though R25's low bar there could be crossed (31/12/2026).
+- [ ] **[agent4] Hands that hold the side stairs' railing do not pull up at one place.** At east −36.5, south 190.5, climbing from the flight towards the east, **Space** from standing catches the hand rail and **W** held for 9 s changes nothing (`NoWayOver`, `NoFaceAbove`). A run gets over. The same happens at the planted bed north of the lowest lanterns, at east −16.5 and 22.5, south 259, from a walk; a run gets over. `HANGS` in `rough/side_flights.rs` and `HANGS_AT_THE_BED` in `rough/side_flights/by_the_lanterns.rs` name the places. S. Found by the review of `task/side-rails-one-metre`, 31/12/2026.
+
+- [ ] **[agent4] The forecourt wall's front stands in the way at the foot of two side flights.** City part `side-stairs`, east −32.95 to −31.35 and its mirror at east 35.35 to 36.95, south 205. It juts 0.38 real m past the line of the railing, so whoever walks down close to the railing stops until they step aside. Bevel the front in a later city. The same stone stands in R25. S. Found by agent5's walk through R26, 31/12/2026.
+
+- [ ] **[Home] Put each boot on its step, on every stair.** The body rises evenly as on a ramp while the legs keep the swing of level ground, so boots sink into the steps. Measured on the grey winding stair for the lantern towers (steps of 16.5 cm, 37 degrees): more than 5 cm deep in 9 % of the pictures on the way up and 28 % on the way down, at worst 15 and 17 cm. Bend the leg so that the sole meets the tread, for the player and, where it is seen, for residents. M to L. Numbers in section 7 of `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/lantern-towers/way-up/PAPER-STAIR.md`, test `tower_stair.rs` on `trial/tower-stair-camera`. The towers do not wait for it.
 
 - [ ] **[agent4] Crawling on steps.** The contact check on `5dd5ba9c` still reports 9.44 cm of slip at a stop and 14 cm of boot penetration on rising. Preserve the 2 cm limit and the same 123 stair edges. A further repair needs the owner's decision.
 - [ ] **[agent5, 3d_assets] Pale stone at the east house.** The 29/12/2026 whole-city check of the frozen H043-pale pair against r18 lost 24 standing positions and 85 links and gained two positions and 13 links. All 15 destinations and the 48-step northern route stayed open. The table minimum also differs by 7.58 cm. Keep the selected shape unchanged and outside the release until the access loss and the table discrepancy are resolved. Exclude the wider and green trials. See `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/torn-sheets/h043-r18-reach/REPORT-9bc55ffc.md`.
@@ -276,6 +281,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
+- [ ] **[agent4]** **A lighter near form for the bars and posts of the stairs' railing.** `side-rails.glb` in both tiers, levels in `home/art/lanterns.rs`. M. The near form shows within 8 real metres and has 3,961 to 9,195 triangles a bay and 3,000 a post. R26 draws at most 203,000 triangles more than R25 at once, 2 to 3 % of the city in the picture (reckoned, not measured: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/side-rails-one-metre/drawn.txt`). The railing shares its distances with the lanterns and the steps, so change the form, not the distance. Needs new city files.
 - [ ] **[agent3]** **After a walk on foot the city's name labels stand in other places than before it.** `home/on_foot.rs` (`leave`), the label fan in `widgets.rs`. S. Enter the walk with the Walk button, leave it with G: the camera is back at the same view, the names are not. Seen in the game on 28/12/2026 (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/walk-default/played-28-12/walk.png`). Wanted: the same view has the same places.
 - [ ] **[agent3] Crouching or crawling diagonally beside a drop.** The upright walker now falls when the body fits. Low postures can still stop instead of following the edge. Recheck against the real stone before changing these postures.
 
@@ -292,6 +298,13 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
 
+- [ ] **[agent5]** **Two abreast hurry round the corner at a slanted bench** (`Track` in
+  `crates/aetherfall/src/home/life/track.rs`). The ways to a bench meet the lane at a slant. At such a corner of about
+  113 degrees the outer of two walks 5.9 city units (2 real metres) more than the party's clock counts, on the last
+  stretch and without more time for it: 1.54 times the pace on one trip and 1.34 on another on the test map of two courts. A trip over
+  a narrow way gives all of them the time of the longest way (`SingleFile::keep_to_the_pace`). To see it: Home, the benches of the square, follow two who come from the lane side by side. To measure it:
+  drop `life.takes_a_narrow_way` from `nobody_hurries_on_a_trip_over_a_narrow_way`. A mend changes trips in every area
+  with benches. S. Found with `task/resident-routes-connected`, 31/12/2026.
 - [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
   while the child stands or plays beside them. The children's clips are in their files (`BenchUp` to `BenchDown`), and
   nothing plays them yet. M.

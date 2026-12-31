@@ -965,18 +965,81 @@ offer_clean_up() {
     offer_build_leftovers
 }
 
+# ---- The menu of applications and the desktop ----
+
+# A text in a .desktop file, where \ begins an escape.
+desktop_text() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g'
+}
+
+# One word of a command in a .desktop file: in quotes, and there % begins a code.
+desktop_word() {
+    desktop_text "\"$(printf '%s' "$1" | sed 's/["`$\\]/\\&/g; s/%/%%/g')\""
+}
+
+game_entry() {
+    cat << EOF
+[Desktop Entry]
+Type=Application
+Name=Aetherfall
+Exec=sh $(desktop_word "$checkout/aether.sh")
+Icon=$(desktop_text "$checkout/assets/icon/aetherfall-256.png")
+StartupWMClass=aetherfall
+Categories=Game;StrategyGame;
+EOF
+}
+
+# A taskbar on Wayland also takes the icon from here: it looks for a file named like the window.
+add_to_the_app_menu() {
+    menu=${data%/*}/applications
+    if mkdir -p "$menu" && game_entry > "$menu/aetherfall.desktop"; then
+        say_done 'Aetherfall is in the menu of applications.'
+    else
+        warn "$menu/aetherfall.desktop could not be written, so the taskbar may show the game without its icon."
+    fi
+}
+
+desktop_folder() {
+    xdg-user-dir DESKTOP 2> /dev/null || printf '%s\n' "$HOME/Desktop"
+}
+
+put_on_the_desktop() {
+    desktop=$(desktop_folder)
+    # A computer without a desktop has no such folder, or names the home folder instead.
+    [ -d "$desktop" ] && [ "${desktop%/}" != "${HOME%/}" ] || return 0
+    shortcut=$desktop/aetherfall.desktop
+    if [ -L "$shortcut" ]; then
+        warn "$shortcut is a link, so it is left as it is."
+        return 0
+    fi
+    if ! game_entry > "$shortcut" || ! chmod u+x "$shortcut"; then
+        warn "$shortcut could not be made ready to start. The menu of applications starts the game too."
+        return 0
+    fi
+    say_done 'Aetherfall is on the desktop.'
+    # GNOME starts a shortcut only once it is marked as trusted.
+    if command -v gio > /dev/null && ! gio set "$shortcut" metadata::trusted true 2> /dev/null; then
+        say 'If a click on it does nothing, right-click it and choose Allow Launching.'
+    fi
+}
+
+add_entries_of_the_game() {
+    [ "$system" = Linux ] || return 0
+    add_to_the_app_menu
+    put_on_the_desktop
+}
+
 # ---- Starting ----
 
 quoted() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# The program itself is started: "cargo run" would build again after the clean-up.
 offer_to_start() {
     say_done 'Aetherfall is ready. To start it later:'
-    printf '  %scd %s && BEVY_ASSET_ROOT="$PWD" target/release/aetherfall%s\n' "$command" "$(quoted "$checkout")" "$plain"
+    printf '  %ssh %s%s\n' "$command" "$(quoted "$checkout/aether.sh")" "$plain"
     ask 'Start the game now?' || return 0
-    BEVY_ASSET_ROOT="$checkout" ./target/release/aetherfall < /dev/null ||
+    sh ./aether.sh < /dev/null ||
         give_up $? 'the game stopped with an error, see its messages above.'
 }
 
@@ -992,6 +1055,7 @@ install_in_checkout() {
     require_the_same_city
     build_game
     require_the_same_city
+    add_entries_of_the_game
     offer_clean_up
     offer_to_start
 }

@@ -94,7 +94,7 @@ fn pack_city_meshes(
     for event in events.read() {
         if let AssetEvent::LoadedWithDependencies { id } = *event
             && let Some(path) = server.get_path(id)
-            && (compact_city_asset(*graphics, &path) || walk::house_model(&path))
+            && compact_city_asset(*graphics, &path)
             && let Some(mesh) = meshes.get_mut_untracked(id)
             && let Err(errors) = mesh.compress_mesh(&args)
         {
@@ -103,7 +103,7 @@ fn pack_city_meshes(
     }
 }
 
-fn city_mesh_format() -> MeshCompressionArgs {
+pub(in crate::home) fn city_mesh_format() -> MeshCompressionArgs {
     MeshCompressionArgs {
         compress_indices: true,
         compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL

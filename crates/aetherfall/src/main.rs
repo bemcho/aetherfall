@@ -9,14 +9,16 @@ use bevy::tasks::{
 };
 use startup::GameIdentityPlugin;
 use std::time::Duration;
+use window_icon::WindowIconPlugin;
 
 mod startup;
+mod window_icon;
 
 /// How long the end of the game may wait, window closed, for background work: a pipeline inside
 /// the driver, or a release check while loading.
 const PIPELINE_BUILDS_LIMIT: Duration = Duration::from_secs(10);
 
-/// The most glTF loads the game can queue at once, with city release `2c4e6706-r25` and the gardens
+/// The most glTF loads the game can queue at once, with city release `2c4e6706-r26` and the gardens
 /// on Ultra: 206 city parts, 13 garden modules, the water, 28 resident models, 60 table models, a
 /// battle's 2 soldiers, 59 files of far shapes, and 212 plants in three tiers, each loaded for its
 /// mesh and again for its material. The parts, modules, far shapes and plants are counted in the
@@ -184,6 +186,8 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
             GAME_ID,
             Window {
                 title: "Aetherfall".into(),
+                // By this name the desktop finds the game's `.desktop` file, and in it the icon.
+                name: Some(GAME_ID.into()),
                 ..default()
             },
         )
@@ -224,7 +228,7 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     );
     #[cfg(unix)]
     limit_raise.report();
-    let exit = app.add_plugins(plugin).run();
+    let exit = app.add_plugins((plugin, WindowIconPlugin)).run();
     gt_gpu::finish_pipeline_builds(PIPELINE_BUILDS_LIMIT);
     Ok(exit)
 }

@@ -27,6 +27,15 @@ use crate::home::ground::StreetGrid;
 
 type Cell = [i32; 2];
 type Run = [Cell; 2];
+
+/// A straight way over the city's ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Way {
+    run: Run,
+    /// From its middle to its side.
+    half_width_m: f32,
+}
+
 const MAX_STEP_CM: u32 = 36;
 /// The city's walk map starts here.
 const CITY_NORTH_WEST: Cell = [-492, -380];
@@ -308,29 +317,22 @@ fn edge_bounds(
 /// Reject the whole candidate on an unsafe join, so equal endpoints can never
 /// silently connect two streets whose turn is unsupported.
 /// Pass the north-west corner used to construct the grid.
-pub(super) fn split_crossings(
-    grid: &StreetGrid,
-    north_west_m: Cell,
-    runs: &[Run],
-    half_width_m: f32,
-) -> Option<Vec<Run>> {
-    if !half_width_m.is_finite() || half_width_m <= 0.0 {
-        return None;
-    }
-    let mut runs = runs.to_vec();
-    for run in &mut runs {
-        run.sort();
-        let [a, b] = *run;
-        if a == b || (a[0] != b[0] && a[1] != b[1]) {
+fn split_crossings(grid: &StreetGrid, north_west_m: Cell, ways: &[Way]) -> Option<Vec<Way>> {
+    let mut ways = ways.to_vec();
+    for way in &mut ways {
+        way.run.sort();
+        let [a, b] = way.run;
+        let is_wide = way.half_width_m.is_finite() && way.half_width_m > 0.0;
+        if !is_wide || a == b || (a[0] != b[0] && a[1] != b[1]) {
             return None;
         }
     }
-    runs.sort();
-    runs.dedup();
-    let mut cuts: Vec<_> = runs.iter().copied().map(BTreeSet::from).collect();
+    ways.sort_by_key(|way| way.run);
+    ways.dedup();
+    let mut cuts: Vec<_> = ways.iter().map(|way| BTreeSet::from(way.run)).collect();
     let mut turns = BTreeSet::new();
-    for (i, &[a, b]) in runs.iter().enumerate() {
-        for (j, &[c, d]) in runs.iter().enumerate().skip(i + 1) {
+    for (i, [a, b]) in ways.iter().map(|way| way.run).enumerate() {
+        for (j, [c, d]) in ways.iter().map(|way| way.run).enumerate().skip(i + 1) {
             let lo = [a[0].max(c[0]), a[1].max(c[1])];
             let hi = [b[0].min(d[0]), b[1].min(d[1])];
             if lo[0] > hi[0] || lo[1] > hi[1] {
@@ -348,20 +350,23 @@ pub(super) fn split_crossings(
     }
     let mut edges = Vec::new();
     let mut neighbours: BTreeMap<Cell, Vec<Cell>> = BTreeMap::new();
-    for points in cuts {
+    for (points, half_width_m) in cuts.iter().zip(ways.iter().map(|way| way.half_width_m)) {
         for (&a, &b) in points.iter().zip(points.iter().skip(1)) {
             let corners = [a, b].into_iter().filter(|p| turns.contains(p)).count();
             if distance(map_point(a), map_point(b)) <= corners as f32 * half_width_m {
                 return None;
             }
-            edges.push([a, b]);
+            edges.push(Way {
+                run: [a, b],
+                half_width_m,
+            });
             neighbours.entry(a).or_default().push(b);
             neighbours.entry(b).or_default().push(a);
         }
     }
     let mut boxes = Vec::with_capacity(edges.len());
     for &edge in &edges {
-        boxes.push(edge_bounds(edge, &neighbours, half_width_m)?);
+        boxes.push(edge_bounds(edge.run, &neighbours, edge.half_width_m)?);
     }
     supported(grid, north_west_m, &boxes).then_some(edges)
 }
@@ -389,6 +394,15 @@ fn proven_areas(
     let mut proven = Vec::with_capacity(plans.len());
     let mut refusal = None;
     for (index, plan) in plans.iter().enumerate() {
+        if let Some(host) = &plan.lives_with {
+            proven.push(Area {
+                name: plan.name.clone(),
+                people: Some(plan.people),
+                streets: None,
+                lives_with: plans.iter().position(|other| other.name == *host),
+            });
+            continue;
+        }
         let benches = areas::benches_of(index, plans, &all_benches);
         let streets = match area_streets(table, grid, plan, room, &benches) {
             Ok(streets) => Some(streets),
@@ -402,6 +416,7 @@ fn proven_areas(
             name: plan.name.clone(),
             people: Some(plan.people),
             streets,
+            lives_with: None,
         });
     }
     match refusal {
@@ -424,10 +439,10 @@ fn area_streets(
     if climbs_the_drawn_stair && !has_the_main_stair(table) {
         return Err(WaysError::AnotherStair);
     }
-    let lanes = proven_lanes(grid, CITY_NORTH_WEST, &plan.runs, half_width_m)?;
-    if climbs_the_drawn_stair
-        && let Some(at) = stair::first_disagreement(grid, &plan.runs, half_width_m)
-    {
+    let ways: Vec<Way> = plan.ways().collect();
+    let lanes = proven_lanes(grid, CITY_NORTH_WEST, &ways)?;
+    let disagreement = |way: &Way| stair::first_disagreement(grid, &[way.run], way.half_width_m);
+    if climbs_the_drawn_stair && let Some(at) = ways.iter().find_map(disagreement) {
         return Err(WaysError::StairSteps(at));
     }
     let streets = Streets {
@@ -452,21 +467,23 @@ fn proven_ways(
     runs: &[Run],
     room: &BerthRoom,
 ) -> Result<Streets, WaysError> {
-    let lanes = proven_lanes(grid, origin, runs, HALF_WIDTH_M)?;
+    let lanes = proven_lanes(grid, origin, &ways_of(runs, HALF_WIDTH_M))?;
     with_places(grid, origin, lanes, room, &Benches::none())
 }
 
-/// The lanes of `runs`, only if the map carries every run and join of them.
-fn proven_lanes(
-    grid: &StreetGrid,
-    origin: Cell,
-    runs: &[Run],
-    half_width_m: f32,
-) -> Result<Streets, WaysError> {
-    let Some(streets) = lanes(grid, origin, runs, half_width_m).filter(is_joined) else {
-        let is_missing = |run: &Run| split_crossings(grid, origin, &[*run], half_width_m).is_none();
-        let missing = runs.iter().copied().find(is_missing);
-        return Err(missing.map_or(WaysError::Joins, WaysError::Run));
+/// Ways along `runs`, all of one width.
+#[cfg(test)]
+fn ways_of(runs: &[Run], half_width_m: f32) -> Vec<Way> {
+    let runs = runs.iter();
+    runs.map(|&run| Way { run, half_width_m }).collect()
+}
+
+/// The lanes of `ways`, only if the map carries every one and every join of them.
+fn proven_lanes(grid: &StreetGrid, origin: Cell, ways: &[Way]) -> Result<Streets, WaysError> {
+    let Some(streets) = lanes(grid, origin, ways).filter(is_joined) else {
+        let is_missing = |way: &&Way| split_crossings(grid, origin, &[**way]).is_none();
+        let missing = ways.iter().find(is_missing);
+        return Err(missing.map_or(WaysError::Joins, |way| WaysError::Run(way.run)));
     };
     Ok(streets)
 }
@@ -523,17 +540,20 @@ fn places(
     Ok(places)
 }
 
-/// The lanes of `runs`, without any stop yet.
-fn lanes(grid: &StreetGrid, origin: Cell, runs: &[Run], half_width_m: f32) -> Option<Streets> {
+/// The lanes of `ways`, without any stop yet.
+fn lanes(grid: &StreetGrid, origin: Cell, ways: &[Way]) -> Option<Streets> {
     // Canonical edge order also fixes node, stop and detour-draw indices.
-    let edges = split_crossings(grid, origin, runs, half_width_m)?;
+    let edges = split_crossings(grid, origin, ways)?;
+    let widths_m = edges.iter().map(|edge| edge.half_width_m);
+    let half_width_m = widths_m.fold(0.0, f32::max);
     let mut corners = Corners::default();
     let mut lanes = Vec::new();
     for edge in edges {
-        let path = edge.map(map_point);
+        let path = edge.run.map(map_point);
         lanes.push(Lane {
             ends: path.map(|p| corners.node(p)),
             path: path.to_vec(),
+            half_width_m: edge.half_width_m,
         });
     }
     Some(Streets {
@@ -589,6 +609,17 @@ mod tests {
     const EAST: Run = [[-4, 0], [4, 0]];
     const SOUTH: Run = [[0, -4], [0, 4]];
 
+    /// The edges of `runs`, all of one width.
+    fn split_crossings(
+        grid: &StreetGrid,
+        origin: Cell,
+        runs: &[Run],
+        half_width_m: f32,
+    ) -> Option<Vec<Run>> {
+        let edges = super::split_crossings(grid, origin, &ways_of(runs, half_width_m))?;
+        Some(edges.into_iter().map(|edge| edge.run).collect())
+    }
+
     /// Ways for the planner's tests: the lanes of `runs`, with a stop without a berth on every
     /// dead end the map carries a ring round.
     fn network(
@@ -598,7 +629,7 @@ mod tests {
         half_width_m: f32,
         ring_m: f32,
     ) -> Option<Streets> {
-        let mut streets = lanes(grid, origin, runs, half_width_m)?;
+        let mut streets = lanes(grid, origin, &ways_of(runs, half_width_m))?;
         let carries_a_ring = |node: usize| {
             let mut others = streets.lanes.iter().filter_map(|lane| lane.beyond(node));
             let (Some(other), None) = (others.next(), others.next()) else {
@@ -815,7 +846,7 @@ mod tests {
     /// The ways with the shipped benches over a flat square but for the cells `is_missing` picks.
     fn ways_with_benches(is_missing: impl Fn(Cell) -> bool) -> Streets {
         let (grid, origin) = square_map(is_missing);
-        let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
+        let lanes = proven_lanes(&grid, origin, &ways_of(&square_runs(), HALF_WIDTH_M)).unwrap();
         with_places(&grid, origin, lanes, &room(), &Benches::shipped()).unwrap()
     }
 
@@ -906,7 +937,7 @@ mod tests {
                 _ => 0.0,
             })
         });
-        let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
+        let lanes = proven_lanes(&grid, origin, &ways_of(&square_runs(), HALF_WIDTH_M)).unwrap();
 
         let places = berths::places(&grid, origin, &lanes, &room(), &shipped).unwrap();
 
@@ -960,7 +991,7 @@ mod tests {
         let past = [3.0, 295.0 + room().row_m];
         benches.all[0].at =
             [0, 1].map(|axis| benches.all[0].at[axis] + past[axis] - to_the_place[axis]);
-        let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
+        let lanes = proven_lanes(&grid, origin, &ways_of(&square_runs(), HALF_WIDTH_M)).unwrap();
         let with_the_bench = berths::places(&grid, origin, &lanes, &room(), &benches);
         assert_eq!(with_the_bench.err(), Some([3.0, 295.0]));
 
@@ -1058,7 +1089,8 @@ mod tests {
     fn nobody_waits_at_a_thing_beside_the_ways_or_passes_it_on_the_way_in() {
         let (grid, origin) = square_map(|_| false);
         let places_beside = |in_the_way: Vec<Circle>| {
-            let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
+            let lanes =
+                proven_lanes(&grid, origin, &ways_of(&square_runs(), HALF_WIDTH_M)).unwrap();
             let streets = Streets {
                 in_the_way,
                 ..lanes

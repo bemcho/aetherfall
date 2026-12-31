@@ -26,8 +26,8 @@ import sys
 import numpy as np
 
 from find_city_ways import (
-    ALONE_REACH, MAX_STEP_CM, UNITS_PER_M, Circle, GameSite, Ground, Line, Stone, Width,
-    joined_by_trips, stops_on,
+    ALONE_REACH, MAX_STEP_CM, UNITS_PER_M, Circle, GameSite, Ground, Stone, Width,
+    joined_by_trips, line_along, stops_on,
 )
 from walk_clearance import Body, have_room, pairs_near
 from walk_water import heights_at, supporting_faces
@@ -40,18 +40,21 @@ RESIDENT = Body(ALONE_REACH + SAMPLE * 0.5, 0.15 * UNITS_PER_M, 2.3 * UNITS_PER_
 
 
 def area_plans(streets):
-    """Read the records emitted by find_city_ways.py in their canonical order."""
+    """Read the records emitted by find_city_ways.py in their canonical order. People who live with
+    another area have no ways of their own, so they have no plan here."""
     for match in re.finditer(r'^        \(\n(.*?)^        \),', streets, re.S | re.M):
         block = match[1]
+        if 'lives_with: ' in block:
+            continue
         name = json.loads(re.search(r'name: (".*"),', block)[1])
-        width = re.search(r'half_width: (\d+),', block)
+        width = re.search(r'^ +half_width: (\d+),', block, re.M)
         width = Width(int(width[1])) if width else Width()
-        runs = ast.literal_eval(re.search(r'runs: (\[[^]]+\])', block)[1])
+        runs = ast.literal_eval(re.search(r'^ +runs: (\[[^]]+\])', block, re.M)[1])
+        narrow = re.findall(r'\(run: (.+), half_width: (\d+)\),', block)
         circles = re.search(r'in_the_way: (\[[^]]+\])', block)
         circles = [Circle(*circle) for circle in ast.literal_eval(circles[1])] if circles else []
-        lines = [Line(0, z, min(x, u), max(x, u), width) if z == v
-                 else Line(1, x, min(z, v), max(z, v), width)
-                 for (x, z), (u, v) in runs]
+        lines = [line_along(run, width) for run in runs]
+        lines += [line_along(ast.literal_eval(run), Width(int(side))) for run, side in narrow]
         yield name, width, lines, circles
 
 
@@ -82,8 +85,8 @@ def trace(start, end):
 def clear_of_street(feet, plans, own, stops, circles):
     for x, _, z in feet:
         at = (x, z)
-        for _, width, lines, _ in plans:
-            if any(line.distance_to(at) < width.cells + ALONE_REACH - 1e-4 for line in lines):
+        for _, _, lines, _ in plans:
+            if any(line.distance_to(at) < line.width.cells + ALONE_REACH - 1e-4 for line in lines):
                 return False
         for other in stops:
             if other != own and other.place.distance_to(at) < other.place.reach + RESIDENT.radius:
