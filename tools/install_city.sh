@@ -7,8 +7,19 @@
 # --base describes a release made from the previous full archive and one update.
 set -eu
 
+# As in install.sh: colours for a person at a terminal, the same words plain for everything else.
+plain='' red='' green='' cyan=''
+if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    escape=$(printf '\033[')
+    plain=${escape}0m red="${escape}1;31m" green="${escape}1;32m" cyan=${escape}36m
+fi
+
+say() {
+    printf '%sinstall-city:%s %s\n' "$cyan" "$plain" "$*"
+}
+
 fail() {
-    printf 'install-city: %s\n' "$*" >&2
+    printf '%sinstall-city:%s %s\n' "$red" "$plain" "$*" >&2
     exit 1
 }
 
@@ -114,7 +125,7 @@ check_archive() {
 # Exit 3 permits the outer installer to fetch the full pack. A failed
 # transfer, an interrupt or a disk error should instead stop the installation.
 bad_base() {
-    echo "install-city: cannot reuse files from $base" >&2
+    printf '%sinstall-city:%s cannot reuse files from %s\n' "$red" "$plain" "$base" >&2
     exit 3
 }
 
@@ -195,7 +206,7 @@ archive=${1:-"$HOME/Downloads/aetherfall-city-${release##*-}.zip"}
 
 if [ -e "$target" ]; then
     check_sums "$target" || fail "$target is incomplete or changed. Move it away and run this again."
-    printf 'install-city: already installed and complete: %s\n' "$target"
+    say "${green}already installed and complete:$plain $target"
     exit 0
 fi
 
@@ -272,23 +283,23 @@ if [ "${AETHERFALL_LOCK_HELD:-}" != "$lock" ]; then
     taking_lock=
     [ -z "$pending_exit" ] || exit "$pending_exit"
     [ -n "$lock_held" ] ||
-        fail "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it, and any folder $data/.install-city.* too, and run this again."
+        fail "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: ${red}delete$plain it, and any folder $data/.install-city.* too, and run this again."
 fi
 # Unpacked beside its final place, so that the last step is one rename.
 unpacked=$(trap '' HUP INT QUIT TERM; exec mktemp -d "$data/.install-city.XXXXXX")
 if [ -n "$base_zip" ]; then
     base=$unpacked/$previous
-    printf 'install-city: unpacking base %s\n' "$base_zip"
+    say "unpacking base $base_zip"
     unzip_file -q "$base_zip" -d "$unpacked" || fail 'could not unpack the base city'
 fi
-printf 'install-city: unpacking %s\n' "$archive"
+say "unpacking $archive"
 unzip_file -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
 chmod -R u+rwX "$unpacked"
 if [ -n "$update" ]; then
-    printf 'install-city: reusing unchanged files from %s\n' "$base"
+    say "reusing unchanged files from $base"
     reuse_files "$unpacked/$release"
 fi
-printf 'install-city: checking every file\n'
+say 'checking every file'
 if ! check_sums "$unpacked/$release"; then
     [ -z "$update" ] || bad_base
     fail 'the archive is damaged: download it again'
@@ -296,4 +307,4 @@ fi
 # mv would put the city inside a folder that appeared meanwhile.
 [ ! -e "$target" ] || fail "$target appeared while this run was unpacking. Run this again: it checks that city."
 mv "$unpacked/$release" "$target"
-printf 'install-city: installed in %s\n' "$target"
+say "${green}installed in$plain $target"

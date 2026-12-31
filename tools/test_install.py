@@ -38,6 +38,9 @@ ARCHIVE_QUESTION = "Delete these downloaded city files"
 OTHER_CITY_QUESTION = "Delete another city version"
 LEFTOVER_QUESTION = "Delete what the build left"
 CLEAN_UP_QUESTIONS = (ARCHIVE_QUESTION, OTHER_CITY_QUESTION, LEFTOVER_QUESTION)
+ESCAPE = "\x1b["
+PLAIN, RED = f"{ESCAPE}0m", f"{ESCAPE}1;31m"
+COLOURS = tuple(f"{ESCAPE}{code}m" for code in ("1", "1;31", "1;32", "33", "36", "1;36"))
 PROMPT = re.compile(r"[^\r\n]*(\[y/N\]|\./aetherfall:) ")
 
 # Makes the pty the program's controlling terminal, and lets signals end it as in a real shell.
@@ -1423,6 +1426,61 @@ class CleaningUp(Installation):
         self.assert_done(run)
         self.assertNotIn("release-kept-elsewhere (", run.output)
         self.assert_city_installed()
+
+
+class Colours(Installation):
+    """Colours are for people: a log, a simple terminal and NO_COLOR get the plain text."""
+
+    def setUp(self):
+        super().setUp()
+        self.old_city = self.data / "release-1a2b3c-r7"
+        for part in ("city", "gardens"):
+            (self.old_city / part).mkdir(parents=True)
+        self.environment["TERM"] = "xterm-256color"
+
+    def assert_plain(self, output):
+        self.assertNotIn(ESCAPE, output)
+
+    def test_delete_is_red_in_the_question_and_in_what_was_done(self):
+        run = self.install(answers={"another city version": "y"})
+        self.assert_done(run)
+        self.assertFalse(self.old_city.exists())
+        self.assertIn(f"{RED}Delete{PLAIN} another city version", run.output)
+        self.assertIn(f"{RED}Deleted{PLAIN} ", run.output)
+
+    def test_every_colour_ends_on_its_own_line(self):
+        run = self.install()
+        self.assert_done(run)
+        coloured = [line for line in run.output.splitlines() if ESCAPE in line]
+        self.assertTrue(coloured)
+        for line in coloured:
+            self.assertGreater(line.rfind(PLAIN), max(line.rfind(code) for code in COLOURS), line)
+
+    def test_the_words_are_the_same_with_and_without_colours(self):
+        coloured = self.install()
+        for made in (self.city, self.download.parent, self.checkout / "target"):
+            shutil.rmtree(made)
+        self.environment["NO_COLOR"] = "1"
+        plain = self.install()
+        self.assert_plain(plain.output)
+        # The download's own progress line differs from run to run.
+        words = [[line for line in re.sub(r"\x1b\[[0-9;]*m", "", run.output).splitlines()
+                  if line.startswith("install")] for run in (coloured, plain)]
+        self.assertEqual(*words)
+
+    def test_an_error_has_a_red_name(self):
+        run = self.install("--wrong")
+        self.assert_stopped(run, "unknown option --wrong")
+        self.assertIn(f"{RED}install:{PLAIN} ", run.output)
+
+    def test_no_colours_for_a_simple_or_unnamed_terminal(self):
+        for name in ("dumb", ""):
+            with self.subTest(name):
+                self.environment["TERM"] = name
+                self.assert_plain(self.install().output)
+
+    def test_no_colours_in_a_log(self):
+        self.assert_plain(self.install_without_terminal().output)
 
 
 class TheRepositorysList(unittest.TestCase):
