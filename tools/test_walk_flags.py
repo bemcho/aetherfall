@@ -127,20 +127,26 @@ class WalkFlagsTests(unittest.TestCase):
                                      "walk_city_access.sh", "walk_frame_rate.sh",
                                      "walk_month_end.sh", "walk_splash.sh"))
 
-    def test_walk_settings_stores_clouds_shade_and_tooltips_off_unless_the_walk_names_them(self):
+    def test_walk_settings_stores_clouds_shade_tooltips_and_hint_off_unless_the_walk_names_them(self):
         for lines, expected in [
-            ([], ["game.clouds = off", "game.tooltips = off"]),
+            ([], ["game.clouds = off", "game.tooltips = off", "game.next_step = off"]),
             (["game.gardens = off"],
-             ["game.gardens = off", "game.clouds = off", "game.tooltips = off"]),
+             ["game.gardens = off", "game.clouds = off", "game.tooltips = off", "game.next_step = off"]),
             (["game.clouds = high", "game.steam = off"],
-             ["game.clouds = high", "game.steam = off", "game.tooltips = off"]),
-            (["game.tooltips = on"], ["game.tooltips = on", "game.clouds = off"]),
+             ["game.clouds = high", "game.steam = off", "game.tooltips = off", "game.next_step = off"]),
+            (["game.tooltips = on"],
+             ["game.tooltips = on", "game.clouds = off", "game.next_step = off"]),
+            (["game.next_step = on"],
+             ["game.next_step = on", "game.clouds = off", "game.tooltips = off"]),
             (["game.tooltips = on", "game.clouds = ultra"],
-             ["game.tooltips = on", "game.clouds = ultra", "game.gfx_city_clouds = off"]),
+             ["game.tooltips = on", "game.clouds = ultra", "game.gfx_city_clouds = off",
+              "game.next_step = off"]),
             (["game.clouds = ultra", "game.gfx_city_clouds = on"],
-             ["game.clouds = ultra", "game.gfx_city_clouds = on", "game.tooltips = off"]),
+             ["game.clouds = ultra", "game.gfx_city_clouds = on", "game.tooltips = off",
+              "game.next_step = off"]),
             (["game.gfx_city_clouds = on", "game.clouds = ultra"],
-             ["game.gfx_city_clouds = on", "game.clouds = ultra", "game.tooltips = off"]),
+             ["game.gfx_city_clouds = on", "game.clouds = ultra", "game.tooltips = off",
+              "game.next_step = off"]),
         ]:
             with self.subTest(lines=lines):
                 output = subprocess.check_output(

@@ -101,7 +101,7 @@ impl ChartLook {
     }
 
     /// The end of each day that the book has written.
-    fn purse_points(&self) -> Vec<Vec2> {
+    pub(super) fn purse_points(&self) -> Vec<Vec2> {
         let scale = self.scale();
         let point = |day: &CalendarDay| {
             let purse = whole_aether(day.purse?);

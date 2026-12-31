@@ -17,7 +17,7 @@ use af_home::{
 use af_sim::fixed::aether;
 use gt_settings::SetGameValue;
 
-use super::{setting::NEXT_STEP_SETTING, *};
+use super::{place::StepPlace, setting::NEXT_STEP_SETTING, *};
 use crate::home::{
     cards::{
         BenchPanelCard, NewMonthButton, TenderCard,

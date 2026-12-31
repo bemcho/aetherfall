@@ -66,7 +66,7 @@ def newer(path):
 
 
 width, height = (int(side) for side in size.split("x"))
-scale = saved_at_start[-2].rsplit(" ", 1)[1]
+scale = dict(line.split(" = ") for line in saved_at_start)["game.gfx_scale"]
 lines = ["Agent playtest quit shortcut: F12",
          f"Display settings: file={settings} mode=windowed size={size} window={size}"]
 

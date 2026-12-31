@@ -3,7 +3,7 @@
 
 use af_home::{
     calendar::{CalendarDay, DayTime, ListEntry, day_list},
-    day_book::{AetherSource, ChoiceTarget, DayBook, EventIncome, Fact, Line, Page},
+    day_book::{AetherSource, ChoiceTarget, EventIncome, Fact, Line, Page},
     ids::{BenchId, PlotId},
     ledger::{Job, TrialManner},
     measures::Cause,

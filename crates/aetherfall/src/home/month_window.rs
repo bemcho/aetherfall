@@ -42,7 +42,7 @@ use crate::{
     Action, AppState,
     camera::a_card_picks_with_the_arrows,
     pause::pause_closed,
-    ui_theme::{ACTION_GAP_PX, ACTION_HEIGHT_PX, CAPTION_PX, SURFACE_BORDER_PX, UiFont, UiTheme},
+    ui_theme::{ACTION_HEIGHT_PX, CAPTION_PX, SURFACE_BORDER_PX, UiFont, UiTheme},
     widgets::{self, Draggable, PANEL_MARGIN_PX, WindowHeader, icon_button, ui_rect},
 };
 

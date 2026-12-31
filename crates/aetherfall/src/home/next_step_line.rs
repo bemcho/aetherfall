@@ -260,9 +260,10 @@ fn take_the_line_away(lines: Query<Entity, With<NextStepLine>>, mut commands: Co
     }
 }
 
-fn ring_the_line_under_the_pointer(
-    mut lines: Query<(&Hovered, &mut Outline), (With<NextStepLine>, Changed<Hovered>)>,
-) {
+type NewlyHoveredLines<'w, 's> =
+    Query<'w, 's, (&'static Hovered, &'static mut Outline), (With<NextStepLine>, Changed<Hovered>)>;
+
+fn ring_the_line_under_the_pointer(mut lines: NewlyHoveredLines) {
     for (hovered, mut ring) in &mut lines {
         ring.color = if hovered.get() {
             UiTheme::ACCENT
