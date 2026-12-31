@@ -22,7 +22,7 @@ fn house_model(path: &AssetPath) -> bool {
 fn texture_edge(path: &AssetPath) -> Option<u32> {
     match path.source().as_str()? {
         "house" if house_model(path) || path.path().starts_with("gate-maps") => Some(ROOM_EDGE),
-        "walk-trial" | "figures" if path.label().is_some() => Some(FIGURE_EDGE),
+        "walk-trial" | "figures" | "walk-motion" if path.label().is_some() => Some(FIGURE_EDGE),
         _ => None,
     }
 }
@@ -175,6 +175,7 @@ mod tests {
             ("house://gate-maps/front-great-gate-normal.ktx2", Some(512)),
             ("walk-trial://Tidewarden-Bevy.glb#Texture0", Some(1024)),
             ("figures://m04-moves.glb#Texture1", Some(1024)),
+            ("walk-motion://m04-moves.glb#Texture1", Some(1024)),
             ("house://hall-day-specular.ktx2", None),
             ("house://Approach.glb", None),
             ("city://modules/detail/cliff.glb#Texture0", None),

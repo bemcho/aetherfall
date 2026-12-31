@@ -20,7 +20,6 @@ mod textures;
 use std::collections::BTreeMap;
 
 use bevy::{
-    asset::io::{AssetSourceBuilder, file::FileAssetReader},
     camera::visibility::{RenderLayers, VisibilitySystems},
     ecs::system::SystemParam,
     gltf::{GltfAssetLabel, GltfLoaderSettings, GltfMaterialName},
@@ -83,9 +82,7 @@ pub(super) fn register_source(app: &mut App) {
     if let Some(dir) = super::place_of("AETHERFALL_HOUSE_DIR", "house", "walk/house") {
         app.register_asset_source(
             SOURCE,
-            AssetSourceBuilder::new(move || {
-                Box::new(textures::HouseFiles(FileAssetReader::new(&dir)))
-            }),
+            super::model_files::source(dir, "Approach.glb", textures::compact_header),
         );
     }
 }
