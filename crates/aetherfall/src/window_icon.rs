@@ -22,10 +22,10 @@ impl Plugin for WindowIconPlugin {
 }
 
 fn give_the_window_its_icon(
-    opened: Query<Entity, (With<PrimaryWindow>, Added<RawHandleWrapper>)>,
+    new_windows: Query<Entity, (With<PrimaryWindow>, Added<RawHandleWrapper>)>,
     _on_the_main_thread: NonSendMarker,
 ) {
-    let Ok(opened) = opened.single() else {
+    let Ok(opened) = new_windows.single() else {
         return;
     };
     match icon(PICTURE) {

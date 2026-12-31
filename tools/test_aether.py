@@ -49,11 +49,14 @@ class StartCases:
                               env=os.environ | {"POWERSHELL_TELEMETRY_OPTOUT": "1"} | environment,
                               capture_output=True, text=True, timeout=45)
 
-    def test_it_starts_the_game_with_its_files_from_any_folder(self):
-        self.build()
+    def assert_starts_without_a_word(self):
         run = self.start()
         self.assertEqual((run.returncode, run.stderr), (0, ""))
         self.assertEqual(run.stdout, f"game in {self.checkout} with {self.checkout}\n")
+
+    def test_it_starts_the_game_with_its_files_from_any_folder(self):
+        self.build()
+        self.assert_starts_without_a_word()
 
     def test_the_options_reach_the_game_unchanged(self):
         self.build()
@@ -78,11 +81,6 @@ class StartCases:
         self.assertIn("may be from another version", run.stdout + run.stderr)
         self.assertIn("game in", run.stdout)
 
-    def assert_starts_without_a_word(self):
-        run = self.start()
-        self.assertEqual((run.returncode, run.stderr), (0, ""))
-        self.assertEqual(run.stdout, f"game in {self.checkout} with {self.checkout}\n")
-
     def test_a_copy_without_git_inside_another_repository_starts_without_a_warning(self):
         self.build(revision="the-version-of-the-copy")
         (self.checkout / ".git").rename(self.elsewhere / ".git")
@@ -91,6 +89,11 @@ class StartCases:
     def test_a_game_built_from_changed_files_has_no_note_and_starts_without_a_warning(self):
         self.build()
         (self.release / ".install-sh").unlink()
+        self.assert_starts_without_a_word()
+
+    def test_a_damaged_repository_starts_without_a_warning(self):
+        self.build()
+        (self.checkout / ".git/HEAD").write_text("")
         self.assert_starts_without_a_word()
 
     def test_an_empty_note_does_not_keep_the_game_from_starting(self):

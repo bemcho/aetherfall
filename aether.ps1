@@ -6,7 +6,8 @@ $ErrorActionPreference = 'Stop'
 # files, and a copy without git has no version to compare.
 function Test-FromAnotherVersion {
     if (-not (Get-Command git -ErrorAction SilentlyContinue) -or -not (Test-Path -LiteralPath '.git')) { return $false }
-    $wanted = & git rev-parse HEAD
+    $wanted = & git rev-parse HEAD 2>$null
+    if ($LASTEXITCODE -ne 0) { return $false }
     $stamp = 'target\release\.install-sh'
     $built = if (Test-Path -LiteralPath $stamp) { "$(Get-Content -LiteralPath $stamp -Raw)".Split(' ')[0] }
     return $built -and $built -ne $wanted

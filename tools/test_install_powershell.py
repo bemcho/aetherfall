@@ -104,7 +104,7 @@ $fail = $false
 $before = $builds.Count
 Set-Content -LiteralPath (Join-Path $root 'target/release/.install-sh') -Value '' -NoNewline
 Build-Game $root
-Assert ($builds.Count -eq $before + 1) 'an empty note of the last build passed for a finished build'
+Assert ($builds.Count -eq $before + 1) 'an empty note of the last build kept the game from being built'
 """
 
 
