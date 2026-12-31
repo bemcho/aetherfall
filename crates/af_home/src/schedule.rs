@@ -1,6 +1,6 @@
 //! On which days a Month has its events (H8). The plan of `events.ron` writes some Months out and
-//! has every other drawn, once, as the Month begins: its setup keeps the days it drew, so a load draws
-//! nothing and no later change of the data moves them.
+//! has every other drawn, once, as the Month begins: its setup keeps the days it drew, so a load
+//! draws nothing and no later change of the data moves them.
 
 use crate::{
     data::{EVENTS_FILE, HomeData, HomeDataError},

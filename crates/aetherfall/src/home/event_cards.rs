@@ -462,7 +462,16 @@ mod tests {
         sim
     }
 
-    /// The same day with the Echo waiting to be dismissed, as its dawn leaves it.
+    /// Fever's own day, its card just opened: the one day a save may hold it open.
+    fn home_on_the_fever_day() -> HomeSim {
+        let mut sim = after_the_say("say_people_tidewardens");
+        let day = sim.schedule().day_of(FEVER).expect("a first Month's event");
+        run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
+        assert!(sim.blocked());
+        sim
+    }
+
+    /// Day 18 after a People win with the Echo waiting to be dismissed, as its dawn leaves it.
     fn home_with_the_echo() -> HomeSim {
         let sim = after_the_say("say_people_tidewardens");
         let mut state = state_of(&sim);
@@ -600,7 +609,7 @@ mod tests {
 
     #[test]
     fn the_card_is_rebuilt_when_the_purse_changes_its_rows() {
-        let mut app = app_on(home_with_the_card(FEVER));
+        let mut app = app_on(home_on_the_fever_day());
         let first = the_one::<EventCard>(&mut app);
         let courier = choices(&mut app)[0];
         assert!(!is_disabled(&app, courier));
@@ -647,7 +656,7 @@ mod tests {
 
     #[test]
     fn the_card_returns_after_a_save_and_load() {
-        let mut app = app_on(home_with_the_card(FEVER));
+        let mut app = app_on(home_on_the_fever_day());
         let before = texts_under::<EventCard>(&mut app);
         let scratch = Scratch::new("event-card-reload");
         let path = scratch.0.join("home-save.ron");

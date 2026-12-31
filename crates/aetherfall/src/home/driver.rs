@@ -2367,6 +2367,20 @@ mod tests {
     }
 
     #[test]
+    fn home_does_not_start_with_an_event_that_has_no_place_on_the_table() {
+        let flags = flags(&["--home", "--new"]);
+        let mut data = home_data(&flags).unwrap();
+        data.events[0].id = "ferry-late".into();
+        let table = city::table_for(&flags).unwrap();
+        let refused = prepare_home(&flags, &HomePack::load(&flags), data, &table).err();
+        let refused = refused.expect("the start is refused").to_string();
+        assert!(
+            refused.contains("table.ron: event_places: missing ferry-late"),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn an_age_seed_is_ignored_when_a_save_is_loaded() {
         let scratch = Scratch::new("home-age-seed-ignored");
         let save = staged_copy(&scratch, "say_people_win");

@@ -1,7 +1,7 @@
 //! Whether a saved Month goes on under the loaded rules (HA 3.16). Its clock must stand within the
 //! Month, all it names must exist, and no event it has had may come again. Under rules other than
-//! its own, its research and its Weighing must still be to come. The first misfit refuses the save; nothing in it
-//! is dropped or replaced.
+//! its own, its research and its Weighing must still be to come. The first misfit refuses the save;
+//! nothing in it is dropped or replaced.
 
 use crate::{
     command::Prompt,

@@ -331,6 +331,12 @@ mod tests {
         path
     }
 
+    fn frames(app: &mut App, count: u32) {
+        for _ in 0..count {
+            app.update();
+        }
+    }
+
     fn is_on_the_screen(app: &mut App, words: &str) -> bool {
         let world = app.world_mut();
         let mut texts = world.query::<(Entity, &Text, &InheritedVisibility)>();
@@ -356,11 +362,10 @@ mod tests {
             add_ui_layout(app);
             app.add_plugins(ButtonPlugin);
         });
+        frames(&mut app, 2);
         open_the_screen(&mut app);
         load_theme_fonts(&mut app);
-        for _ in 0..6 {
-            app.update();
-        }
+        frames(&mut app, 4);
 
         let bad = scratch.0.join("save.bad.ron");
         assert_eq!(fs::read(&bad).unwrap(), refused);
