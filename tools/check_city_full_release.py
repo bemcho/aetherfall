@@ -1526,7 +1526,7 @@ RAIL_COUNTS_BEFORE_THE_PASSAGES = {"post": 124, "bars": 109, "rail": 109}
 # before it, and the end is the last post of a run. R26 has them on the landings and the flights.
 # The cities from R13 to R25 have them on the 14 landings and in the 4 bays of the forecourt alone:
 # their flights keep the old bars.
-# A tip rounds the hand rail where it ends freely, in R26 alone.
+# A tip rounds the hand rail where it ends freely, since R26.
 SIDE_RAIL_COUNTS = {"bay": 205, "end": 205, "tip": 80}
 SIDE_RAIL_COUNTS_TO_R25 = {"bay": 40, "end": 14, "tip": 0}
 # The flights' bays of one rise share a mesh, and each is as long as its own scale makes it.
