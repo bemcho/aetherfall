@@ -298,6 +298,10 @@ beside the `city` folder that it uses, then in `walk` in the
 [data folder](#the-city-files). With neither the game says so and stays as it is.
 Starts with `--bot`, `--paused-start`, `--home-replay` or a battle flag have no walk.
 
+The first walk prepares a smaller render mesh for the surveyor. Later launches
+reuse its index and vertex order from `cache/surveyor.bin` in the data folder.
+The game rebuilds this file if it is missing, damaged or out of date.
+
 Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with the
 player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at
 its save points and on quit. A plain launch, `--home` or

@@ -110,6 +110,7 @@ dependencies = [
  "af_sim",
  "avian3d",
  "bevy",
+ "bytemuck",
  "crc32fast",
  "gt_anim",
  "gt_camera",
