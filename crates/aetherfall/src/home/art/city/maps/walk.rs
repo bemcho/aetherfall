@@ -13,7 +13,7 @@ use super::drop_large_mips;
 const ROOM_EDGE: u32 = 512;
 const FIGURE_EDGE: u32 = 1024;
 
-pub(super) fn house_model(path: &AssetPath) -> bool {
+fn house_model(path: &AssetPath) -> bool {
     path.source().as_str() == Some("house")
         && path.label().is_some()
         && path.path().extension().is_some_and(|ext| ext == "glb")

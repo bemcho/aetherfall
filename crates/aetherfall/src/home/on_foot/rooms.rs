@@ -23,7 +23,7 @@ use bevy::{
     asset::io::{AssetSourceBuilder, file::FileAssetReader},
     camera::visibility::{RenderLayers, VisibilitySystems},
     ecs::system::SystemParam,
-    gltf::{GltfAssetLabel, GltfMaterialName},
+    gltf::{GltfAssetLabel, GltfLoaderSettings, GltfMaterialName},
     light::NotShadowCaster,
     prelude::*,
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
@@ -39,9 +39,12 @@ use super::{
     walker::PeopleScale,
     walking,
 };
-use crate::home::{
-    HomeScene, art::gardens::GardenDecoration, driver::HomeLook, look_out::LookOut,
-    preview_light::PreviewSun,
+use crate::{
+    graphics::StartupGraphics,
+    home::{
+        HomeScene, art::city::city_mesh_format, art::gardens::GardenDecoration, driver::HomeLook,
+        look_out::LookOut, preview_light::PreviewSun,
+    },
 };
 
 pub(super) const SOURCE: &str = "house";
@@ -283,23 +286,40 @@ pub(super) fn belongs_to<F: bevy::ecs::query::QueryFilter>(
         .any(|node| wholes.contains(node))
 }
 
+/// Pack each primitive in the glTF loading task. Waiting for the scene to
+/// arrive would put an entire hall's compression in one PreUpdate.
+fn house_scene(server: &AssetServer, file: &str, graphics: StartupGraphics) -> Handle<WorldAsset> {
+    let scene = GltfAssetLabel::Scene(0).from_asset(format!("{SOURCE}://{file}"));
+    if graphics == StartupGraphics::Minimum {
+        server
+            .load_builder()
+            .with_settings(|settings: &mut GltfLoaderSettings| {
+                settings.mesh_compression = Some(city_mesh_format());
+            })
+            .load(scene)
+    } else {
+        server.load(scene)
+    }
+}
+
 fn furnish(
     mut commands: Commands,
     server: Res<AssetServer>,
     stone: Res<Stone>,
     look: Res<HomeLook>,
+    graphics: Option<Res<StartupGraphics>>,
 ) {
     if !stone.has_rooms() {
         return;
     }
     let root_m = look.table.root_height_m();
+    let graphics = graphics.as_deref().copied().unwrap_or_default();
     let model = |file: &str, piece: Piece, height: f32| {
-        let scene = GltfAssetLabel::Scene(0).from_asset(format!("{SOURCE}://{file}"));
         (
             HomeScene,
             HouseModel,
             piece,
-            WorldAssetRoot(server.load(scene)),
+            WorldAssetRoot(house_scene(&server, file, graphics)),
             Transform::from_xyz(0., height, 0.),
             Visibility::Hidden,
         )
@@ -559,6 +579,69 @@ mod tests {
         *,
     };
     use crate::home::{layout::builtin_table, text::HomeText};
+
+    #[test]
+    #[ignore = "loads the installed Weigh House at two graphics presets"]
+    fn installed_house_loader_matches_the_previous_mesh_packing() {
+        use bevy::{
+            gltf::GltfPlugin,
+            image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
+            mesh::MeshPlugin,
+            world_serialization::WorldSerializationPlugin,
+        };
+        use std::time::{Duration, Instant};
+
+        // Separate servers prevent the second load from reusing the first
+        // request's settings. No frame-time mesh packing system is installed.
+        let load = |file, graphics| {
+            let mut app = App::new();
+            register_source(&mut app);
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin::default(),
+                WorldSerializationPlugin,
+                MeshPlugin,
+                GltfPlugin::default(),
+            ))
+            .init_asset::<Image>()
+            .init_asset::<AnimationClip>()
+            .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
+            .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC));
+            app.finish();
+            app.cleanup();
+            let server = app.world().resource::<AssetServer>().clone();
+            let scene = house_scene(&server, file, graphics);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !server.is_loaded_with_dependencies(scene.id()) {
+                app.world_mut().run_schedule(PreUpdate);
+                assert!(
+                    Instant::now() < deadline
+                        && !server.load_state(scene.id()).is_failed()
+                        && !server
+                            .recursive_dependency_load_state(scene.id())
+                            .is_failed(),
+                    "{file}: {:?}",
+                    server.get_load_states(scene.id())
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            app.world()
+                .resource::<Assets<Mesh>>()
+                .iter()
+                .map(|(id, mesh)| (server.get_path(id).unwrap().to_string(), mesh.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        for file in ROOMS.map(|(file, _)| file).into_iter().chain([GATE]) {
+            let original = load(file, StartupGraphics::Compact);
+            let packed = load(file, StartupGraphics::Minimum);
+            assert!(!original.is_empty(), "{file}");
+            assert_eq!(packed.len(), original.len(), "{file}");
+            for (path, mut mesh) in original {
+                mesh.compress_mesh(&city_mesh_format()).unwrap();
+                assert!(mesh == packed[&path], "{path}");
+            }
+        }
+    }
 
     fn house(furnished: bool, gate_open: bool, eye_indoors: bool) -> House {
         let mut gate = Gate::default();
