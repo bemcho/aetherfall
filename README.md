@@ -170,9 +170,11 @@ changed files. Extracting it by itself leaves an incomplete city.
 | Linux | `$XDG_DATA_HOME/aetherfall`, or `~/.local/share/aetherfall` when unset |
 | Windows | `%APPDATA%\aetherfall` |
 
-The game checks the files at the start. "Rock City unavailable" means that they
-are missing, incomplete or from another version of the game. Their licence is in
-[LICENSE-ASSETS.md](LICENSE-ASSETS.md).
+The game checks the files at the start. If “Rock City unavailable” appears,
+read the explanation below it. A file check can fail if a file is missing,
+damaged or from another release. If validation passed and the renderer could
+not keep the city loaded, close other applications using graphics memory and
+restart the game. The city licence is in [LICENSE-ASSETS.md](LICENSE-ASSETS.md).
 
 ### macOS
 
@@ -183,7 +185,8 @@ playtest is still needed.
 
 | Problem | What to do |
 |---|---|
-| "Rock City unavailable" | Run `sh install.sh` again. It says what is missing or wrong. |
+| A city file is missing or damaged | Run `sh install.sh` again to check the installation. |
+| The renderer could not keep the city loaded | Free graphics memory and restart. Keep Gardens on Auto. |
 | The game runs slowly | Choose a lower GPU preset under Settings → Graphics, or lower Clouds under Settings → Game. A large memory budget alone cannot predict frame rate. |
 | F1 to F12 change brightness or sound instead | Hold Fn, or turn on the standard function keys in the Mac's keyboard settings. |
 
@@ -488,6 +491,14 @@ the texture quality selected below.
 | 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,192 | All packed plant close-ups | High | 2048 | On |
 | 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,308 | All original plant close-ups | Ultra | 4096 | On |
 | 16 GB | 14 GiB or more | Original | 100% · 130,385 | Full release including close-up beds | Ultra | 4096 | On |
+
+The 4 GB preset also limits textures embedded in city models to 512 pixels
+on their longest side when a suitable mip level exists. It packs normals,
+tangents and eligible indices into smaller buffers while keeping the original
+geometry, texture coordinates and vertex colours. On foot this preset uses
+up to 1024 pixels for the character's textures and 512 for the Weigh House
+rooms and gate. The hall's lighting probes retain their full resolution.
+Greenhouse maps also use the 512-pixel limit on the 4 GB preset.
 
 All five presets keep the 92 ground sheets. At 4–12 GB, Auto uses the fitted
 earth surface at every distance. The distant earth model includes

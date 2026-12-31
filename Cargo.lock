@@ -126,6 +126,7 @@ dependencies = [
  "gt_stream",
  "gt_surface",
  "gt_synth",
+ "image",
  "meshopt",
  "naga",
  "png",

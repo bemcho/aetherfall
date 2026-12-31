@@ -162,7 +162,7 @@ impl fmt::Display for CityProblem {
             }
             Self::Incomplete { missing, first } => write!(
                 formatter,
-                "The renderer could not keep the whole city loaded. {missing} missing, starting with {first}."
+                "The city files passed validation. The renderer could not keep the whole city loaded.\nUnloaded parts: {missing}, starting with {first}."
             ),
         }
     }
