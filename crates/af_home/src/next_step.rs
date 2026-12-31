@@ -182,17 +182,23 @@ fn step_without_a_card(sim: &HomeSim) -> NextStep {
 }
 
 /// The first in the order they opened: a quiet Say opens before the close, which waits for it. An
-/// unanswered Trial goes before the Call, which settles it.
+/// unanswered Trial goes before the Call, which settles it, and a use that brings a short Aim before
+/// the close, which ends the Month.
 fn card_that_holds_the_clock(sim: &HomeSim) -> Option<NextStep> {
     let mut cards = sim.ledger().prompts.iter();
     let card = cards.find(|card| card.blocks())?;
-    let settled_by_the_call = (*card == Prompt::Call).then(|| unanswered_trial(sim));
-    Some(match settled_by_the_call.flatten() {
-        Some(trial) => NextStep::LookAt {
-            card: trial.clone(),
-            settled_on: sim.ledger().day,
-        },
-        None => NextStep::Answer(card.clone()),
+    let before_it = match card {
+        Prompt::Call => trial_that_the_call_settles(sim),
+        Prompt::Close => use_worth_building(sim),
+        _ => None,
+    };
+    Some(before_it.unwrap_or_else(|| NextStep::Answer(card.clone())))
+}
+
+fn trial_that_the_call_settles(sim: &HomeSim) -> Option<NextStep> {
+    Some(NextStep::LookAt {
+        card: unanswered_trial(sim)?.clone(),
+        settled_on: sim.ledger().day,
     })
 }
 
