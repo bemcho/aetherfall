@@ -3219,12 +3219,12 @@ R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({
         **R25_KTX2.pins,
-        PLACEMENT: "1d200b2c862b7b8b9e3550582affeb7c8634cda941fa760c21e8e2b330e75003",
+        PLACEMENT: "0179b28c05547c60264dd023cc28b2d1c7ff70d418ac0923133acbf9468f64a8",
     }),
-    register="4efbb55c7c41d6d09042af62e3521e3c99e3d2f3618443c49bb3ce84e942db92",
-    register_size=170819,
+    register="878fd85cc0ea7499804b30f05e8c58dc7ff6b21248092c43c9deab31da7c1014",
+    register_size=170820,
     distance_bounds="099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
-    sums="40643835fa8a093b03eb5c10c4f2b7e80abf0491c009d89dc96b07ed3d0335b9")
+    sums="98e23900a2446d30087dd6418bfc34e36c9d80a5fce5865893ae8e31b6701bbc")
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R26_KTX2
 COMPRESSED = MappingProxyType(
