@@ -750,7 +750,8 @@ fn stock_the_shelf(
     }
 }
 
-/// The classics, then the proved card; a line in place of what is not there.
+/// The classics, then the cards proved in this Month and the ones before; a line in place of what is
+/// not there.
 fn shelf_rows(pack: &HomePack, sim: &HomeSim, text: &HomeText) -> Vec<ShelfRow> {
     let line = |key| text.line(key).to_owned();
     let Ok(pack) = &pack.0 else {
@@ -767,10 +768,16 @@ fn shelf_rows(pack: &HomePack, sim: &HomeSim, text: &HomeText) -> Vec<ShelfRow> 
         ]
     };
     rows.extend(classics.into_iter().map(shelved));
-    if let Some(card) = proved_card(sim.ledger()).and_then(|id| pack.card(id)) {
+    let carried = sim.setup().carried.cards.iter().map(String::as_str);
+    let proved = carried.chain(proved_card(sim.ledger()));
+    let mut proved = proved
+        .filter_map(|id| pack.card(id))
+        .map(shelved)
+        .peekable();
+    if proved.peek().is_some() {
         rows.push(ShelfRow::Heading(line("library.proved")));
-        rows.push(shelved(card));
     }
+    rows.extend(proved);
     rows
 }
 
@@ -1405,10 +1412,7 @@ pub(crate) mod question_homes {
     };
     use af_sim::ids::Faction;
 
-    pub(crate) const SETUP: HomeSetup = HomeSetup {
-        age_seed: 1,
-        fast_from_start: false,
-    };
+    pub(crate) const SETUP: HomeSetup = HomeSetup::first_month(1);
 
     /// Day 16 on `pack` after the Say, Bench 1 free. The People covenant leaves the Bench jobs at
     /// their full length.
@@ -1914,14 +1918,21 @@ mod tests {
 mod panel_tests {
     use crate::camera::wheel_tests::{camera_distance, wheel_over};
     use af_cards::{pack::SlicePack, testkit::test_pack};
-    use af_home::{data::HomeData, testkit::home_with};
+    use af_home::{
+        data::HomeData,
+        testkit::{
+            act_accepted, dismiss_start_card, home_with, month_after, run_quietly_to_tick,
+            run_to_close,
+        },
+        time::dawn_of,
+    };
     use bevy::{
         input::mouse::MouseScrollUnit, picking::hover::HoverMap, ui_widgets::ScrollAreaPlugin,
     };
 
     use super::{
         fixtures::{assert_pill, family, mount_library, texts_below},
-        question_homes::{SETUP, after_the_proof, at_the_trial},
+        question_homes::{SETUP, after_the_proof, ask, at_the_trial},
         *,
     };
     use crate::{
@@ -2918,6 +2929,33 @@ mod panel_tests {
         assert!(!page.iter().any(|line| line == ABSTRACT));
         let unweighed = page.iter().filter(|line| *line == "not yet weighed");
         assert_eq!(unweighed.count(), 3);
+    }
+
+    #[test]
+    fn a_card_of_an_earlier_month_stays_on_the_shelf_with_this_months() {
+        let mut first = after_the_proof(test_pack());
+        run_to_close(&mut first);
+        act_accepted(&mut first, HomeAction::CloseMonth);
+        let kept = proved_card(first.ledger()).unwrap().to_owned();
+
+        let mut app = library_app(month_after(&first));
+        open_on(&mut app, None);
+        assert_eq!(shelf_items(&mut app).pop().unwrap().1, kept);
+        let shelf = words::<LibraryShelf>(&mut app);
+        let name = play_name(&kept, first.pack());
+        assert_eq!(shelf[shelf.len() - 3..], ["PROVED", "Real science", name]);
+
+        let mut second = month_after(&first);
+        dismiss_start_card(&mut second);
+        run_quietly_to_tick(&mut second, dawn_of(16) + 1);
+        ask(&mut second, "weather");
+        run_to_close(&mut second);
+        let new = proved_card(second.ledger()).unwrap().to_owned();
+        let mut app = library_app(second);
+        open_on(&mut app, None);
+        let shelved = shelf_items(&mut app);
+        let ids: Vec<&String> = shelved.iter().map(|(_, id)| id).collect();
+        assert_eq!(ids[ids.len() - 2..], [&kept, &new]);
     }
 
     #[test]

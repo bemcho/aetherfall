@@ -36,7 +36,7 @@ use super::{
     art::city,
     driver::{
         ChosenMonth, HomeActivity, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter,
-        alert_save_failed, write_the_save_now,
+        alert_no_next_month, alert_save_failed, next_month, write_the_save_now,
     },
     finished_months::{self, KeptMonth},
     hud_alerts::HomeAlerts,
@@ -45,7 +45,7 @@ use super::{
     travel::Weighing,
 };
 use crate::{
-    AppState, GAME_ID,
+    AppState, GAME_ID, GameFlags,
     pause::MatchPhase,
     text::{PAUSE_LOAD, PAUSE_SAVE},
     ui_theme::{
@@ -706,7 +706,7 @@ impl SavedGames<'_> {
         let stored = stored.ok_or(Refusal::Unreadable)?;
         let sim = open(stored.file.clone())?;
         let text = &self.look.text;
-        let date = sim.data().calendar.date_of(sim.day());
+        let date = sim.date_of(sim.day());
         let month = text
             .line("saves.month")
             .replace("{month}", &date.month.to_string())
@@ -961,6 +961,12 @@ impl Opening<'_, '_> {
         finished_months::keep_the_month_left(left.save_job())
     }
 
+    fn tell_no_next_month(&mut self, left: &HomeGame, text: &HomeText, error: &str) {
+        if let Some(alerts) = self.alerts.as_deref_mut() {
+            alert_no_next_month(alerts, text, left.sim.tick(), error);
+        }
+    }
+
     /// Lets no write of the Month with `hash` come later: the player deletes it.
     fn forget(&mut self, hash: u64) {
         if let Some(writer) = &mut self.writer {
@@ -979,9 +985,19 @@ fn nothing_loaded(error: SaveError) -> &'static str {
 }
 
 /// The button of the plain summary writes the closed Month (HA 3.16), keeps it for the Load window
-/// and opens a new one at once. When either fails there is one alert, and the player stays on the
-/// summary to press again.
-pub(super) fn start_a_new_month(left: Res<HomeGame>, look: Res<HomeLook>, mut opening: Opening) {
+/// and opens the next one at once. When no Month can follow, or either write fails, there is one
+/// alert, and the player stays on the summary.
+pub(super) fn start_a_new_month(
+    left: Res<HomeGame>,
+    look: Res<HomeLook>,
+    flags: Res<GameFlags>,
+    pack: Res<HomePack>,
+    mut opening: Opening,
+) {
+    let next = match next_month(&flags.0, &left.sim, &pack) {
+        Ok(next) => Box::new(next),
+        Err(error) => return opening.tell_no_next_month(&left, &look.text, &error),
+    };
     if opening.save_first(&left, &look.text).is_err() {
         return;
     }
@@ -991,7 +1007,7 @@ pub(super) fn start_a_new_month(left: Res<HomeGame>, look: Res<HomeLook>, mut op
         }
         return;
     }
-    opening.enter_home_on(ChosenMonth::AfterTheClose);
+    opening.enter_home_on(ChosenMonth::AfterTheClose { next });
 }
 
 /// "Back" on the summary of a Month that was only looked at: the saved Month is opened again, or
@@ -1166,14 +1182,14 @@ fn show_the_outcome(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use af_cards::pack::builtin_slice;
+    use af_cards::{pack::builtin_slice, use_row::Area};
     use af_home::{
         command::{HomeAction, Prompt},
         data::HomeData,
         rate::HomeSpeed,
         save::write_save,
         sim::HomeSetup,
-        testkit::{act, home_with, run_to_tick, start_day1},
+        testkit::{act, home_with, month_after, play_a_month, run_to_tick, start_day1},
         time::{HomeTick, dawn_of},
     };
     use bevy::{
@@ -1269,10 +1285,7 @@ mod tests {
 
     /// A Month at `tick`, with Long Count on Bench 1 since day 1.
     fn month_at(tick: HomeTick) -> HomeSim {
-        let setup = HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(1);
         let pack = builtin_slice().ok();
         let mut sim = home_with(HomeData::builtin().unwrap(), setup, pack);
         start_day1(&mut sim);
@@ -1432,6 +1445,25 @@ mod tests {
         for written in [Some(in_the_future), None] {
             assert_eq!(age_line(written, now, &text), "time unknown");
         }
+    }
+
+    #[test]
+    fn a_slot_of_a_later_month_shows_the_date_the_clock_had() {
+        let scratch = Scratch::new("slots-save-later-month");
+        let mut app = live_home(&scratch, &[]);
+        let mut first = home_with(
+            HomeData::builtin().unwrap(),
+            HomeSetup::first_month(1),
+            game(&app).sim.pack().cloned(),
+        );
+        play_a_month(&mut first, "PLA-2c", Area::People);
+        stand_at(&mut app, month_after(&first), HomeSpeed::Paused);
+        open(&mut app, SlotList::Save);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(
+            row(&mut app, FIRST).detail,
+            "Month 2, day 16, Dawn, just now"
+        );
     }
 
     #[test]

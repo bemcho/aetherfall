@@ -32,10 +32,7 @@ fn an_occupied_plot_is_taken_until_garden_capacity_is_exhausted() {
 fn open_home() -> HomeSim {
     let mut sim = HomeSim::new(
         HomeData::builtin().unwrap(),
-        &HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        },
+        &HomeSetup::first_month(1),
         None,
     )
     .unwrap();

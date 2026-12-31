@@ -151,7 +151,7 @@ pub(super) fn add_buttons_beside_the_date(
     look: Res<HomeLook>,
     mut commands: Commands,
 ) {
-    let signs = longest_clock_line(&look.text, game.sim.data()) as f32;
+    let signs = longest_clock_line(&look.text, &game.sim) as f32;
     let date_width = (signs * MONO_SIGN_WIDTH * UiTheme::HUD_TEXT_PX).ceil();
     for (panel, children) in &panels {
         for &child in children {
@@ -350,8 +350,8 @@ mod tests {
     /// A Month with no card open and 3x unlocked from the start.
     fn unlocked_month() -> HomeSim {
         let setup = HomeSetup {
-            age_seed: 1,
             fast_from_start: true,
+            ..HomeSetup::first_month(1)
         };
         let data = HomeData::builtin().unwrap();
         let mut sim = home_with(data, setup, builtin_slice().ok());
