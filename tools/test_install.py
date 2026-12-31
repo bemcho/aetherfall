@@ -1497,8 +1497,8 @@ class TheMenuOfApplications(Installation):
         self.assert_done(self.install())
         lines = self.lines()
         self.assertEqual(lines["Exec"], f'sh "{self.checkout}/aether.sh"')
-        self.assertEqual(lines["Icon"], f"{self.checkout}/assets/icon/aetherfall.svg")
-        self.assertTrue((ROOT / "assets/icon/aetherfall.svg").is_file())
+        self.assertEqual(lines["Icon"], f"{self.checkout}/assets/icon/aetherfall-256.png")
+        self.assertTrue((ROOT / "assets/icon/aetherfall-256.png").is_file())
 
     def test_the_entry_is_named_like_the_games_window(self):
         source = (ROOT / "crates/aetherfall/src/lib.rs").read_text()
@@ -1527,8 +1527,69 @@ class TheMenuOfApplications(Installation):
 
     def test_a_mac_gets_no_entry(self):
         self.environment |= {"FAKE_SYSTEM": "Darwin", "FAKE_MACHINE": "arm64"}
+        (self.home / "Desktop").mkdir()
         self.assert_done(self.install())
         self.assertFalse(list(self.home.rglob("*.desktop")))
+
+
+class TheDesktop(Installation):
+    """On Linux the game gets a shortcut on the desktop, where there is one."""
+
+    def setUp(self):
+        super().setUp()
+        self.menu_entry = self.data.parent / "applications/aetherfall.desktop"
+        self.desktop = self.home / "Desktop"
+
+    def add_program(self, name, *lines):
+        program = self.programs / name
+        program.write_text("\n".join(("#!/bin/sh", *lines, "")))
+        program.chmod(0o755)
+
+    def test_the_shortcut_is_the_entry_of_the_menu_and_can_be_started(self):
+        self.desktop.mkdir()
+        self.assert_done(self.install())
+        shortcut = self.desktop / "aetherfall.desktop"
+        self.assertEqual(shortcut.read_text(), self.menu_entry.read_text())
+        self.assertTrue(os.access(shortcut, os.X_OK))
+
+    def test_the_shortcut_goes_where_the_computer_has_its_desktop(self):
+        self.desktop = self.home / "Bureau de jeu"
+        self.desktop.mkdir()
+        self.add_program("xdg-user-dir", f"echo '{self.desktop}'")
+        self.assert_done(self.install())
+        self.assertTrue((self.desktop / "aetherfall.desktop").is_file())
+
+    def test_a_computer_without_a_desktop_gets_no_shortcut(self):
+        self.assert_done(self.install())
+        self.assertEqual(list(self.home.rglob("*.desktop")), [self.menu_entry])
+
+    def test_a_home_folder_named_as_the_desktop_gets_no_shortcut(self):
+        self.add_program("xdg-user-dir", "echo \"$HOME/\"")
+        self.assert_done(self.install())
+        self.assertFalse((self.home / "aetherfall.desktop").exists())
+
+    def test_the_shortcut_is_marked_as_trusted(self):
+        self.desktop.mkdir()
+        self.add_program("gio", "printf '%s\\n' \"$*\" > \"$HOME/gio asked\"")
+        run = self.install()
+        self.assert_done(run)
+        self.assertEqual((self.home / "gio asked").read_text(),
+                         f"set {self.desktop}/aetherfall.desktop metadata::trusted true\n")
+        self.assertNotIn("Allow Launching", run.output)
+
+    def test_a_shortcut_that_cannot_be_marked_as_trusted_says_what_to_do(self):
+        self.desktop.mkdir()
+        self.add_program("gio", "exit 1")
+        run = self.install()
+        self.assert_done(run)
+        self.assertIn("Allow Launching", run.output)
+
+    def test_a_shortcut_that_cannot_be_written_does_not_stop_the_installation(self):
+        (self.desktop / "aetherfall.desktop").mkdir(parents=True)
+        run = self.install()
+        self.assert_done(run)
+        self.assertIn(f"{self.desktop}/aetherfall.desktop could not be written", run.output)
+        self.assertIn("Aetherfall is ready", run.output)
 
 
 class TheRepositorysList(unittest.TestCase):

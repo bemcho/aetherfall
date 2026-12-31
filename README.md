@@ -53,8 +53,9 @@ downloaded. Options of the game can follow, for example `sh aether.sh --rock-cit
 | `sh aether.sh` | `powershell -ExecutionPolicy Bypass -File aether.ps1` |
 
 On Linux the installer also puts Aetherfall into the menu of applications, as
-`~/.local/share/applications/aetherfall.desktop`. The taskbar takes the game's icon from
-there. Each installation writes that file anew. Delete it to take the game out of the menu.
+`~/.local/share/applications/aetherfall.desktop`, and a shortcut `aetherfall.desktop` on
+the desktop. The taskbar takes the game's icon from the menu's file. Each installation
+writes both files anew. Delete them to take the game out of the menu and off the desktop.
 
 `--yes` installs missing tools without asking; the script still asks before it
 deletes. `--into FOLDER` says where to put the game, for example
