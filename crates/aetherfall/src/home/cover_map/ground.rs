@@ -128,11 +128,46 @@ pub(crate) struct Ground {
     first: IVec2,
     size: IVec2,
     cells: Vec<Cell>,
+    /// Summed-area table of open cells (x) and gaps (y), with a zero top row
+    /// and left column. Derived from the cells, never stored in the disk cache.
+    openings: Vec<UVec2>,
     highest_m: f32,
     lowest_m: f32,
 }
 
 impl Ground {
+    fn from_cells(
+        first: IVec2,
+        size: IVec2,
+        cells: Vec<Cell>,
+        highest_m: f32,
+        lowest_m: f32,
+    ) -> Self {
+        let width = size.x as usize;
+        let stride = width + 1;
+        let mut openings = vec![UVec2::ZERO; stride * (size.y as usize + 1)];
+        for (z, row) in cells.chunks_exact(width).enumerate() {
+            let mut count = UVec2::ZERO;
+            for (x, cell) in row.iter().enumerate() {
+                match cell {
+                    Cell::Open => count.x += 1,
+                    Cell::Covered { rock: None, .. } => count.y += 1,
+                    Cell::Covered { rock: Some(_), .. } => {}
+                }
+                let above = z * stride + x + 1;
+                openings[above + stride] = openings[above] + count;
+            }
+        }
+        Self {
+            first,
+            size,
+            cells,
+            openings,
+            highest_m,
+            lowest_m,
+        }
+    }
+
     pub(super) fn encoded_capacity(&self) -> usize {
         24 + self.cells.len() * 13
     }
@@ -179,13 +214,7 @@ impl Ground {
                 _ => return None,
             });
         }
-        Some(Self {
-            first,
-            size,
-            cells,
-            highest_m,
-            lowest_m,
-        })
+        Some(Self::from_cells(first, size, cells, highest_m, lowest_m))
     }
 
     /// The ground of an island with its origin at `origin_m`, in a city whose lowest corner is at
@@ -197,16 +226,17 @@ impl Ground {
             .flat_map(|face| face.corners)
             .fold(f32::MIN, |highest, corner| highest.max(corner.y));
         let size = columns.size / COLUMNS_A_SIDE;
-        Some(Self {
-            first: columns.first / COLUMNS_A_SIDE,
+        let cells = (0..size.y)
+            .flat_map(|south| (0..size.x).map(move |east| IVec2::new(east, south)))
+            .map(|cell| columns.cell(cell))
+            .collect();
+        Some(Self::from_cells(
+            columns.first / COLUMNS_A_SIDE,
             size,
-            cells: (0..size.y)
-                .flat_map(|south| (0..size.x).map(move |east| IVec2::new(east, south)))
-                .map(|cell| columns.cell(cell))
-                .collect(),
+            cells,
             highest_m,
-            lowest_m: city_foot_m.min(origin_m + WATER_FOOT_M),
-        })
+            city_foot_m.min(origin_m + WATER_FOOT_M),
+        ))
     }
 
     /// Nothing of the island stands higher.
@@ -224,15 +254,26 @@ impl Ground {
         if space.min.y > self.highest_m {
             return Way::OverRock;
         }
-        let mut way = Way::OverRock;
-        for cell in self.cells_under(space) {
-            match cell {
-                Cell::Open => return Way::BesideTheIsland,
-                Cell::Covered { rock: None, .. } => way = Way::OverGaps,
-                Cell::Covered { rock: Some(_), .. } => {}
-            }
+        let cell = |xz: Vec2| (xz / CELL_M).floor().as_ivec2() - self.first;
+        let low = cell(space.min.xz());
+        let high = cell(space.max.xz());
+        if low.min_element() < 0 || high.cmpge(self.size).any() {
+            return Way::BesideTheIsland;
         }
-        way
+        // Both corner cells count, even when the box ends exactly on a grid line.
+        // Subtract the counts north of the box from the same strip through its last row.
+        let strip = |row: i32| {
+            let start = (row * (self.size.x + 1)) as usize;
+            self.openings[start + high.x as usize + 1] - self.openings[start + low.x as usize]
+        };
+        let count = strip(high.y + 1) - strip(low.y);
+        if count.x != 0 {
+            Way::BesideTheIsland
+        } else if count.y != 0 {
+            Way::OverGaps
+        } else {
+            Way::OverRock
+        }
     }
 
     /// Whether every look that came this way has ended before it is anywhere in this space.
@@ -240,23 +281,25 @@ impl Ground {
         if space.max.y < self.lowest_m {
             return true;
         }
-        match way {
-            Way::OverRock => self.is_rock(space) || self.is_under_every_face(space),
-            Way::OverGaps => self.is_under_every_face(space),
-            Way::BesideTheIsland => false,
+        if way == Way::BesideTheIsland {
+            return false;
         }
-    }
-
-    fn is_rock(&self, space: &Aabb3d) -> bool {
-        self.cells_under(space).all(|cell| {
-            matches!(cell, Cell::Covered { rock: Some(rock), .. }
-                if space.max.y < rock.top_m && space.min.y > rock.bottom_m)
-        })
-    }
-
-    fn is_under_every_face(&self, space: &Aabb3d) -> bool {
-        self.cells_under(space)
-            .all(|cell| matches!(cell, Cell::Covered { lowest_m, .. } if space.max.y < lowest_m))
+        // One of the two conditions must hold over the entire box. Different
+        // cells satisfying different conditions are not enough.
+        let mut inside_rock = way == Way::OverRock;
+        let mut below_faces = true;
+        for cell in self.cells_under(space) {
+            let Cell::Covered { lowest_m, rock } = cell else {
+                return false;
+            };
+            below_faces &= space.max.y < lowest_m;
+            inside_rock &=
+                rock.is_some_and(|rock| space.max.y < rock.top_m && space.min.y > rock.bottom_m);
+            if !inside_rock && !below_faces {
+                return false;
+            }
+        }
+        true
     }
 
     /// The cells over and under the space, open ones past the grid.
@@ -443,6 +486,82 @@ mod tests {
 
     const TOP_M: f32 = 100.0;
     const UNDERSIDE_M: f32 = 40.0;
+
+    #[test]
+    fn beam_queries_match_scanning_every_cell_across_grid_edges_and_gaps() {
+        let rock = Cell::Covered {
+            lowest_m: 5.0,
+            rock: Some(Rock {
+                bottom_m: 10.0,
+                top_m: TOP_M,
+            }),
+        };
+        let gap = Cell::Covered {
+            lowest_m: UNDERSIDE_M,
+            rock: None,
+        };
+        let ground = Ground::from_cells(
+            IVec2::new(-2, -1),
+            IVec2::new(4, 3),
+            [
+                [rock, gap, rock, rock],
+                [rock, rock, rock, Cell::Open],
+                [gap, rock, gap, rock],
+            ]
+            .concat(),
+            TOP_M,
+            WATER_FOOT_M,
+        );
+        let edges = [
+            -16.01, -16.0, -8.001, -8.0, -0.01, 0.0, 7.99, 8.0, 15.99, 16.0,
+        ];
+        let spans = edges
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &low)| edges[i..].iter().map(move |&high| (low, high)));
+        for (west, east) in spans.clone() {
+            for (north, south) in spans.clone() {
+                for height in [-331.0, 4.0, 5.0, 10.0, 30.0, 40.0, 99.0, 100.0, 101.0] {
+                    let space = Aabb3d {
+                        min: Vec3::new(west, height, north).into(),
+                        max: Vec3::new(east, height + 1.0, south).into(),
+                    };
+                    assert_matches_scan(&ground, &space);
+                }
+            }
+        }
+    }
+
+    fn assert_matches_scan(ground: &Ground, space: &Aabb3d) {
+        let cells = || ground.cells_under(space);
+        let expected = if space.min.y > ground.highest_m {
+            Way::OverRock
+        } else if cells().any(|cell| cell == Cell::Open) {
+            Way::BesideTheIsland
+        } else if cells().any(|cell| matches!(cell, Cell::Covered { rock: None, .. })) {
+            Way::OverGaps
+        } else {
+            Way::OverRock
+        };
+        assert_eq!(ground.way_through(space), expected, "{space:?}");
+        let inside_rock = cells().all(|cell| {
+            matches!(cell, Cell::Covered { rock: Some(rock), .. }
+            if space.max.y < rock.top_m && space.min.y > rock.bottom_m)
+        });
+        let below_faces = cells().all(|cell| {
+            matches!(cell, Cell::Covered { lowest_m, .. }
+            if space.max.y < lowest_m)
+        });
+        for way in [Way::OverRock, Way::OverGaps, Way::BesideTheIsland] {
+            let hidden = space.max.y < ground.lowest_m
+                || match way {
+                    Way::OverRock => inside_rock || below_faces,
+                    Way::OverGaps => below_faces,
+                    Way::BesideTheIsland => false,
+                };
+            assert_eq!(ground.hides(space, way), hidden, "{way:?} {space:?}");
+        }
+    }
 
     /// A level square between two corners, looking up.
     fn floor(low: Vec2, high: Vec2, height_m: f32) -> [Triangle; 2] {
