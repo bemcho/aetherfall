@@ -2292,12 +2292,12 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r26.name, "2c4e6706-r26-ktx2")
         self.assertIs(release.COMPRESSED[r26.name], r26)
         self.assertEqual(r26.pins, dict(r25.pins) | {
-            release.PLACEMENT: "1d200b2c862b7b8b9e3550582affeb7c8634cda941fa760c21e8e2b330e75003",
+            release.PLACEMENT: "45578b8d1631abca9e6f0928715434b24fc81c441c2242ea489136cdc4fa40db",
         })
-        own = {"register": "4efbb55c7c41d6d09042af62e3521e3c99e3d2f3618443c49bb3ce84e942db92",
-               "register_size": 170819,
+        own = {"register": "4db11c652b3011e6fded57be1432eee719696af11a98eadccaccd75d92a04c72",
+               "register_size": 170820,
                "distance_bounds": "099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
-               "sums": "40643835fa8a093b03eb5c10c4f2b7e80abf0491c009d89dc96b07ed3d0335b9"}
+               "sums": "53e0f991f8056a87a95c13e81db126dbc28c762446308f4af152893fa12059f2"}
         for field, pin in own.items():
             with self.subTest(field=field):
                 self.assertEqual(getattr(r26, field), pin)
@@ -6381,9 +6381,9 @@ class InstalledR26Ktx2(SealedCompressedRelease, unittest.TestCase):
 
     def test_the_gardens_greenhouse_and_walking_ground_match_the_side_railings(self):
         for folder, expected in (
-            ("gardens", "2fb212b06b646cafe1d9ca1125908b0f17e8bc91b7fb63f5d815f3a6157d3b83"),
-            ("greenhouse", "40f7b53a761b0e653f748cfa6576bc203f7379d16658f497d5617d50e5c13a62"),
-            ("walk", "fa2e3f0de322c846b16a2d87ff295f24d5af12e451cbb47db10843e89e756f14"),
+            ("gardens", "3555a4260d2030162236f15ef0c920f5fbdb579ff92aeb2689876a35c6440bbf"),
+            ("greenhouse", "9569a96856838912413e6419022d1680153d6a7995a5f42c68fa1b3df9908931"),
+            ("walk", "d8f474ae49c10f36b3efc068cb541627cb6e3eada1679d87ab177b73506768f4"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()
