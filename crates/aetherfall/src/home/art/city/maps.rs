@@ -1,5 +1,7 @@
 //! Apply the memory preset to shared maps and the contents of streamed models.
 
+mod walk;
+
 use bevy::{
     asset::AssetPath,
     mesh::{MeshAttributeCompressionFlags, MeshCompressionArgs},
@@ -47,7 +49,7 @@ pub(super) fn limit_garden_images(
 pub(super) fn add_city_packing(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        (limit_embedded_images, pack_city_meshes)
+        (limit_embedded_images, pack_city_meshes, walk::limit_images)
             .after(bevy::asset::AssetTrackingSystems)
             .run_if(resource_equals(StartupGraphics::Minimum)),
     );
@@ -87,7 +89,7 @@ fn pack_city_meshes(
     for event in events.read() {
         if let AssetEvent::LoadedWithDependencies { id } = *event
             && let Some(path) = server.get_path(id)
-            && compact_city_asset(*graphics, &path)
+            && (compact_city_asset(*graphics, &path) || walk::house_model(&path))
             && let Some(mesh) = meshes.get_mut_untracked(id)
             && let Err(errors) = mesh.compress_mesh(&args)
         {
