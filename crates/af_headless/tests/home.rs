@@ -346,7 +346,8 @@ fn home_replay_without_hashes_uses_the_supplied_data() {
     )
     .unwrap();
     // The shipped events fall after day 15, so this short Month has none.
-    fs::write(dir.0.join("home/events.ron"), "[]").unwrap();
+    let no_events = "(plan: (written: {}, drawn: (windows: [], unseen_last_month: 0)), events: [])";
+    fs::write(dir.0.join("home/events.ron"), no_events).unwrap();
     let short_month_data = include_str!("../../../data/home/home.ron")
         .replace("month_days: 45", "month_days: 15")
         .replace("weighing_day: 15", "weighing_day: 14");

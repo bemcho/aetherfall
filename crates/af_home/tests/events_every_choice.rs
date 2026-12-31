@@ -1,4 +1,5 @@
-//! Three scripted Months that together take every choice of every event (HA 5.2, M17 Task 6).
+//! Three scripted first Months that together take every choice of every event they have (HA 5.2,
+//! M17 Task 6). `next_month.rs` takes the choices of the events that come later.
 //! `record_events_every_choice` prints their fixtures, which `golden.rs` replays.
 
 mod common;
@@ -7,9 +8,10 @@ use af_cards::use_row::Area;
 use af_home::{
     command::{HomeAction, HomeEvent},
     data::HomeData,
+    events,
     ids::BenchId,
     ledger::{Job, Ledger},
-    testkit::replay_events,
+    testkit::{home, replay_events},
     time::{Day, HomeTick, dawn_of, dusk_of},
     trace::{home_hashes_text, run_log},
 };
@@ -137,11 +139,13 @@ fn play(month: &Month) -> Script {
 }
 
 #[test]
-fn every_choice_of_every_event_is_taken_in_one_of_the_months() {
+fn every_choice_of_a_first_months_events_is_taken_in_one_of_the_months() {
+    let first_month = home();
     let mut offered = BTreeSet::new();
-    for event in HomeData::builtin().unwrap().events {
-        for choice in event.choices {
-            offered.insert((event.id.clone(), choice.id));
+    for placed in first_month.schedule().events() {
+        let event = events::event(first_month.data(), &placed.id).unwrap();
+        for choice in &event.choices {
+            offered.insert((event.id.clone(), choice.id.clone()));
         }
     }
     let logs = MONTHS.each_ref().map(|month| play(month).log);

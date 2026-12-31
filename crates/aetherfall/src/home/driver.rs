@@ -52,10 +52,10 @@ use super::{
     pick::HomeSelection,
     save_folder,
     save_slot::{
-        NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, new_month, open_home,
+        NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, month_after, open_home,
         written_line,
     },
-    text::{HomeText, save_failed_line, set_aside_line},
+    text::{HomeText, no_next_month_line, save_failed_line, set_aside_line},
     travel::CradleReached,
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
@@ -151,7 +151,7 @@ pub struct HomeEventMsg {
 
 /// What `build_home` found when it opened the save, told on the first entry to Home: the loaded
 /// or set-aside save, and whether `--home-record` and `--age-seed` were ignored because a saved
-/// Month was loaded.
+/// Month was loaded, or the seed because a closed one goes on.
 #[derive(Resource, Debug)]
 pub struct OpenedNotice {
     pub opened: Opened,
@@ -324,6 +324,7 @@ fn prepare_home(
 ) -> Result<HomeStart, HomeStartError> {
     table
         .check_plot_count(data.shelf.plots)
+        .and_then(|()| table.check_event_places(&data.events))
         .map_err(|error| error.to_string())?;
     let save_path = save_path_in_use(flags);
     match &flags.home_replay {
@@ -385,10 +386,11 @@ fn open_month(
         return Ok(resume_month(flags, sim, opened, save_path));
     }
     let game = new_game(flags, sim, save_path, new_recording(flags)?);
+    let keeps_its_seed = opened == Opened::NewAfterClosed;
     let notice = reads_the_save(flags).then_some(OpenedNotice {
         opened,
         record_ignored: false,
-        seed_ignored: false,
+        seed_ignored: keeps_its_seed && flags.age_seed.is_some(),
     });
     Ok(HomeStart {
         game,
@@ -397,13 +399,15 @@ fn open_month(
     })
 }
 
-/// The setup of a new Month, on `--age-seed`'s seed or one of its own; a film's is always the same.
+/// The setup of a home's first Month, on `--age-seed`'s seed or one of its own; a film's is always
+/// the same. A later Month keeps the seed of the one before (`month_after`).
 fn new_setup(flags: &Flags) -> Result<HomeSetup, String> {
     let film_seed = flags.capture.is_some().then_some(FILM_AGE_SEED);
     let chosen_seed = flags.age_seed.or(film_seed);
+    let age_seed = age_seed_for(chosen_seed, unix_nanos()?, std::process::id());
     Ok(HomeSetup {
-        age_seed: age_seed_for(chosen_seed, unix_nanos()?, std::process::id()),
         fast_from_start: flags.home_debug,
+        ..HomeSetup::first_month(age_seed)
     })
 }
 
@@ -432,19 +436,38 @@ fn new_game(
 const NEXT_MONTH_NOT_RECORDED_LINE: &str =
     "Home: --home-record keeps the closed Month's recording; the new Month is not recorded";
 
-/// The Month after the one the player closed. It is new however the game was started: no save is
-/// read, so neither the closed Month nor a staged one opens again, a replay is not played a second
-/// time, and nothing is written over the closed Month's recording.
-fn next_month(flags: &Flags, pack: Option<SlicePack>) -> Result<HomeStart, HomeStartError> {
-    let sim = new_month(home_data(flags)?, &new_setup(flags)?, pack)?;
+/// The Month after `closed`, which the player closed. No save is read, so neither the closed Month
+/// nor a staged one opens again.
+///
+/// # Errors
+/// When no Month can follow `closed`, or the data or the clock cannot be read.
+pub(super) fn next_month(
+    flags: &Flags,
+    closed: &HomeSim,
+    pack: &HomePack,
+) -> Result<HomeSim, String> {
+    month_after(
+        closed,
+        home_data(flags)?,
+        new_setup(flags)?,
+        pack.installed(),
+    )
+}
+
+/// Home on `sim`, the Month after a closed one. It is new however the game was started: a replay is
+/// not played a second time, and nothing is written over the closed Month's recording.
+fn start_next_month(flags: &Flags, sim: HomeSim) -> HomeStart {
     if flags.home_record.is_some() {
         info!("{NEXT_MONTH_NOT_RECORDED_LINE}");
     }
-    Ok(HomeStart {
+    if flags.age_seed.is_some() {
+        info!("{}", seed_ignored_line(sim.setup().age_seed));
+    }
+    HomeStart {
         game: new_game(flags, sim, save_path_in_use(flags), None),
         replay: None,
         notice: None,
-    })
+    }
 }
 
 fn paused_game(sim: HomeSim, save_path: PathBuf) -> HomeGame {
@@ -641,10 +664,7 @@ pub(super) fn register_slots(app: &mut App, flags: &Flags) {
         return;
     }
     let data = home_data(flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
-    let setup = HomeSetup {
-        age_seed: 0,
-        fast_from_start: false,
-    };
+    let setup = HomeSetup::first_month(0);
     let sim = HomeSim::new(data, &setup, None)
         .unwrap_or_else(|error| refuse_to_start(&error.to_string().into()));
     app.insert_resource(paused_game(sim, save_path_in_use(flags)));
@@ -669,7 +689,7 @@ pub(super) enum ChosenMonth {
     /// The one a start of the game would open.
     AsAtStart,
     /// The new Month that follows the closed one, in the view the player has.
-    AfterTheClose,
+    AfterTheClose { next: Box<HomeSim> },
 }
 
 /// Home entered from any state with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
@@ -693,9 +713,7 @@ fn open_the_month_for_the_table(world: &mut World) {
             let opened = Opened::Loaded { path, hash };
             Ok(resume_month(flags, *sim, opened, save_path_in_use(flags)))
         }
-        Some(ChosenMonth::AfterTheClose) => {
-            next_month(flags, world.resource::<HomePack>().installed())
-        }
+        Some(ChosenMonth::AfterTheClose { next }) => Ok(start_next_month(flags, *next)),
         Some(ChosenMonth::AsAtStart) | None => home_data(flags)
             .map_err(HomeStartError::from)
             .and_then(|data| {
@@ -1359,6 +1377,16 @@ pub(super) fn alert_save_failed(
     raise_alert(alerts, save_failed_line(error, text), day_of(tick));
 }
 
+/// No Month can follow the finished one for `error`; it stays on the screen.
+pub(super) fn alert_no_next_month(
+    alerts: &mut HomeAlerts,
+    text: &HomeText,
+    tick: HomeTick,
+    error: &str,
+) {
+    raise_alert(alerts, no_next_month_line(error, text), day_of(tick));
+}
+
 fn raise_alert(alerts: &mut HomeAlerts, text: String, day: Day) {
     // The alert kinds are the HUD's (M11); a save alert is told like a prompt's, with no place.
     let alert = Alert {
@@ -1434,6 +1462,7 @@ mod tests {
         ecs::{message::MessageCursor, schedule::SingleThreadedExecutor},
         input_focus::InputFocus,
         time::TimeUpdateStrategy,
+        ui::InteractionDisabled,
         ui_widgets::Activate,
     };
     use gt_settings::SettingsOpen;
@@ -2358,6 +2387,20 @@ mod tests {
     }
 
     #[test]
+    fn home_does_not_start_with_an_event_that_has_no_place_on_the_table() {
+        let flags = flags(&["--home", "--new"]);
+        let mut data = home_data(&flags).unwrap();
+        data.events[0].id = "ferry-late".into();
+        let table = city::table_for(&flags).unwrap();
+        let refused = prepare_home(&flags, &HomePack::load(&flags), data, &table).err();
+        let refused = refused.expect("the start is refused").to_string();
+        assert!(
+            refused.contains("table.ron: event_places: missing ferry-late"),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn an_age_seed_is_ignored_when_a_save_is_loaded() {
         let scratch = Scratch::new("home-age-seed-ignored");
         let save = staged_copy(&scratch, "say_people_win");
@@ -3277,6 +3320,163 @@ mod tests {
         assert!(game(&app).sim.ledger().prompts.contains(&Prompt::StartCard));
         // The closed save stays until the new Month's first save replaces it.
         assert!(closed(&save));
+    }
+
+    /// The Month `app` begins with, after its first step: its seed, what it was handed on and the
+    /// days of its events, and the hash of its state.
+    fn begun(app: &mut App) -> (HomeSetup, u64) {
+        reach_tick(app, 1);
+        let sim = &game(app).sim;
+        (sim.setup().clone(), sim.state_hash())
+    }
+
+    fn start_on(save: &Path, scratch: &Scratch) -> App {
+        home_app_at(save, scratch, &["--home", "--continue"], &[])
+    }
+
+    #[test]
+    fn the_summary_button_and_a_start_on_the_closed_save_open_the_same_month() {
+        let scratch = Scratch::new("home-new-month-both-ways");
+        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &[]);
+        until_the_writer_is_idle(&mut app);
+        press_the_new_month_button(&mut app);
+        let by_the_button = begun(&mut app);
+
+        assert!(closed(&save));
+        let by_the_start = begun(&mut start_on(&save, &scratch));
+
+        assert_eq!(by_the_button, by_the_start);
+        let (setup, _) = by_the_start;
+        let before = loaded(&save);
+        assert_eq!(setup.age_seed, before.setup().age_seed);
+        assert_eq!(setup.carried, before.carried_over().unwrap());
+        assert_eq!(setup.carried.month.get(), 2);
+        assert!(setup.carried.findings.contains("PLA-2c"));
+        assert_eq!(setup.event_days.map(|days| days.len()), Some(6));
+    }
+
+    #[test]
+    fn a_new_month_quit_at_its_start_card_is_the_same_month_at_the_next_start() {
+        let scratch = Scratch::new("home-new-month-quit-at-the-card");
+        let save = closed_save(&scratch);
+        let mut app = start_on(&save, &scratch);
+        let at_the_card = begun(&mut app);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::StartCard));
+
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert!(!closed(&save));
+
+        assert_eq!(begun(&mut start_on(&save, &scratch)), at_the_card);
+    }
+
+    /// Presses Enter on the start card, whose default button is Begin.
+    fn begin_at_the_start_card(app: &mut App) {
+        reach_tick(app, 1);
+        tap(app, KeyCode::Enter);
+        reach_tick(app, 2);
+    }
+
+    /// Presses the first choice the open event card lets the player take.
+    fn answer_the_open_card(app: &mut App) {
+        use crate::home::event_cards::{ChoiceButton, EventCard};
+
+        let world = app.world_mut();
+        let mut open =
+            world.query_filtered::<Entity, (With<ChoiceButton>, Without<InteractionDisabled>)>();
+        let choice = open.iter(world).next().expect("a choice to take");
+        world.trigger(Activate { entity: choice });
+        frames(app, 3);
+        assert_eq!(count::<EventCard>(app), 0, "the event card stays open");
+    }
+
+    /// Escape leaves the Benches as they are.
+    fn leave_the_bench_panel(app: &mut App) {
+        use crate::home::cards::BenchPanelCard;
+
+        tap(app, KeyCode::Escape);
+        assert_eq!(
+            count::<BenchPanelCard>(app),
+            0,
+            "the Bench panel stays open"
+        );
+    }
+
+    /// Plays on at the fastest speed until "Close the Month" waits. Each event is answered on its
+    /// card, and the Bench panel is closed whenever it opens.
+    fn play_to_the_closing_page(app: &mut App) {
+        use crate::home::{
+            cards::{BenchPanelCard, CloseMonthButton},
+            event_cards::EventCard,
+        };
+
+        let month_days = game(app).sim.data().clock.month_days;
+        let most_frames = dawn_of(month_days + 1) * FIXED_STEPS_PER_HOME_TICK;
+        for _ in 0..most_frames {
+            if count::<CloseMonthButton>(app) == 1 {
+                return;
+            }
+            if count::<EventCard>(app) == 1 {
+                answer_the_open_card(app);
+            }
+            if count::<BenchPanelCard>(app) == 1 {
+                leave_the_bench_panel(app);
+            }
+            set_speed(app, HomeSpeed::Three);
+            app.update();
+        }
+        panic!("no closing page: {:?}", game(app).sim.ledger().prompts);
+    }
+
+    #[test]
+    fn a_later_month_is_played_in_the_app_from_its_start_card_to_the_next_month() {
+        let scratch = Scratch::new("home-later-month-played");
+        let save = closed_save(&scratch);
+        let start = [
+            "--home",
+            "--continue",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let mut app = launch_app_with(&scratch, &start, |_| {});
+        frames(&mut app, 2);
+        begin_at_the_start_card(&mut app);
+        let second = game(&app).sim.setup().clone();
+        let drawn = second.event_days.expect("a later Month keeps its days");
+
+        play_to_the_closing_page(&mut app);
+        let answered = &game(&app).sim.ledger().events_done;
+        let answered: Vec<_> = answered.iter().map(|(event, _)| event.clone()).collect();
+        assert_eq!(answered.len(), 6);
+        assert_eq!(
+            answered,
+            Vec::from_iter(drawn.into_iter().map(|day| day.id))
+        );
+
+        close_the_month(&mut app);
+        press_the_new_month_button(&mut app);
+        assert_a_new_month_is_on_the_screen(&mut app);
+        assert_eq!(second.carried.month.get(), 2);
+        assert_eq!(game(&app).sim.setup().carried.month.get(), 3);
+    }
+
+    #[test]
+    fn a_new_month_keeps_the_seed_of_the_closed_one_whatever_age_seed_says() {
+        let scratch = Scratch::new("home-new-month-seed-ignored");
+        let save = closed_save(&scratch);
+        let seed_before = loaded(&save).setup().age_seed;
+        let continued = [
+            "--home",
+            "--continue",
+            "--age-seed",
+            "7",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let start = prepared(&continued).unwrap();
+        assert_ne!(seed_before, 7);
+        assert_eq!(start.game.sim.setup().age_seed, seed_before);
+        assert!(start.notice.is_some_and(|notice| notice.seed_ignored));
     }
 
     #[test]

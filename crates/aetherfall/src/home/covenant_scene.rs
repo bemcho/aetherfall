@@ -6,6 +6,7 @@ use af_cards::use_row::Area;
 use af_home::{
     data::HomeData,
     ledger::{BuiltUse, Covenant, Ledger, TallyLine, Tender},
+    sim::HomeSim,
     time::Day,
 };
 
@@ -148,11 +149,12 @@ pub struct TallyText {
 
 /// "Year 340, Month 1, day 15: Long Count, Carried, 1,050 to 450", the held Tender's Standing
 /// first, and the two Tenders.
-pub fn tally_text(line: &TallyLine, data: &HomeData, text: &HomeText) -> TallyText {
+pub fn tally_text(line: &TallyLine, sim: &HomeSim, text: &HomeText) -> TallyText {
+    let data = sim.data();
     let (held, lost) = held_and_lost(line);
     let head = text
         .line("tally.head")
-        .replace("{date}", &date_line(&data.calendar, line.day))
+        .replace("{date}", &date_line(sim, line.day))
         .replace("{discovery}", discovery_name(&line.discovery, data))
         .replace("{result}", result_name_text(line.result))
         .replace("{first}", &grouped(line.standing.get(held.faction).into()))
@@ -279,7 +281,7 @@ mod tests {
         measures::BuildFrom,
         sim::HomeSim,
         tender::{self, TenderOption},
-        testkit::{home, state_of},
+        testkit::{home, month_after, play_a_month, state_of},
     };
     use af_sim::fixed::aether;
 
@@ -320,6 +322,25 @@ mod tests {
             board_lines(sim.ledger(), &text()),
             vec!["Tide tables: posted".to_owned()]
         );
+    }
+
+    #[test]
+    fn a_use_and_the_notice_board_of_the_last_month_stand_from_the_first_day() {
+        let mut last = home();
+        play_a_month(&mut last, "PLA-2c", Area::People);
+        let sim = month_after(&last);
+        assert_eq!(sim.day(), 1);
+        let p = props_of(&sim);
+        assert_eq!(p.len(), 1);
+        assert_eq!(
+            p[0].kind,
+            PropKind::SeasonBoard {
+                tiles: 30,
+                flipped: 1
+            }
+        );
+        assert_eq!(p[0].ribbon, None, "no covenant holds it now");
+        assert!(notice_board(sim.ledger(), sim.data()));
     }
 
     #[test]
@@ -390,7 +411,7 @@ mod tests {
     fn tally_of(fixture: &str) -> TallyText {
         let sim = at_the_say(fixture);
         let line = sim.ledger().tally_line.as_ref().unwrap();
-        tally_text(line, sim.data(), &HomeText::builtin().unwrap())
+        tally_text(line, &sim, &HomeText::builtin().unwrap())
     }
 
     #[test]
