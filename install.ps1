@@ -733,6 +733,37 @@ function Remove-BuildLeftovers([string]$Root) {
     }
 }
 
+# ---- The Start menu and the desktop ----
+
+# Empty where this computer has no such folder.
+function Get-FolderOfTheUser([string]$Name) {
+    return [Environment]::GetFolderPath($Name)
+}
+
+function Write-Shortcut([string]$Root, [string]$Folder) {
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $Folder 'Aetherfall.lnk'))
+    $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Root 'aether.ps1')`""
+    $shortcut.WorkingDirectory = $Root
+    $shortcut.IconLocation = Join-Path $Root 'assets\icon\aetherfall.ico'
+    $minimized = 7
+    $shortcut.WindowStyle = $minimized
+    $shortcut.Save()
+}
+
+function Add-Shortcuts([string]$Root) {
+    $places = [ordered]@{ Programs = 'in the Start menu'; Desktop = 'on the desktop' }
+    foreach ($name in $places.Keys) {
+        $folder = Get-FolderOfTheUser $name
+        if (-not $folder) { continue }
+        try {
+            Write-Shortcut $Root $folder
+            Say-Done "Aetherfall is $($places[$name])."
+        }
+        catch { Say-Warning "The shortcut $($places[$name]) could not be written. aether.ps1 starts the game too. $($_.Exception.Message)" }
+    }
+}
+
 # ---- Starting ----
 
 function Start-Game([string]$Root) {
@@ -762,6 +793,7 @@ function Install-InCheckout([string]$Root) {
         Assert-SameCity $Root $cityFolder
         Build-Game $Root
         Assert-SameCity $Root $cityFolder
+        Add-Shortcuts $Root
         if (Test-Terminal) {
             Remove-Downloads $list (Join-Path (Split-Path -Parent $cityFolder) 'downloads')
             Remove-OtherCities $cityFolder

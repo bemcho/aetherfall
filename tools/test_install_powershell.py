@@ -1,6 +1,7 @@
 """Exercise the Windows installers with fake commands, a private checkout and small cities."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -808,6 +809,91 @@ class Colours(unittest.TestCase):
         self.assertIn(f"{YELLOW}install:", output)
         self.assertIn(f"{RED}install:", output)
         self.assertIn("install: install what is listed above, then run this again.", ESCAPES.sub("", output))
+
+
+# Runs Add-Shortcuts of the real install.ps1. Only Windows has the program that writes a shortcut,
+# so a stand-in prints what it was given.
+SHORTCUTS = r"""
+param([string]$Installer, [string]$Root, [string]$Programs, [string]$Desktop, [string]$Refused)
+$ErrorActionPreference = 'Stop'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
+foreach ($node in $ast.EndBlock.Statements) {
+    if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+$env:SystemRoot = '/Windows'
+function Get-FolderOfTheUser([string]$Name) { @{ Programs = $Programs; Desktop = $Desktop }[$Name] }
+function New-Object([string]$ComObject) {
+    if ($ComObject -ne 'WScript.Shell') { throw "unexpected $ComObject" }
+    $shell = [pscustomobject]@{}
+    $shell | Add-Member ScriptMethod CreateShortcut {
+        param($Path)
+        $shortcut = [pscustomobject]@{
+            Path = $Path; TargetPath = ''; Arguments = ''; WorkingDirectory = ''; IconLocation = ''; WindowStyle = 1
+        }
+        $shortcut | Add-Member ScriptMethod Save {
+            if ($Refused -and $this.Path.StartsWith($Refused)) { throw 'access is denied' }
+            Write-Host "saved $($this | ConvertTo-Json -Compress)"
+        }
+        return $shortcut
+    }
+    return $shell
+}
+Add-Shortcuts $Root
+"""
+
+
+@unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
+class WindowsShortcuts(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="shortcuts ")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name) / "my game"
+        self.script = Path(scratch.name) / "shortcuts.ps1"
+        self.script.write_text(SHORTCUTS, encoding="utf-8")
+
+    def add_shortcuts(self, programs="/start menu", desktop="/desktop", refused=""):
+        run = subprocess.run(
+            [POWERSHELL, "-NoProfile", "-NonInteractive", "-File", str(self.script), str(INSTALLER), str(self.root),
+             programs, desktop, refused],
+            env=dict(os.environ, POWERSHELL_TELEMETRY_OPTOUT="1"), capture_output=True, text=True, timeout=45)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        saved = [json.loads(line.removeprefix("saved ")) for line in run.stdout.splitlines()
+                 if line.startswith("saved ")]
+        return saved, run.stdout
+
+    def test_both_shortcuts_start_this_copy_with_its_icon(self):
+        saved, output = self.add_shortcuts()
+        self.assertEqual([shortcut["Path"] for shortcut in saved],
+                         ["/start menu/Aetherfall.lnk", "/desktop/Aetherfall.lnk"])
+        for shortcut in saved:
+            self.assertTrue(shortcut["TargetPath"].endswith("powershell.exe"), shortcut)
+            self.assertEqual(shortcut["Arguments"],
+                             f'-NoProfile -ExecutionPolicy Bypass -File "{self.root}/aether.ps1"')
+            self.assertEqual(shortcut["WorkingDirectory"], str(self.root))
+            self.assertEqual(shortcut["IconLocation"], f"{self.root}/assets/icon/aetherfall.ico")
+        self.assertIn("Aetherfall is in the Start menu.", output)
+        self.assertIn("Aetherfall is on the desktop.", output)
+
+    def test_the_icon_of_the_shortcuts_is_in_the_repository(self):
+        icon = INSTALLER.parent / "assets/icon/aetherfall.ico"
+        self.assertEqual(icon.read_bytes()[:4], b"\0\0\1\0")
+
+    def test_a_computer_without_a_desktop_gets_only_the_start_menu(self):
+        saved, output = self.add_shortcuts(desktop="")
+        self.assertEqual([shortcut["Path"] for shortcut in saved], ["/start menu/Aetherfall.lnk"])
+        self.assertNotIn("desktop", output)
+
+    def test_a_shortcut_that_cannot_be_written_is_named_and_the_other_one_comes(self):
+        saved, output = self.add_shortcuts(refused="/start menu")
+        self.assertEqual([shortcut["Path"] for shortcut in saved], ["/desktop/Aetherfall.lnk"])
+        self.assertIn("The shortcut in the Start menu could not be written.", output)
+        self.assertIn("access is denied", output)
+
+    def test_the_installation_adds_the_shortcuts_after_the_build(self):
+        steps = re.search(r"^function Install-InCheckout.*?^}", INSTALLER.read_text(), re.M | re.S)[0]
+        self.assertLess(steps.index("Build-Game $Root"), steps.index("Add-Shortcuts $Root"))
 
 
 if __name__ == "__main__":

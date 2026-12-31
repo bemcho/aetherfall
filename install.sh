@@ -1000,11 +1000,7 @@ add_to_the_app_menu() {
 }
 
 desktop_folder() {
-    if command -v xdg-user-dir > /dev/null; then
-        xdg-user-dir DESKTOP
-    else
-        printf '%s\n' "$HOME/Desktop"
-    fi
+    xdg-user-dir DESKTOP 2> /dev/null || printf '%s\n' "$HOME/Desktop"
 }
 
 put_on_the_desktop() {
@@ -1012,12 +1008,16 @@ put_on_the_desktop() {
     # A computer without a desktop has no such folder, or names the home folder instead.
     [ -d "$desktop" ] && [ "${desktop%/}" != "${HOME%/}" ] || return 0
     shortcut=$desktop/aetherfall.desktop
+    if [ -L "$shortcut" ]; then
+        warn "$shortcut is a link, so it is left as it is."
+        return 0
+    fi
     if ! game_entry > "$shortcut" || ! chmod u+x "$shortcut"; then
-        warn "$shortcut could not be written. The menu of applications starts the game too."
+        warn "$shortcut could not be made ready to start. The menu of applications starts the game too."
         return 0
     fi
     say_done 'Aetherfall is on the desktop.'
-    # GNOME starts a shortcut only once it is marked as trusted. Other desktops have no gio.
+    # GNOME starts a shortcut only once it is marked as trusted.
     if command -v gio > /dev/null && ! gio set "$shortcut" metadata::trusted true 2> /dev/null; then
         say 'If a click on it does nothing, right-click it and choose Allow Launching.'
     fi
