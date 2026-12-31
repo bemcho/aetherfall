@@ -22,7 +22,7 @@ use super::{
     benches::Benches,
     berths, city_areas, proven_areas, proven_lanes, proven_ways, stair,
     tests::{square_map, square_runs},
-    with_places,
+    ways_of, with_places,
 };
 use crate::home::{
     city_scale::CityScale,
@@ -537,7 +537,7 @@ fn people_sit_on_the_benches_of_a_flat_map_and_keep_their_rules() {
     let table = builtin_table();
     let (grid, origin) = square_map(|_| false);
     let residents = with_visits(100);
-    let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
+    let lanes = proven_lanes(&grid, origin, &ways_of(&square_runs(), HALF_WIDTH_M)).unwrap();
     let streets = with_places(&grid, origin, lanes, &residents.berth, &Benches::shipped()).unwrap();
     let life = StreetLife::on(&table, vec![Area::whole(streets)], &residents)
         .expect("room for every party");

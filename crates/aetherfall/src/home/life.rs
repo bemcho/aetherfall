@@ -11,6 +11,8 @@ mod bench;
 pub(super) mod playground;
 #[path = "life/row.rs"]
 mod row;
+#[path = "life/single_file.rs"]
+mod single_file;
 #[path = "life/steps.rs"]
 mod steps;
 #[cfg(test)]
@@ -43,6 +45,7 @@ use self::{
     bench::{BeforeSeat, BenchPlace},
     playground::{Equipment, OnPiece, PlayPlan, Playgrounds, Seat},
     row::RowWalk,
+    single_file::SingleFile,
     steps::{Arriving, Itinerary, Stepper},
     track::Track,
 };
@@ -1197,6 +1200,8 @@ struct Trip {
     centre: Point,
     route: Route,
     slots: Vec<Slot>,
+    /// How it goes over the narrow ways, where the trip leads over any.
+    single_file: Option<SingleFile>,
     itineraries: Vec<Itinerary>,
     #[cfg_attr(
         not(test),
@@ -1245,12 +1250,21 @@ impl Trip {
         }
     }
 
-    /// The side of the companion in `seat` during `activity`: on the bench that of their place there,
-    /// for they may have changed sides on the way.
-    fn side_of(&self, seat: usize, activity: Activity) -> Side {
+    /// The place among its companions that the one in `seat` has at `at_s`: in its row, or in the
+    /// file for a narrow way.
+    fn slot_at(&self, seat: usize, at_s: f32) -> &Slot {
+        self.single_file
+            .as_ref()
+            .and_then(|file| file.slot_at(seat, self.itineraries[seat].along_at(at_s)))
+            .unwrap_or(&self.slots[seat])
+    }
+
+    /// The side of the companion in `seat` during `activity`, whose place is `slot`: on the bench
+    /// that of their place there, for they may have changed sides on the way.
+    fn side_of(&self, seat: usize, slot: &Slot, activity: Activity) -> Side {
         self.bench_place(seat)
             .filter(|_| activity == Activity::Sit)
-            .map_or(self.slots[seat].side, |place| place.side)
+            .map_or(slot.side, |place| place.side)
     }
 
     /// Stays `by_s` longer at its stop, standing anew. A greeting is over by then. Who sits stays
@@ -1524,6 +1538,7 @@ impl Party {
     fn moment(&self, town: &Town, seat: usize, clock_s: f32) -> Moment {
         let trip = &self.trip;
         let pose = self.band.pose(town, trip, seat, clock_s - trip.departs_s);
+        let slot = trip.slot_at(seat, clock_s - trip.departs_s);
         let lasts_s = pose.ends_s - pose.starts_s;
         let passed_s = clock_s - trip.departs_s - pose.starts_s;
         Moment {
@@ -1534,8 +1549,8 @@ impl Party {
                 phase: (passed_s / lasts_s).clamp(0.0, 1.0),
                 speed_mps: pose.speed_m_s,
                 talk: self.talk(town, seat, clock_s),
-                side: trip.side_of(seat, pose.activity),
-                is_beside: trip.slots[seat].is_beside,
+                side: trip.side_of(seat, slot, pose.activity),
+                is_beside: slot.is_beside,
                 started_s: trip.departs_s + pose.starts_s,
                 ends_s: trip.departs_s + pose.ends_s,
                 gait: pose.gait,
@@ -1664,6 +1679,14 @@ fn tracks_from_rows(route: &Route, rows: &Rows, seats: &[Vec<Point>; 2]) -> Vec<
         .collect()
 }
 
+/// Each companion's way from its first seat to its last, over ways of which some are narrow.
+fn tracks_in_file(route: &Route, file: &SingleFile, seats: &[Vec<Point>; 2]) -> Vec<Track> {
+    let courses = file.courses.iter().enumerate();
+    courses
+        .map(|(seat, course)| Track::on_a_course(route, course, [seats[0][seat], seats[1][seat]]))
+        .collect()
+}
+
 /// The places of a party on the bench its trip leaves and on the one it reaches, where there is one.
 #[derive(Default)]
 struct OnBenches {
@@ -1730,15 +1753,26 @@ impl Planner<'_> {
         let (destination, route, junctions_m) = self.route(draw, from, taken)?;
         let centre = self.standing_point(destination);
 
+        let mut single_file = None;
         let (slots, tracks, on_benches) = if self.town.streets.parties_keep_apart {
             let rows = self.kept_rows(number);
+            single_file = self.single_file(number, &rows, &route);
             let mut seats = seats_in_berths(&route, &rows);
             let on_benches = self.places_on_benches(&seats, [from, destination], stood);
             on_benches.bring_to_them(&mut seats);
-            let tracks = tracks_from_rows(&route, &rows, &seats);
+            let tracks = match &single_file {
+                Some(file) => tracks_in_file(&route, file, &seats),
+                None => tracks_from_rows(&route, &rows, &seats),
+            };
             (rows.walking, tracks, on_benches)
         } else {
-            let slots = self.slots(draw, self.town.spacing.lag_m);
+            let lane_m = self.town.streets.half_width_m;
+            let slots = self.slots(
+                draw,
+                lane_m,
+                self.most_abreast(draw),
+                self.town.spacing.lag_m,
+            );
             let rings = [self.standing_point(from), centre];
             let tracks = self.tracks_from_rings(&route, &slots, rings);
             (slots, tracks, OnBenches::default())
@@ -1763,6 +1797,7 @@ impl Planner<'_> {
             centre,
             route,
             slots,
+            single_file,
             itineraries,
             stages,
             closed_s,
@@ -1791,8 +1826,9 @@ impl Planner<'_> {
     fn kept_rows(&self, number: u64) -> Rows {
         let lane_m = self.town.streets.half_width_m;
         let walking_room_m = self.town.spacing.lag_m + self.town.spacing.turn_m;
-        let walking = self.slots(self.band.draw, walking_room_m);
-        let spots = spots(&self.slots(self.band.draw, 0.0), lane_m);
+        let abreast = self.most_abreast(self.band.draw);
+        let walking = self.slots(self.band.draw, lane_m, abreast, walking_room_m);
+        let spots = spots(&self.slots(self.band.draw, lane_m, abreast, 0.0), lane_m);
         if number.is_multiple_of(2) {
             return Rows { walking, spots };
         }
@@ -1803,6 +1839,41 @@ impl Planner<'_> {
                 .map(|[right_m, ahead_m]| [-right_m, -ahead_m])
                 .collect(),
         }
+    }
+
+    /// How a party in `rows` goes over the narrow ways of trip `number`. None where `route` leads
+    /// over ways of the full width only.
+    fn single_file(&self, number: u64, rows: &Rows, route: &Route) -> Option<SingleFile> {
+        let streets = &self.town.streets;
+        if !streets.has_narrow_lanes() {
+            return None;
+        }
+        let widths_m: Vec<f32> = route
+            .legs()
+            .map(|leg| streets.half_width_between_m(leg))
+            .collect();
+        // Those at both ends lead beside a lane, or on from its end.
+        let over_the_lanes = &widths_m[1..widths_m.len() - 1];
+        let narrowest_m = over_the_lanes.iter().copied().fold(f32::INFINITY, f32::min);
+        if narrowest_m >= streets.half_width_m {
+            return None;
+        }
+        let room_m = self.town.spacing.lag_m + self.town.spacing.turn_m;
+        let mut file = self.slots(self.band.draw, narrowest_m, 1, room_m);
+        if !number.is_multiple_of(2) {
+            file = turned_round(file, narrowest_m);
+        }
+        let is_narrow: Vec<bool> = widths_m
+            .iter()
+            .map(|&width_m| width_m < streets.half_width_m)
+            .collect();
+        let rows = rows.walking.clone();
+        Some(SingleFile::over(
+            route,
+            &is_narrow,
+            [rows, file],
+            streets.half_width_m,
+        ))
     }
 
     /// The places of the companions on the benches among the stops a trip leaves and reaches, by the
@@ -1959,9 +2030,14 @@ impl Planner<'_> {
         (along, junctions_m)
     }
 
-    /// Each companion's place in rows drawn from `draw`, `room_m` farther apart than they need to
-    /// be. The people start from the companion it draws, and the dogs come last.
-    fn slots(&self, draw: Draw, room_m: f32) -> Vec<Slot> {
+    fn most_abreast(&self, draw: Draw) -> usize {
+        MAX_ABREAST - draw.on(Topic::Abreast).below(2)
+    }
+
+    /// Each companion's place in rows drawn from `draw`, of at most `abreast` in a lane `lane_m`
+    /// wide and `room_m` farther apart than they need to be. The people start from the companion it
+    /// draws, and the dogs come last.
+    fn slots(&self, draw: Draw, lane_m: f32, abreast: usize, room_m: f32) -> Vec<Slot> {
         let first = draw.on(Topic::Order).below(self.band.people);
         let seats = (first..self.band.people)
             .chain(0..first)
@@ -1971,8 +2047,6 @@ impl Planner<'_> {
             .iter()
             .map(|&seat| self.band.companions[seat].reach_m)
             .collect();
-        let abreast = MAX_ABREAST - draw.on(Topic::Abreast).below(2);
-        let lane_m = self.town.streets.half_width_m;
         let shoulders_m = self.town.spacing.shoulders_m;
         let rows = formation(&reaches_m, lane_m, abreast, room_m, shoulders_m);
         let mut slots: Vec<(usize, Slot)> = in_rows.into_iter().zip(rows).collect();
@@ -3714,7 +3788,8 @@ mod tests {
                 town: &life.first().town,
                 band: &party.band,
             };
-            let standing = planner.slots(party.band.draw, 0.0);
+            let draw = party.band.draw;
+            let standing = planner.slots(draw, half_width_m, planner.most_abreast(draw), 0.0);
             let spots = spots(&standing, half_width_m);
             let companions = party.band.companions.iter();
             let placed: Vec<Placed> = spots

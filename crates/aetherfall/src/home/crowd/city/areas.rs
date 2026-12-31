@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{
     super::{Circle, off_path_m},
-    Cell, HALF_WIDTH_M, Point, Run,
+    Cell, HALF_WIDTH_M, Point, Run, Way,
     benches::Benches,
     map_point,
 };
@@ -57,38 +57,58 @@ impl AreaPlan {
         f32::from(self.half_width)
     }
 
+    /// All its ways, the narrow ones last.
+    pub fn ways(&self) -> impl Iterator<Item = Way> + '_ {
+        let full = self.runs.iter().map(|&run| (run, self.half_width));
+        let narrow = self.narrow_runs.iter();
+        full.chain(narrow.map(|narrow| (narrow.run, narrow.half_width)))
+            .map(|(run, half_width)| Way {
+                run,
+                half_width_m: f32::from(half_width),
+            })
+    }
+
     /// How far `at` is from the nearest of its ways.
     fn off_ways_m(&self, at: Point) -> f32 {
-        let runs = self.runs.iter();
-        runs.map(|run| off_path_m(&run.map(map_point), at))
+        self.ways()
+            .map(|way| off_way_m(way, at))
             .fold(f32::INFINITY, f32::min)
     }
 
     /// Whether one of its ways, `side_m` wide to each side, touches the strip along `run`.
     pub fn comes_within(&self, side_m: f32, run: Run) -> bool {
-        self.runs.iter().any(|&own| gap_m(own, run) < side_m)
+        self.ways().any(|own| gap_m(own.run, run) < side_m)
     }
 
     /// What is wrong with it by itself.
     fn fault(&self) -> Option<AreaFault> {
-        let is_straight = |&&[from, to]: &&Run| (from[0] == to[0]) != (from[1] == to[1]);
+        let is_straight = |[from, to]: Run| (from[0] == to[0]) != (from[1] == to[1]);
         let blocks = |circle: &&Circle| {
             let is_a_circle = circle.radius_m.is_finite() && circle.radius_m > 0.0;
-            !is_a_circle || self.off_ways_m(circle.at) < self.half_width_m() + circle.radius_m
+            let is_in = |way: Way| off_way_m(way, circle.at) < way.half_width_m + circle.radius_m;
+            !is_a_circle || self.ways().any(is_in)
         };
+        let is_narrow = |width: u8| (NARROWEST_HALF_WIDTH..self.half_width).contains(&width);
+        let mut narrow_widths = self.narrow_runs.iter().map(|narrow| narrow.half_width);
         if self.people == 0 {
             Some(AreaFault::NoPeople)
         } else if !(NARROWEST_HALF_WIDTH..=full_half_width()).contains(&self.half_width) {
             Some(AreaFault::HalfWidth(self.half_width))
         } else if self.runs.is_empty() {
             Some(AreaFault::NoWays)
-        } else if let Some(&run) = self.runs.iter().find(|run| !is_straight(run)) {
-            Some(AreaFault::NotStraight(run))
+        } else if let Some(width) = narrow_widths.find(|&width| !is_narrow(width)) {
+            Some(AreaFault::NarrowHalfWidth(width))
+        } else if let Some(way) = self.ways().find(|way| !is_straight(way.run)) {
+            Some(AreaFault::NotStraight(way.run))
         } else {
             let circle = self.in_the_way.iter().find(blocks)?;
             Some(AreaFault::BlocksAWay(*circle))
         }
     }
+}
+
+fn off_way_m(way: Way, at: Point) -> f32 {
+    off_path_m(&way.run.map(map_point), at)
 }
 
 /// The room between two runs, each straight east or south.
@@ -197,8 +217,8 @@ pub(super) fn parse(text: &str) -> Result<Vec<AreaPlan>, AreasError> {
             if before.name == area.name {
                 return Err(AreasError::NameTwice(area.name.clone()));
             }
-            let is_near = |&run: &Run| before.comes_within(REACHES_M * 2.0, run);
-            if area.runs.iter().any(is_near) {
+            let is_near = |way: Way| before.comes_within(REACHES_M * 2.0, way.run);
+            if area.ways().any(is_near) {
                 let names = [before, area].map(|area| area.name.clone());
                 return Err(AreasError::TooNear(names));
             }
@@ -336,10 +356,13 @@ mod tests {
     fn the_widest_resident_can_walk_off_centre_on_every_shipped_way() {
         let reach = ResidentRules::shipped().berth.alone_reach_m;
         for area in shipped() {
-            let clearance = area.half_width_m() * 0.5 + reach;
-            for circle in &area.in_the_way {
+            for (way, circle) in area
+                .ways()
+                .flat_map(|way| area.in_the_way.iter().map(move |circle| (way, circle)))
+            {
+                let clearance_m = way.half_width_m * 0.5 + reach;
                 assert!(
-                    area.off_ways_m(circle.at) >= clearance + circle.radius_m,
+                    off_way_m(way, circle.at) >= clearance_m + circle.radius_m,
                     "{} has too little room by {circle:?}",
                     area.name
                 );

@@ -321,6 +321,7 @@ pub struct Berth {
 pub struct Lane {
     pub ends: [usize; 2],
     pub path: Vec<Point>,
+    pub half_width_m: f32,
 }
 
 impl Lane {
@@ -371,6 +372,7 @@ impl From<[f32; 3]> for Circle {
 /// Bench halls and into the plaza.
 #[derive(Debug)]
 pub struct Streets {
+    /// The most any of the lanes has. Parties walk a narrower one in single file.
     pub half_width_m: f32,
     pub nodes: Vec<Point>,
     pub lanes: Vec<Lane>,
@@ -410,7 +412,7 @@ impl Streets {
         let mut stops: Vec<Stop> = Vec::new();
         for segment in &segments {
             for pair in split_at_spurs(segment, &spurs).windows(2) {
-                lanes.push(corners.lane(pair[0], pair[1], &blocks));
+                lanes.push(corners.lane(pair[0], pair[1], half_width_m, &blocks));
             }
             for &end in segment {
                 let node = corners.node(end);
@@ -425,7 +427,7 @@ impl Streets {
             }
         }
         for spur in &spurs {
-            let lane = corners.lane(spur.from, spur.to, &blocks);
+            let lane = corners.lane(spur.from, spur.to, half_width_m, &blocks);
             stops.push(Stop {
                 node: lane.ends[1],
                 kind: spur.kind,
@@ -459,10 +461,10 @@ impl Streets {
     pub fn is_a_trip(&self, from: Stop, to: Stop) -> bool {
         match (from.berth, to.berth) {
             (Some(one), Some(other)) if one.lane == other.lane => {
-                distance(one.turn, other.turn) >= self.half_width_m * 4.0
+                distance(one.turn, other.turn) >= self.lanes[one.lane].half_width_m * 4.0
             }
             (Some(one), Some(other)) if from.node == to.node => [one, other].iter().all(|berth| {
-                distance(self.nodes[from.node], berth.turn) >= self.half_width_m * 2.0
+                distance(self.nodes[from.node], berth.turn) >= self.widest_at_m(from.node) * 2.0
             }),
             _ => from.node != to.node,
         }
@@ -478,6 +480,29 @@ impl Streets {
         } else {
             (from.node == to.node).then(|| vec![one.turn, self.nodes[from.node], other.turn])
         }
+    }
+
+    /// The half width of the widest lane that meets others at `node`.
+    pub fn widest_at_m(&self, node: usize) -> f32 {
+        let lanes = self.lanes.iter().filter(|lane| lane.ends.contains(&node));
+        lanes.map(|lane| lane.half_width_m).fold(0.0, f32::max)
+    }
+
+    /// Whether some lanes are narrower than the others.
+    pub fn has_narrow_lanes(&self) -> bool {
+        let mut lanes = self.lanes.iter();
+        lanes.any(|lane| lane.half_width_m < self.half_width_m)
+    }
+
+    /// The half width of the lane that a way over the lanes takes between two of its points.
+    pub fn half_width_between_m(&self, [from, to]: [Point; 2]) -> f32 {
+        let middle = between(from, to, 0.5);
+        self.lanes
+            .iter()
+            .min_by(|one, other| {
+                off_path_m(&one.path, middle).total_cmp(&off_path_m(&other.path, middle))
+            })
+            .map_or(self.half_width_m, |lane| lane.half_width_m)
     }
 
     /// Whether more than two lanes meet at `node`.
@@ -580,10 +605,11 @@ impl Corners {
         })
     }
 
-    fn lane(&mut self, from: Point, to: Point, blocks: &[Block]) -> Lane {
+    fn lane(&mut self, from: Point, to: Point, half_width_m: f32, blocks: &[Block]) -> Lane {
         Lane {
             ends: [from, to].map(|end| self.node(end)),
             path: path_round(from, to, blocks),
+            half_width_m,
         }
     }
 }
@@ -878,6 +904,16 @@ impl Route {
 
     pub fn length_m(&self) -> f32 {
         self.reached_m[self.reached_m.len() - 1]
+    }
+
+    /// The ends of each leg.
+    pub fn legs(&self) -> impl Iterator<Item = [Point; 2]> + '_ {
+        self.points.windows(2).map(|leg| [leg[0], leg[1]])
+    }
+
+    /// How far along the route each leg begins and ends.
+    pub fn legs_m(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
+        self.reached_m.windows(2).map(|leg| [leg[0], leg[1]])
     }
 
     /// How long the first leg and the last one are.

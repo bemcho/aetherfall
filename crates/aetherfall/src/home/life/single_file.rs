@@ -1,0 +1,283 @@
+//! A party on a way that is narrower than the others of its area. It goes there one behind the
+//! other and in its own rows on every way before and after it. The change of rows takes place on
+//! the wide way: who has no place in front falls back beside their companion before all of them step
+//! to the middle, and after the narrow way they step apart first and then the front waits for those
+//! behind. Nobody ever walks faster for it, so what the ways promise about the fastest holds.
+
+use std::iter;
+
+use super::Slot;
+use crate::home::crowd::Route;
+
+/// Over how many times the way they fall back they do it: at three quarters of their pace.
+const FALLS_BACK_OVER: f32 = 3.0;
+
+/// A place on somebody's way: how far along the route it counts for on their party's clock, how far
+/// along it lies, and how far to the right.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Passage {
+    pub along_m: f32,
+    pub lies_m: f32,
+    pub right_m: f32,
+}
+
+/// Somebody's way over the lanes of a trip, from where they turn onto the first to where they turn
+/// off the last.
+#[derive(Debug)]
+pub(super) struct Course {
+    pub passages: Vec<Passage>,
+    /// How far along the route their first place and their last one count for.
+    pub seats_along_m: [f32; 2],
+    /// Between which `along_m` they are out of their row.
+    out_of_row_m: Vec<[f32; 2]>,
+}
+
+#[derive(Debug)]
+pub(super) struct SingleFile {
+    /// Everybody's place behind one another.
+    slots: Vec<Slot>,
+    pub courses: Vec<Course>,
+}
+
+impl SingleFile {
+    /// `is_narrow` says it of each leg of `route`. `slides_m` is how far they go as they step to
+    /// the middle or apart.
+    pub fn over(
+        route: &Route,
+        is_narrow: &[bool],
+        [rows, file]: [Vec<Slot>; 2],
+        slides_m: f32,
+    ) -> Self {
+        let falls_back_m = falls_back_m(&rows, &file);
+        let most_m = falls_back_m.iter().copied().fold(0.0, f32::max);
+        let change = Change {
+            most_m,
+            falls_m: most_m * FALLS_BACK_OVER,
+            slides_m,
+        };
+        let legs_m: Vec<[f32; 2]> = route.legs_m().collect();
+        // The first leg and the last one lead out of a place and into one.
+        let lanes = 1..legs_m.len() - 1;
+        let lanes_m = &legs_m[lanes.clone()];
+        let in_file = in_file(lanes_m, &is_narrow[lanes], change.length_m());
+        let courses = (0..rows.len())
+            .map(|seat| {
+                let own = OwnChange {
+                    change,
+                    falls_back_m: falls_back_m[seat],
+                    rights_m: [rows[seat].right_m, file[seat].right_m],
+                };
+                own.course(lanes_m, &in_file, route.length_m())
+            })
+            .collect();
+        Self {
+            slots: file,
+            courses,
+        }
+    }
+
+    /// The place behind one another of the companion in `seat`, if they are out of their row
+    /// `along_m` along the route.
+    pub fn slot_at(&self, seat: usize, along_m: f32) -> Option<&Slot> {
+        let mut out_of_row_m = self.courses[seat].out_of_row_m.iter();
+        out_of_row_m
+            .any(|&[from_m, to_m]| (from_m..to_m).contains(&along_m))
+            .then(|| &self.slots[seat])
+    }
+}
+
+/// How far each falls back from their row to their place in the file, next to whoever falls back
+/// the least.
+fn falls_back_m(rows: &[Slot], file: &[Slot]) -> Vec<f32> {
+    let falls = || {
+        rows.iter()
+            .zip(file)
+            .map(|(row, own)| own.back_m - row.back_m)
+    };
+    let least_m = falls().fold(f32::INFINITY, f32::min);
+    falls().map(|back_m| back_m - least_m).collect()
+}
+
+/// On which of the lanes `lanes_m` a party goes in single file: on the narrow ones, and on those
+/// between them and beside them that are too short to change rows on.
+fn in_file(lanes_m: &[[f32; 2]], is_narrow: &[bool], change_m: f32) -> Vec<bool> {
+    let mut in_file = is_narrow.to_vec();
+    let is_too_short = |lane: usize, in_file: &[bool]| {
+        let before = lane.checked_sub(1).is_some_and(|before| in_file[before]);
+        let after = in_file.get(lane + 1).is_some_and(|&after| after);
+        let changes = u8::from(before) + u8::from(after);
+        let [from_m, to_m] = lanes_m[lane];
+        !in_file[lane] && to_m - from_m < f32::from(changes) * change_m
+    };
+    while let Some(lane) = (0..in_file.len()).find(|&lane| is_too_short(lane, &in_file)) {
+        in_file[lane] = true;
+    }
+    in_file
+}
+
+/// How a party changes between its rows and its file.
+#[derive(Clone, Copy)]
+struct Change {
+    /// The most anybody falls back.
+    most_m: f32,
+    /// The stretch they fall back on, and the one they step aside on.
+    falls_m: f32,
+    slides_m: f32,
+}
+
+impl Change {
+    fn length_m(self) -> f32 {
+        self.falls_m + self.slides_m
+    }
+}
+
+/// The part of one companion in a change.
+struct OwnChange {
+    change: Change,
+    falls_back_m: f32,
+    /// How far to the right of the middle they walk in their row and in the file.
+    rights_m: [f32; 2],
+}
+
+impl OwnChange {
+    fn course(&self, lanes_m: &[[f32; 2]], in_file: &[bool], length_m: f32) -> Course {
+        let Change {
+            most_m,
+            falls_m,
+            slides_m,
+        } = self.change;
+        let [row_right_m, file_right_m] = self.rights_m;
+        // By how much the party's clock has gone on while its front waited.
+        let mut waited_m = 0.0;
+        let mut passages: Vec<Passage> = Vec::new();
+        let mut pass = |later_m: f32, lies_m: f32, right_m: f32| {
+            let along_m = lies_m + later_m;
+            passages.push(Passage {
+                along_m,
+                lies_m,
+                right_m,
+            });
+            along_m
+        };
+        let mut out_of_row_m = Vec::new();
+        let mut left_row_m = in_file[0].then(|| lanes_m[0][0] + self.falls_back_m);
+        let befores = iter::once(false).chain(in_file.iter().copied());
+        let afters = in_file.iter().copied().skip(1).chain([false]);
+        for (((&[from_m, to_m], &is_in_file), was_in_file), will_be) in
+            lanes_m.iter().zip(in_file).zip(befores).zip(afters)
+        {
+            if is_in_file {
+                pass(waited_m + self.falls_back_m, from_m, file_right_m);
+                continue;
+            }
+            if was_in_file {
+                pass(waited_m + self.falls_back_m, from_m, file_right_m);
+                let apart_m = from_m + slides_m;
+                let mut level_m = pass(waited_m + self.falls_back_m, apart_m, row_right_m);
+                waited_m += most_m;
+                if falls_m > 0.0 {
+                    level_m = pass(waited_m, apart_m + falls_m, row_right_m);
+                }
+                out_of_row_m.extend(left_row_m.take().map(|left_m| [left_m, level_m]));
+            } else {
+                pass(waited_m, from_m, row_right_m);
+            }
+            if will_be {
+                let steps_in_m = to_m - slides_m;
+                let falls_from_m = steps_in_m - falls_m;
+                left_row_m = Some(falls_from_m + waited_m);
+                if falls_m > 0.0 {
+                    pass(waited_m, falls_from_m, row_right_m);
+                }
+                pass(waited_m + self.falls_back_m, steps_in_m, row_right_m);
+            }
+        }
+        let [starts_in_file, ends_in_file] = [in_file[0], in_file[in_file.len() - 1]];
+        let behind_m = |is_in_file: bool| if is_in_file { self.falls_back_m } else { 0.0 };
+        let last_right_m = if ends_in_file {
+            file_right_m
+        } else {
+            row_right_m
+        };
+        let [_, last_m] = lanes_m[lanes_m.len() - 1];
+        let turns_off_m = pass(waited_m + behind_m(ends_in_file), last_m, last_right_m);
+        out_of_row_m.extend(left_row_m.map(|left_m| [left_m, turns_off_m]));
+        Course {
+            passages,
+            seats_along_m: [
+                behind_m(starts_in_file),
+                length_m + waited_m + behind_m(ends_in_file),
+            ],
+            out_of_row_m,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LANES_M: [[f32; 2]; 3] = [[4.0, 64.0], [64.0, 100.0], [100.0, 160.0]];
+
+    fn change(most_m: f32) -> Change {
+        Change {
+            most_m,
+            falls_m: most_m * FALLS_BACK_OVER,
+            slides_m: 5.0,
+        }
+    }
+
+    fn course(falls_back_m: f32, most_m: f32) -> Course {
+        let own = OwnChange {
+            change: change(most_m),
+            falls_back_m,
+            rights_m: [3.5, 1.5],
+        };
+        let narrow = [false, true, false];
+        let in_file = in_file(&LANES_M, &narrow, own.change.length_m());
+        assert_eq!(in_file, narrow);
+        own.course(&LANES_M, &in_file, 164.0)
+    }
+
+    /// Fails if somebody would have to catch up: they then pass more of the route than its clock.
+    #[test]
+    fn nobody_gains_on_the_partys_clock_and_all_are_level_again_at_the_end() {
+        for falls_back_m in [0.0, 2.5, 6.0] {
+            let course = course(falls_back_m, 6.0);
+            for pair in course.passages.windows(2) {
+                let [clock_m, way_m] = [
+                    pair[1].along_m - pair[0].along_m,
+                    pair[1].lies_m - pair[0].lies_m,
+                ];
+                assert!(way_m > 0.0 && way_m <= clock_m + 1e-3, "{pair:?}");
+                assert!(way_m >= clock_m * 0.74, "{pair:?}");
+            }
+            assert_eq!(course.seats_along_m, [0.0, 170.0]);
+        }
+    }
+
+    #[test]
+    fn all_of_the_narrow_lane_is_walked_in_file_and_the_way_to_it_partly() {
+        for passage in course(2.5, 6.0).passages {
+            let is_on_the_narrow_lane = (64.0..=100.0).contains(&passage.lies_m);
+            let right_m = if is_on_the_narrow_lane { 1.5 } else { 3.5 };
+            assert_eq!(passage.right_m, right_m, "{passage:?}");
+        }
+    }
+
+    #[test]
+    fn somebody_alone_only_steps_to_the_middle() {
+        let course = course(0.0, 0.0);
+        assert_eq!(course.seats_along_m, [0.0, 164.0]);
+        assert!(course.passages.iter().all(|one| one.along_m == one.lies_m));
+    }
+
+    #[test]
+    fn a_lane_too_short_to_change_rows_on_is_walked_in_file_too() {
+        let lanes_m = [[0.0, 20.0], [20.0, 60.0], [60.0, 105.0], [105.0, 140.0]];
+        let narrow = [false, true, false, true];
+        assert_eq!(in_file(&lanes_m, &narrow, 21.0), [true, true, false, true]);
+        assert_eq!(in_file(&lanes_m, &narrow, 23.0), [true; 4]);
+        assert_eq!(in_file(&lanes_m, &[false; 4], 23.0), [false; 4]);
+    }
+}

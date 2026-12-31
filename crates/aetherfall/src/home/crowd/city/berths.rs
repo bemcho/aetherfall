@@ -16,7 +16,7 @@ use std::{fmt, iter, ops::RangeInclusive};
 
 use super::{
     super::{
-        Berth, BerthRoom, BerthSize, Block, Circle, Point, Stop, StopKind, Streets, distance,
+        Berth, BerthRoom, BerthSize, Block, Circle, Lane, Point, Stop, StopKind, Streets, distance,
         off_path_m,
     },
     Cell,
@@ -64,10 +64,10 @@ impl DeadEnd {
         let past = lane.berth(lane.point(-room.row_m, 0.0), 0.0, BerthSize::Party);
         let beside = [0.0, room.row_m]
             .into_iter()
-            .filter(move |&back_m| back_m <= lane.farthest_turn_m(streets))
+            .filter(move |&back_m| back_m <= lane.farthest_turn_m)
             // The right hand one first, seen on the way out to the end.
             .flat_map(move |back_m| {
-                let berths = lane.beside(streets, room, back_m, BerthSize::Party);
+                let berths = lane.beside(room, back_m, BerthSize::Party);
                 berths.into_iter().rev()
             });
         iter::once(past)
@@ -85,6 +85,11 @@ struct LaneFrom {
     /// The way along the lane from that end, one metre long.
     ahead: Point,
     length_m: f32,
+    half_width_m: f32,
+    /// The nearest to that end and the farthest from it that a party may turn off, clear of the
+    /// widest lane it meets there.
+    nearest_turn_m: f32,
+    farthest_turn_m: f32,
 }
 
 impl LaneFrom {
@@ -92,6 +97,7 @@ impl LaneFrom {
     fn of(streets: &Streets, index: usize, from: usize) -> Self {
         let [first, second] = streets.lanes[index].ends;
         let to = if from == first { second } else { first };
+        let [widest_here_m, widest_there_m] = [from, to].map(|node| streets.widest_at_m(node));
         let [from, to] = [streets.nodes[from], streets.nodes[to]];
         let length_m = distance(from, to);
         Self {
@@ -99,6 +105,9 @@ impl LaneFrom {
             from,
             ahead: [0, 1].map(|axis| (to[axis] - from[axis]) / length_m),
             length_m,
+            half_width_m: streets.lanes[index].half_width_m,
+            nearest_turn_m: widest_here_m * 2.0 + PAST_THE_CORNER_M,
+            farthest_turn_m: length_m - widest_there_m * 2.0 - PAST_THE_CORNER_M,
         }
     }
 
@@ -107,11 +116,6 @@ impl LaneFrom {
         let [east, south] = self.ahead;
         let right = [-south, east];
         [0, 1].map(|axis| self.from[axis] + self.ahead[axis] * along_m + right[axis] * right_m)
-    }
-
-    /// The farthest from its end that a party may turn off the lane, short of the other end.
-    fn farthest_turn_m(&self, streets: &Streets) -> f32 {
-        self.length_m - streets.half_width_m * 2.0 - PAST_THE_CORNER_M
     }
 
     /// The place `at` before a bench whose people turn off the lane as near to it as `turns_m`
@@ -138,22 +142,11 @@ impl LaneFrom {
 
     /// The berths of `size` beside the lane, one on each side, for parties that turn off it
     /// `along_m` from its end.
-    fn beside(
-        &self,
-        streets: &Streets,
-        room: &BerthRoom,
-        along_m: f32,
-        size: BerthSize,
-    ) -> [Berth; 2] {
+    fn beside(&self, room: &BerthRoom, along_m: f32, size: BerthSize) -> [Berth; 2] {
         let reach_m = room.reach_of_m(size);
-        let side_m = streets.half_width_m.max(reach_m) + reach_m;
+        let side_m = self.half_width_m.max(reach_m) + reach_m;
         [-side_m, side_m].map(|right_m| self.berth(self.point(along_m, right_m), along_m, size))
     }
-}
-
-/// The nearest to a corner that a party may turn off a lane.
-fn nearest_turn_m(streets: &Streets) -> f32 {
-    streets.half_width_m * 2.0 + PAST_THE_CORNER_M
 }
 
 /// The end of the lane numbered `index` that its places are reached from: not its dead end, where
@@ -182,12 +175,12 @@ fn along_the_lanes<'a>(
     (0..streets.lanes.len()).flat_map(move |index| {
         let from = end_reached_from(streets, index, dead_ends);
         let lane = LaneFrom::of(streets, index, from);
-        let nearest_m = nearest_turn_m(streets);
-        let farthest_m = lane.farthest_turn_m(streets) + ROUNDING_M;
+        let nearest_m = lane.nearest_turn_m;
+        let farthest_m = lane.farthest_turn_m + ROUNDING_M;
         (0_u16..)
             .map(move |step| nearest_m + f32::from(step) * STEP_ALONG_M)
             .take_while(move |&along_m| along_m <= farthest_m)
-            .flat_map(move |along_m| lane.beside(streets, room, along_m, size))
+            .flat_map(move |along_m| lane.beside(room, along_m, size))
             .map(move |berth| (from, berth))
     })
 }
@@ -321,9 +314,9 @@ impl Taken<'_> {
             let farthest_m = if is_dead_beyond {
                 lane.length_m
             } else {
-                lane.farthest_turn_m(streets)
+                lane.farthest_turn_m
             };
-            let berth = lane.before_a_bench(at, nearest_turn_m(streets)..=farthest_m)?;
+            let berth = lane.before_a_bench(at, lane.nearest_turn_m..=farthest_m)?;
             Some((node, berth))
         });
         ways.min_by(|(_, one), (_, other)| {
@@ -334,9 +327,12 @@ impl Taken<'_> {
 
     /// Whether those in `spot` keep out of every lane and clear of everybody in a place taken.
     fn is_free(&self, spot: &Spot) -> bool {
-        let off_middle_m = self.streets.half_width_m + spot.reach_m - ROUNDING_M;
         let mut lanes = self.streets.lanes.iter();
-        lanes.all(|lane| off_path_m(&lane.path, spot.at()) >= off_middle_m)
+        let is_clear_of = |lane: &Lane| {
+            let off_middle_m = lane.half_width_m + spot.reach_m - ROUNDING_M;
+            off_path_m(&lane.path, spot.at()) >= off_middle_m
+        };
+        lanes.all(is_clear_of)
             && self
                 .spots
                 .iter()
@@ -348,7 +344,7 @@ impl Taken<'_> {
     fn carries(&self, berth: Berth) -> bool {
         let reach_m = self.room.reach_of_m(berth.size);
         let side_m = match berth.size {
-            BerthSize::Party => self.streets.half_width_m.max(reach_m),
+            BerthSize::Party => self.streets.lanes[berth.lane].half_width_m.max(reach_m),
             BerthSize::Alone => reach_m,
         };
         self.carries_to_a_side(berth, side_m)
