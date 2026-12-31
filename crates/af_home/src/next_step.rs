@@ -594,17 +594,22 @@ fn next_known_day(sim: &HomeSim) -> Option<Day> {
 }
 
 #[cfg(test)]
+mod player;
+#[cfg(test)]
+mod search;
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{player::*, *};
     use crate::{
         command::HomeEvent,
         covenant::quiet_options,
         ledger::{DiscoveryState, Shelf, TrialManner},
         measures::{Cause, Measures},
         testkit::{
-            act_accepted, build as build_use, close, dismiss_start_card, home, home_with,
-            open_event, quiet_answer, run_quietly_to_tick, run_to_close, start_day1, to_covenant,
-            weighing_report, with_purse,
+            act_accepted, close, dismiss_start_card, home, home_with, open_event, quiet_answer,
+            run_quietly_to_tick, run_to_close, start_day1, to_covenant, weighing_report,
+            with_purse,
         },
         time::{BenchDays, dawn_of},
         trace::{HomeLog, replay_steps},
@@ -613,30 +618,12 @@ mod tests {
     use af_cards::{testkit::test_pack, use_row::Area};
     use af_sim::{ids::Faction, outcome::EndReason};
 
-    const BENCH_1: BenchId = BenchId(0);
-    const BENCH_2: BenchId = BenchId(1);
-
-    fn home_with_the_pack() -> HomeSim {
-        let sim = home();
-        home_with(sim.data().clone(), sim.setup().clone(), Some(test_pack()))
-    }
-
     /// Just after the dawn of `day` in a Month whose lamp, lit for Season Tables, goes out on
     /// day 31. Bench 1 is idle from the start, Bench 2 once its fixed nets are done on day 20.
     fn covenant_month_at(mut sim: HomeSim, day: Day) -> HomeSim {
         to_covenant(&mut sim, Area::Science, close(Faction::Tidewardens));
         run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
         sim
-    }
-
-    fn research(discovery: &str) -> JobChoice {
-        JobChoice::Research {
-            discovery: discovery.into(),
-        }
-    }
-
-    fn assign(bench: BenchId, job: JobChoice) -> HomeAction {
-        HomeAction::Assign { bench, job }
     }
 
     fn ask_about_weather() -> JobChoice {
@@ -1270,21 +1257,6 @@ mod tests {
 
     // Every rule, in every state of a played Month.
 
-    fn copy_of(sim: &HomeSim) -> HomeSim {
-        with_purse(sim, sim.ledger().aether)
-    }
-
-    /// `sim` after `action`, with `sim` left as it is.
-    fn after(sim: &HomeSim, action: HomeAction) -> HomeSim {
-        let mut copy = copy_of(sim);
-        copy.apply_held(&[crate::command::HomeCommand {
-            tick: copy.tick(),
-            action,
-        }]);
-        assert_eq!(crate::testkit::refusal(copy.events()), None);
-        copy
-    }
-
     fn end_of_work_on(sim: &HomeSim, bench: BenchId) -> Day {
         let project: ProjectId = sim.ledger().benches[usize::from(bench.0)].project.unwrap();
         projected_end(&state_of(sim), sim.data(), project).unwrap()
@@ -1451,29 +1423,6 @@ mod tests {
         }
     }
 
-    /// Every order that needs no card, whether the rules allow it or not.
-    fn every_order(data: &HomeData) -> Vec<HomeAction> {
-        let uses = || data.tree.iter().flat_map(|entry| &entry.uses);
-        let topics = data.jobs.research.topics.iter();
-        let tags = data.jobs.question.tags.iter();
-        let jobs: Vec<JobChoice> = topics
-            .map(|topic| research(&topic.discovery))
-            .chain([JobChoice::MendingNets])
-            .chain(uses().map(|row| JobChoice::ReadyUse {
-                use_id: row.id.clone(),
-            }))
-            .chain(tags.map(|tag| JobChoice::AskQuestion { tag: tag.clone() }))
-            .collect();
-        let work = [BENCH_1, BENCH_2]
-            .into_iter()
-            .flat_map(|bench| jobs.iter().map(move |job| assign(bench, job.clone())));
-        let shelves =
-            (0..data.shelf.plots).map(|plot| HomeAction::PlaceShelf { plot: PlotId(plot) });
-        work.chain(uses().map(|row| build_use(&row.id)))
-            .chain(shelves)
-            .collect()
-    }
-
     #[test]
     fn nothing_is_open_only_where_the_rules_refuse_every_order() {
         let mut states_with_nothing_open = 0;
@@ -1490,18 +1439,6 @@ mod tests {
             });
         }
         assert!(states_with_nothing_open > 0);
-    }
-
-    /// What a player who trusts the hint does; `None` where it lets time run.
-    fn obey(sim: &HomeSim, step: &NextStep, battle: &WeighingReport) -> Option<HomeAction> {
-        match step {
-            NextStep::BeginNextMonth | NextStep::LetTimeRun { .. } => None,
-            NextStep::PutToWork { work, .. } => Some(assign(work.bench, work.job.clone())),
-            NextStep::BuildUse { use_id, .. } => Some(build_use(use_id)),
-            NextStep::Answer(card) | NextStep::LookAt { card, .. } => {
-                Some(answer(sim, card, battle))
-            }
-        }
     }
 
     fn answer(sim: &HomeSim, card: &Prompt, battle: &WeighingReport) -> HomeAction {
@@ -1552,7 +1489,7 @@ mod tests {
         let mut work = vec![];
         while !sim.ledger().closed {
             let step = next_step(&sim);
-            match obey(&sim, &step, battle) {
+            match obey(&sim, &step, |sim, card| answer(sim, card, battle)) {
                 Some(action) => {
                     assert_offer_holds(&sim, &step);
                     act_accepted(&mut sim, action);
