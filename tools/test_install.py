@@ -297,6 +297,7 @@ class Installation(unittest.TestCase):
         (checkout / "tools").mkdir(parents=True)
         (checkout / "crates/aetherfall/src/home/art").mkdir(parents=True)
         shutil.copy(SCRIPT, checkout / "install.sh")
+        shutil.copy(ROOT / "aether.sh", checkout / "aether.sh")
         shutil.copy(ROOT / "tools/install_city.sh", checkout / "tools/install_city.sh")
         (checkout / "crates/aetherfall/Cargo.toml").write_text("[package]\n")
         (checkout / "crates/aetherfall/src/home/art/city.rs").write_text(
@@ -566,8 +567,7 @@ class InstallCases:
         self.assert_city_installed()
         self.assertEqual(self.download.read_bytes(), self.archive)
         self.assertEqual(self.builds(), ["cargo build --release -p aetherfall --all-features"])
-        self.assertIn(f"cd '{self.checkout}' && BEVY_ASSET_ROOT=\"$PWD\" target/release/aetherfall",
-                      run.output)
+        self.assertIn(f"sh '{self.checkout}/aether.sh'", run.output)
         self.assertEqual(self.called("game"), [])
 
     def test_a_yes_to_the_start_runs_the_program_from_the_checkout_with_its_assets(self):

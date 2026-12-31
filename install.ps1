@@ -735,12 +735,12 @@ function Remove-BuildLeftovers([string]$Root) {
 
 # ---- Starting ----
 
-# The program itself is started: "cargo run" would build again after the clean-up.
 function Start-Game([string]$Root) {
     Say-Done 'Aetherfall is ready. To start it later:'
-    Write-Line (In-Colour Cyan "  cd '$($Root.Replace("'", "''"))'; `$env:BEVY_ASSET_ROOT = `$PWD; .\target\release\aetherfall.exe")
+    $script = Join-Path $Root 'aether.ps1'
+    Write-Line (In-Colour Cyan "  powershell -ExecutionPolicy Bypass -File '$($script.Replace("'", "''"))'")
     if (-not (Read-Yes 'Start the game now?')) { return }
-    Invoke-WithEnvironment @{ BEVY_ASSET_ROOT = $Root } { & (Join-Path $Root 'target\release\aetherfall.exe') }
+    & $script
     if ($LASTEXITCODE -ne 0) { throw 'the game stopped with an error, see its messages above.' }
 }
 

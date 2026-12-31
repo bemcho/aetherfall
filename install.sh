@@ -971,12 +971,11 @@ quoted() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# The program itself is started: "cargo run" would build again after the clean-up.
 offer_to_start() {
     say_done 'Aetherfall is ready. To start it later:'
-    printf '  %scd %s && BEVY_ASSET_ROOT="$PWD" target/release/aetherfall%s\n' "$command" "$(quoted "$checkout")" "$plain"
+    printf '  %ssh %s%s\n' "$command" "$(quoted "$checkout/aether.sh")" "$plain"
     ask 'Start the game now?' || return 0
-    BEVY_ASSET_ROOT="$checkout" ./target/release/aetherfall < /dev/null ||
+    sh ./aether.sh < /dev/null ||
         give_up $? 'the game stopped with an error, see its messages above.'
 }
 
