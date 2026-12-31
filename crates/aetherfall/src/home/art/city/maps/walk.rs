@@ -57,6 +57,8 @@ pub(super) fn limit_images(
         }
     }
     if !rooms.is_empty() {
+        let started = std::time::Instant::now();
+        let count = rooms.len();
         let reduced = ComputeTaskPool::get().scope(|scope| {
             for id in rooms {
                 if let Some(image) = images.get(id) {
@@ -74,6 +76,7 @@ pub(super) fn limit_images(
                 *data = map.into_raw();
             }
         }
+        debug!(target: "walk_memory", "Walk room maps: {count} in {} us", started.elapsed().as_micros());
     }
     if saved > 0 {
         debug!(target: "walk_memory", "Walk textures: saved {saved} bytes");
@@ -102,8 +105,62 @@ fn smaller_room_map(image: &Image) -> Option<image::RgbaImage> {
         return None;
     }
     let input = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, bytes)?;
-    let scaled = |n: u32| ((n * ROOM_EDGE + longest / 2) / longest).max(1);
-    Some(imageops::thumbnail(&input, scaled(width), scaled(height)))
+    Some(room_thumbnail(&input))
+}
+
+fn room_thumbnail(input: &ImageBuffer<Rgba<u8>, &[u8]>) -> image::RgbaImage {
+    let (width, height) = input.dimensions();
+    let longest = u64::from(width.max(height));
+    let scaled =
+        |n: u32| ((u64::from(n) * u64::from(ROOM_EDGE) + longest / 2) / longest).max(1) as u32;
+    let (w, h) = (scaled(width), scaled(height));
+    // House PNGs usually shrink by an exact number of columns. Keep the
+    // general filter for other ratios and unusually tall sampling blocks.
+    if height <= h * 16 && width.is_multiple_of(w) {
+        match width / w {
+            2 => return average_columns::<2>(input, w, h),
+            4 => return average_columns::<4>(input, w, h),
+            8 => return average_columns::<8>(input, w, h),
+            _ => {}
+        }
+    }
+    imageops::thumbnail(input, w, h)
+}
+
+/// Read consecutive RGBA blocks across the source rows. Match image's
+/// thumbnail row boundaries and round once, after summing all four channels.
+fn average_columns<const N: usize>(
+    input: &ImageBuffer<Rgba<u8>, &[u8]>,
+    width: u32,
+    height: u32,
+) -> image::RgbaImage {
+    let pixels = input.as_raw().as_chunks::<4>().0;
+    let blocks = pixels.as_chunks::<N>().0;
+    let stride = width as usize;
+    let step = input.height() as f32 / height as f32;
+    let mut output = image::RgbaImage::new(width, height);
+    // At most 8 columns by 16 rows of 8-bit values fit comfortably in u16.
+    let mut sums = vec![[0u16; 4]; stride];
+    for (y, row) in output.rows_mut().enumerate() {
+        let start = y as f32 * step;
+        let first = start.ceil() as usize;
+        let end = ((start + step).ceil() as usize).min(input.height() as usize);
+        sums.fill([0; 4]);
+        for source in blocks[first * stride..end * stride].chunks_exact(stride) {
+            for (sum, block) in sums.iter_mut().zip(source) {
+                for pixel in block {
+                    for channel in 0..4 {
+                        sum[channel] += u16::from(pixel[channel]);
+                    }
+                }
+            }
+        }
+        let count = ((end - first) * N) as u16;
+        for (pixel, sum) in row.zip(&sums) {
+            pixel.0 = sum.map(|value| ((value + count / 2) / count) as u8);
+        }
+    }
+    output
 }
 
 #[cfg(test)]
@@ -156,6 +213,67 @@ mod tests {
         let mut linear = room_map(1024, 2);
         linear.texture_descriptor.format = TextureFormat::Rgba8Unorm;
         assert_eq!(smaller_room_map(&linear).unwrap().dimensions(), (512, 1));
+    }
+
+    #[test]
+    fn room_filter_matches_thumbnail_including_alpha_rounding_and_partial_rows() {
+        for (w, h) in [
+            (1024, 17),
+            (2048, 131),
+            (4096, 11),
+            (4096, 273),
+            (1024, 2048),
+            (1024, 1058),
+            (1536, 7),
+        ] {
+            let mut source = room_map(w, h);
+            let bytes = source.data.as_mut().unwrap();
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                *byte = (i.wrapping_mul(71) ^ (i >> 7)) as u8;
+            }
+            let input = ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, bytes.as_slice()).unwrap();
+            let scaled = |n: u32| ((n * ROOM_EDGE + w.max(h) / 2) / w.max(h)).max(1);
+            let expected = imageops::thumbnail(&input, scaled(w), scaled(h));
+            assert!(smaller_room_map(&source).unwrap() == expected, "{w} by {h}");
+        }
+    }
+
+    #[test]
+    #[ignore = "compares every embedded PNG in the installed Weigh House"]
+    fn installed_room_maps_match_thumbnail_byte_for_byte() {
+        use bevy::gltf::gltf;
+        use std::time::{Duration, Instant};
+
+        let house = crate::home::art::city::walk_folder().unwrap().join("house");
+        let mut reference = Duration::ZERO;
+        let mut filtered = Duration::ZERO;
+        let mut count = 0;
+        for file in ["Approach.glb", "GreatHall-near.glb", "GreatHall-far.glb"] {
+            let model = gltf::Gltf::open(house.join(file)).unwrap();
+            let blob = model.blob.as_deref().unwrap();
+            for map in model.images() {
+                let gltf::image::Source::View { view, mime_type } = map.source() else {
+                    panic!("expected embedded image in {file}");
+                };
+                assert_eq!(mime_type, "image/png");
+                let data = &blob[view.offset()..view.offset() + view.length()];
+                let rgba = image::load_from_memory(data).unwrap().into_rgba8();
+                let (w, h) = rgba.dimensions();
+                let input =
+                    ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, rgba.as_raw().as_slice()).unwrap();
+                let scaled = |n: u32| ((n * ROOM_EDGE + w.max(h) / 2) / w.max(h)).max(1);
+                let started = Instant::now();
+                let original = imageops::thumbnail(&input, scaled(w), scaled(h));
+                reference += started.elapsed();
+                let started = Instant::now();
+                let result = room_thumbnail(&input);
+                filtered += started.elapsed();
+                assert!(result == original, "{file} image {}", map.index());
+                count += 1;
+            }
+        }
+        assert_eq!(count, 32);
+        println!("{count} maps, sequential thumbnail {reference:?}, room filter {filtered:?}");
     }
 
     #[test]
