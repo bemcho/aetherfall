@@ -78,12 +78,25 @@ class StartCases:
         self.assertIn("may be from another version", run.stdout + run.stderr)
         self.assertIn("game in", run.stdout)
 
-    def test_a_copy_without_git_starts_without_a_warning(self):
+    def assert_starts_without_a_word(self):
+        run = self.start()
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(run.stdout, f"game in {self.checkout} with {self.checkout}\n")
+
+    def test_a_copy_without_git_inside_another_repository_starts_without_a_warning(self):
+        self.build(revision="the-version-of-the-copy")
+        (self.checkout / ".git").rename(self.elsewhere / ".git")
+        self.assert_starts_without_a_word()
+
+    def test_a_game_built_from_changed_files_has_no_note_and_starts_without_a_warning(self):
         self.build()
-        shutil.rmtree(self.checkout / ".git")
-        run = self.start(GIT_CEILING_DIRECTORIES=str(self.elsewhere))
-        self.assertEqual(run.returncode, 0)
-        self.assertNotIn("another version", run.stdout + run.stderr)
+        (self.release / ".install-sh").unlink()
+        self.assert_starts_without_a_word()
+
+    def test_an_empty_note_does_not_keep_the_game_from_starting(self):
+        self.build()
+        (self.release / ".install-sh").write_text("")
+        self.assert_starts_without_a_word()
 
 
 class StartWithSh(StartCases, unittest.TestCase):

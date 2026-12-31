@@ -606,7 +606,7 @@ function Build-Game([string]$Root) {
     $revision = if ($plan.Compiler) { Get-CleanRevision } else { '' }
     $id = "$revision $($plan.Key)"
     if ($revision -and (Test-Path -LiteralPath $program) -and (Test-Path -LiteralPath $stamp) -and
-        ([string](Get-Content -LiteralPath $stamp -Raw)).Trim() -eq "$id $((Get-FileHash -LiteralPath $program).Hash)") {
+        "$(Get-Content -LiteralPath $stamp -Raw)".Trim() -eq "$id $((Get-FileHash -LiteralPath $program).Hash)") {
         Say-Done "The game is built already. CPU $($plan.Mode)."
         return
     }

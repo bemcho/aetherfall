@@ -2,13 +2,14 @@
 #   powershell -ExecutionPolicy Bypass -File aether.ps1 [OPTIONS OF THE GAME]
 $ErrorActionPreference = 'Stop'
 
-# The installer notes first which version it has built. A copy without git has no version to ask for.
+# The installer's note begins with the version it has built. There is none after a build of changed
+# files, and a copy without git has no version to compare.
 function Test-FromAnotherVersion {
     if (-not (Get-Command git -ErrorAction SilentlyContinue) -or -not (Test-Path -LiteralPath '.git')) { return $false }
     $wanted = & git rev-parse HEAD
     $stamp = 'target\release\.install-sh'
-    $built = if (Test-Path -LiteralPath $stamp) { (Get-Content -LiteralPath $stamp -Raw).Split(' ')[0] }
-    return $built -ne $wanted
+    $built = if (Test-Path -LiteralPath $stamp) { "$(Get-Content -LiteralPath $stamp -Raw)".Split(' ')[0] }
+    return $built -and $built -ne $wanted
 }
 
 $program = Join-Path $PSScriptRoot 'target\release\aetherfall.exe'

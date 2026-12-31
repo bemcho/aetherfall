@@ -1498,6 +1498,7 @@ class TheMenuOfApplications(Installation):
         lines = self.lines()
         self.assertEqual(lines["Exec"], f'sh "{self.checkout}/aether.sh"')
         self.assertEqual(lines["Icon"], f"{self.checkout}/assets/icon/aetherfall.svg")
+        self.assertTrue((ROOT / "assets/icon/aetherfall.svg").is_file())
 
     def test_the_entry_is_named_like_the_games_window(self):
         source = (ROOT / "crates/aetherfall/src/lib.rs").read_text()

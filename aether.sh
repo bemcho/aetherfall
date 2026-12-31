@@ -13,12 +13,12 @@ stop() {
     exit 1
 }
 
-# The installer notes first which version it has built. A copy without git has no version to ask for.
+# The installer's note begins with the version it has built. There is none after a build of changed
+# files, and a copy without git has no version to compare.
 warn_if_from_another_version() {
-    wanted=$(git rev-parse HEAD 2> /dev/null) || return 0
-    built=
-    [ ! -f target/release/.install-sh ] || read -r built _ < target/release/.install-sh
-    [ "$built" = "$wanted" ] ||
+    [ -e .git ] && wanted=$(git rev-parse HEAD 2> /dev/null) || return 0
+    built=$(cut -d ' ' -f 1 target/release/.install-sh 2> /dev/null) || return 0
+    [ -z "$built" ] || [ "$built" = "$wanted" ] ||
         say 'the built game may be from another version than the files here. sh install.sh brings it up to date.'
 }
 

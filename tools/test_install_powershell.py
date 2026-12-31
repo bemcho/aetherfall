@@ -100,6 +100,11 @@ $fail = $true
 $failed = $false
 try { Build-Game $root } catch { $failed = $true }
 Assert ($failed -and !$env:CARGO_BUILD_RUSTFLAGS -and $env:CARGO_TARGET_DIR -eq 'original') 'failed build leaked flags or succeeded'
+$fail = $false
+$before = $builds.Count
+Set-Content -LiteralPath (Join-Path $root 'target/release/.install-sh') -Value '' -NoNewline
+Build-Game $root
+Assert ($builds.Count -eq $before + 1) 'an empty note of the last build passed for a finished build'
 """
 
 

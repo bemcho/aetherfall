@@ -25,12 +25,12 @@ fn give_the_window_its_icon(
     opened: Query<Entity, (With<PrimaryWindow>, Added<RawHandleWrapper>)>,
     _on_the_main_thread: NonSendMarker,
 ) {
-    let Ok(window) = opened.single() else {
+    let Ok(opened) = opened.single() else {
         return;
     };
     match icon(PICTURE) {
         Ok(icon) => WINIT_WINDOWS.with_borrow(|windows| {
-            if let Some(window) = windows.get_window(window) {
+            if let Some(window) = windows.get_window(opened) {
                 // Windows keeps the icon of the title bar and that of the taskbar apart.
                 #[cfg(target_os = "windows")]
                 window.set_taskbar_icon(Some(icon.clone()));
