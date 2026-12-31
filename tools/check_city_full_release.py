@@ -1466,6 +1466,7 @@ class LevelledKind(NamedTuple):
     distances: Mapping  # by tier, the levels each piece has there
     turned: frozenset = frozenset()       # the kinds whose pieces may be turned upright
     without_far: frozenset = frozenset()  # the kinds that are not drawn far away
+    near_only: frozenset = frozenset()    # the kinds that are drawn near alone
     without_place: frozenset = frozenset()  # the kinds of one piece, whose name tells no place
     earlier_counts: tuple = ()  # by kind, what other numbers a city before had: one mapping a city
     shortest: Mapping = MappingProxyType({})  # by kind whose pieces share a mesh at several
@@ -1489,7 +1490,15 @@ class LevelledKind(NamedTuple):
     def levels_of(self, shape, tier):
         """The levels a piece of the kind `shape` has in `tier`."""
         return [distance for distance in self.distances[tier]
-                if distance != "far" or shape not in self.without_far]
+                if (distance != "far" or shape not in self.without_far)
+                and (distance == "near" or shape not in self.near_only)]
+
+    def in_tier(self, tier):
+        """This kind of part with the shapes alone that have a level in `tier`."""
+        def held(counts):
+            return {shape: count for shape, count in counts.items() if self.levels_of(shape, tier)}
+        return self._replace(counts=held(self.counts),
+                             earlier_counts=tuple(map(held, self.earlier_counts)))
 
 
 PIECES_APART_M = 0.01  # Nearer than this, two pieces of one kind are one piece laid twice.
@@ -1509,8 +1518,9 @@ RAIL_COUNTS_BEFORE_THE_PASSAGES = {"post": 124, "bars": 109, "rail": 109}
 # before it, and the end is the last post of a run. R26 has them on the landings and the flights.
 # The cities from R13 to R25 have them on the 14 landings and in the 4 bays of the forecourt alone:
 # their flights keep the old bars.
-SIDE_RAIL_COUNTS = {"bay": 205, "end": 205}
-SIDE_RAIL_COUNTS_TO_R25 = {"bay": 40, "end": 14}
+# A tip rounds the hand rail where it ends freely, in R26 alone.
+SIDE_RAIL_COUNTS = {"bay": 205, "end": 205, "tip": 80}
+SIDE_RAIL_COUNTS_TO_R25 = {"bay": 40, "end": 14, "tip": 0}
 # The flights' bays of one rise share a mesh, and each is as long as its own scale makes it.
 SHORTEST_SIDE_RAIL = {"bay": 0.39}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
@@ -1540,6 +1550,7 @@ LEVELLED_KINDS = MappingProxyType({
     SIDE_RAIL_PART: stone_kind("piece of the side stairs' rails", SIDE_RAIL_COUNTS,
                                turned=frozenset(SIDE_RAIL_COUNTS),
                                earlier_counts=(SIDE_RAIL_COUNTS_TO_R25,),
+                               near_only=frozenset({"tip"}),
                                shortest=SHORTEST_SIDE_RAIL),
     SHORT_STEP_PART: stone_kind("step of the short stairs", {"short": 216}),
     ROOF_GARDEN_PART: stone_kind("piece of the roof garden", ROOF_GARDEN_COUNTS,
@@ -1653,7 +1664,7 @@ def levelled_boxes(doc, name, kind):
     tier = "detail" if "/detail/" in name else "distance"
     distances, stands = levelled_pieces(doc, kind)
     found = Counter(shape for shape, _ in distances)
-    require_counts(found, kind, name)
+    require_counts(found, kind.in_tier(tier), name)
     require_own_places(stands, kind)
     for (shape, place), held in distances.items():
         wanted = kind.levels_of(shape, tier)
@@ -1677,10 +1688,12 @@ def levelled_node_boxes(doc, node):
 
 
 def levelled_places(raw, name, kind):
-    """What the two tiers of such a part have alike: each piece, where it stands and its turn."""
+    """What the two tiers of such a part have alike: each piece that is drawn at more than one
+    distance, where it stands and its turn."""
     doc, _ = glb_chunks(raw, name)
     _, stands = levelled_pieces(doc, kind)
-    return sorted(stands.items())
+    return sorted((piece, stand) for piece, stand in stands.items()
+                  if piece[0] not in kind.near_only)
 
 
 class NamedKind(NamedTuple):
@@ -3205,12 +3218,12 @@ R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({
         **R25_KTX2.pins,
-        PLACEMENT: "fdcb0515cca8bc6511c5d80acdf49ad6b00ff0681d64b8153f7a404efea2c3da",
+        PLACEMENT: "32cedba56ca45bb38102762cedb987cd48233df9fda4db189c1c37fb3879267a",
     }),
-    register="c877ca97bf541e3e684057245fe6cee8dcc32324247322ef3b2e031c5cdcf29d",
+    register="ff221adc56697749b0763d4726d20c8d8a12d3489a6497b9b79e9254246df505",
     register_size=170819,
     distance_bounds="099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
-    sums="4d26189dad955cdffea192d82d044b4a17286b8d36eded6f78170ced392d4097")
+    sums="c35315f9401db2625a3d8299d3df643675e7ca5f14c8adc6a29d7ea302b75b5f")
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R26_KTX2
 COMPRESSED = MappingProxyType(
