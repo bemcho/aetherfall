@@ -501,9 +501,10 @@ mod tests {
 
     #[test]
     fn the_last_day_is_not_folded_while_the_month_waits_at_its_close() {
-        let book = book_of(&[(44, vec![dusk()]), (45, vec![dusk()])]);
+        let days: Vec<_> = (1..=45).map(|day| (day, vec![dusk()])).collect();
+        let book = book_of(&days);
         let last = ListEntry::Day(book.page(45).unwrap());
-        assert_eq!(list_on(&book, 46), [last, quiet(44, 44, 1)]);
+        assert_eq!(list_on(&book, 46), [last, quiet(1, 44, 44)]);
     }
 
     #[test]
