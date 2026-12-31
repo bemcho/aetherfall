@@ -19,7 +19,7 @@ use bevy::prelude::{info, warn};
 use super::{
     save_folder::keep_name_of,
     save_on_disk::SaveOnDisk,
-    save_slot::{SaveError, SaveJob},
+    save_slot::{SaveError, SaveJob, keep_a_copy_aside},
     saved_games::slots_folder,
 };
 
@@ -43,13 +43,12 @@ impl ClosedMonth {
     }
 }
 
-/// Keeps `month`, which lies at `save_path` and is about to be replaced there, unless it is kept
-/// already.
-pub(super) fn keep_replaced(save_path: &Path, month: &ClosedMonth) -> Result<(), SaveError> {
-    if let Some(kept) = keep(save_path, month)? {
-        date_as_the_save(&kept, save_path);
-    }
-    Ok(())
+/// Keeps `month`, which lies at `save_path` and is about to be replaced there, and gives the file
+/// that holds it byte for byte.
+pub(super) fn keep_replaced(save_path: &Path, month: &ClosedMonth) -> Result<PathBuf, SaveError> {
+    let kept = keep(save_path, month)?;
+    date_as_the_save(&kept, save_path);
+    Ok(kept)
 }
 
 /// Keeps the closed Month of `job`, which the player leaves. The save file stays as it is.
@@ -61,25 +60,42 @@ pub(super) fn keep_the_month_left(job: SaveJob) -> Result<(), SaveError> {
     keep(&job.path, &month).map(drop)
 }
 
-/// Writes `month` to a file of its own beside `save_path` and gives its path, or nothing when a
-/// whole copy lies there already. A damaged copy is written again under its number.
-fn keep(save_path: &Path, month: &ClosedMonth) -> Result<Option<PathBuf>, SaveError> {
+/// Gives the file beside `save_path` that holds `month` byte for byte, and writes it when there is
+/// none. A damaged copy is written again under its number.
+fn keep(save_path: &Path, month: &ClosedMonth) -> Result<PathBuf, SaveError> {
     let months = list(save_path)
         .map_err(|error| SaveError::NotKept(format!("could not list the kept Months: {error}")))?;
-    let same = months.iter().find(|kept| kept.hash == month.hash);
-    if let Some(whole) = same.filter(|kept| kept.is_whole()) {
-        // The try that wrote it may have ended before its names were safe.
-        keep_names_of(&whole.path)?;
-        return Ok(None);
-    }
-    let kept = match same {
-        Some(damaged) => damaged.path.clone(),
-        None => slots_folder(save_path).join(file_name(next_number(&months), month.hash)),
+    let Some(same) = months.iter().find(|kept| kept.hash == month.hash) else {
+        let name = file_name(next_number(&months), month.hash);
+        return write_kept(slots_folder(save_path).join(name), month);
     };
+    match same.whole_month() {
+        None => write_kept(same.path.clone(), month),
+        Some(kept) if kept.text == month.text => {
+            // The try that wrote it may have ended before its names were safe.
+            keep_names_of(&same.path)?;
+            Ok(same.path.clone())
+        }
+        Some(_) => keep_other_text_of(save_path, month),
+    }
+}
+
+fn write_kept(kept: PathBuf, month: &ClosedMonth) -> Result<PathBuf, SaveError> {
     write_save_text(&kept, &month.text).map_err(SaveError::NotKept)?;
     keep_names_of(&kept)?;
     info!("Home: the finished Month was kept as {}", kept.display());
-    Ok(Some(kept))
+    Ok(kept)
+}
+
+/// The hash is of the state alone, so the kept file of `month` can hold another list of past days.
+/// The Load window lists a finished Month once, so this text is kept as a save set aside is.
+fn keep_other_text_of(save_path: &Path, month: &ClosedMonth) -> Result<PathBuf, SaveError> {
+    let kept = keep_a_copy_aside(save_path, &month.text).map_err(SaveError::NotKept)?;
+    info!(
+        "Home: another save of a finished Month already kept was kept as {}",
+        kept.display()
+    );
+    Ok(kept)
 }
 
 /// Keeps the names of the file and of its folder through a power cut: only then may the save be
@@ -160,10 +176,10 @@ impl KeptMonth {
         })
     }
 
-    /// Whether the file still holds the Month it is named after.
-    fn is_whole(&self) -> bool {
-        closed_month_at(&self.path)
-            .is_ok_and(|month| month.is_some_and(|month| month.hash == self.hash))
+    /// The Month the file is named after, while the file still holds it.
+    fn whole_month(&self) -> Option<ClosedMonth> {
+        let month = closed_month_at(&self.path).ok()??;
+        (month.hash == self.hash).then_some(month)
     }
 }
 

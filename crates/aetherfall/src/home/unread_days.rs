@@ -51,7 +51,10 @@ impl UnreadDays {
 
 /// Keeps the save at `save_path`, of a finished Month too, when `rules` cannot read its past days.
 /// Run it before the player saves over a slot, and replace nothing when it fails.
-pub(super) fn keep_before_replacing(save_path: &Path, rules: &HomeData) -> Result<(), SaveError> {
+pub(super) fn keep_a_slots_unread_days(
+    save_path: &Path,
+    rules: &HomeData,
+) -> Result<(), SaveError> {
     match SaveOnDisk::at(save_path).map_err(SaveError::NotWritten)? {
         Some(before) => keep(save_path, &before, rules),
         None => Ok(()),
@@ -72,6 +75,14 @@ pub(super) fn keep(
     })?;
     warn!("{}", kept_line(save_path, &kept, &misfit));
     Ok(())
+}
+
+/// Logs why `rules` cannot read the past days of `before`, the save at `save_path` that lies whole
+/// in `kept`, if they cannot.
+pub(super) fn log_kept(save_path: &Path, kept: &Path, before: &SaveOnDisk, rules: &HomeData) {
+    if let Some(misfit) = before.save.day_book_misfit(rules) {
+        warn!("{}", kept_line(save_path, kept, &misfit));
+    }
 }
 
 /// "Home: <path> was kept as <kept>: <reason, with the day and the line>".
@@ -169,7 +180,7 @@ mod tests {
         let scratch = Scratch::new("unread-days-once");
         let (path, bytes) = unread_save(&scratch);
         for _ in 0..3 {
-            keep_before_replacing(&path, &rules()).unwrap();
+            keep_a_slots_unread_days(&path, &rules()).unwrap();
         }
         assert_eq!(files_in(&scratch.0), ["save.bad.ron", "save.ron"]);
         assert_eq!(fs::read(scratch.0.join("save.bad.ron")).unwrap(), bytes);
@@ -181,7 +192,7 @@ mod tests {
         let scratch = Scratch::new("unread-days-second");
         let (path, bytes) = unread_save(&scratch);
         fs::write(scratch.0.join("save.bad.ron"), "first").unwrap();
-        keep_before_replacing(&path, &rules()).unwrap();
+        keep_a_slots_unread_days(&path, &rules()).unwrap();
         let kept = |name: &str| fs::read(scratch.0.join(name)).unwrap();
         assert_eq!(kept("save.bad.ron"), b"first");
         assert_eq!(kept("save.bad-2.ron"), bytes);
@@ -191,7 +202,7 @@ mod tests {
     fn a_file_without_unread_days_is_not_kept() {
         let scratch = Scratch::new("unread-days-none");
         let path = scratch.0.join("save.ron");
-        keep_before_replacing(&path, &rules()).unwrap();
+        keep_a_slots_unread_days(&path, &rules()).unwrap();
         assert!(files_in(&scratch.0).is_empty());
 
         let old = SaveFile {
@@ -199,9 +210,9 @@ mod tests {
             ..day_8_with_unread_days()
         };
         write_save(&path, &old).unwrap();
-        keep_before_replacing(&path, &rules()).unwrap();
+        keep_a_slots_unread_days(&path, &rules()).unwrap();
         fs::write(&path, "no save").unwrap();
-        keep_before_replacing(&path, &rules()).unwrap();
+        keep_a_slots_unread_days(&path, &rules()).unwrap();
         assert_eq!(files_in(&scratch.0), ["save.ron"]);
     }
 
@@ -210,7 +221,7 @@ mod tests {
         let scratch = Scratch::new("unread-days-blocked");
         let (path, bytes) = unread_save(&scratch);
         block_the_copy(&scratch.0.join("save.bad.ron"));
-        let failed = keep_before_replacing(&path, &rules());
+        let failed = keep_a_slots_unread_days(&path, &rules());
         assert!(
             matches!(&failed, Err(SaveError::NotWritten(cause)) if cause.starts_with("the save before it was not kept: ")),
             "{failed:?}"

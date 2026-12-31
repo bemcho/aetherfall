@@ -48,9 +48,10 @@ pub(super) fn keep_before_replacing(save_path: &Path, rules: &HomeData) -> Resul
     let Some(before) = SaveOnDisk::at(save_path).map_err(SaveError::NotWritten)? else {
         return Ok(());
     };
-    match ClosedMonth::of(&before) {
-        // It is kept whole, so its list is too, whether it can be read or not.
-        Some(month) => finished_months::keep_replaced(save_path, &month),
-        None => unread_days::keep(save_path, &before, rules),
-    }
+    let Some(month) = ClosedMonth::of(&before) else {
+        return unread_days::keep(save_path, &before, rules);
+    };
+    let kept = finished_months::keep_replaced(save_path, &month)?;
+    unread_days::log_kept(save_path, &kept, &before, rules);
+    Ok(())
 }
