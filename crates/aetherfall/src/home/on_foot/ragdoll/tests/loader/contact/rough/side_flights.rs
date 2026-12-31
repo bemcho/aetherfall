@@ -147,7 +147,6 @@ fn walk_past(
 }
 
 /// How one try to get over the railing went.
-#[derive(Debug)]
 struct Crossing {
     /// The highest the feet came over their start, in real metres.
     rose_m: f32,
@@ -157,6 +156,17 @@ struct Crossing {
     ends_m: f32,
     posture: &'static str,
     hung: bool,
+}
+
+impl std::fmt::Display for Crossing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hung = if self.hung { ", hung by the hands" } else { "" };
+        write!(
+            f,
+            "{:.2} m behind, rose {:.2} m, ends {:+.2} m, {}{hung}",
+            self.behind_m, self.rose_m, self.ends_m, self.posture
+        )
+    }
 }
 
 #[test]
@@ -180,7 +190,7 @@ fn space_takes_the_surveyor_over_every_side_railing() {
                 take_refusals();
                 let crossing = cross(start, keys, rail, &mut stone, &rules);
                 let notes = take_refusals();
-                println!("OVER {} {share} {keys:?}: {crossing:.2?}", rail.name);
+                println!("OVER {} {share} {keys:?}: {crossing}", rail.name);
                 if crossing.behind_m < 0. {
                     let mut kinds: Vec<_> = Vec::new();
                     for note in notes {
