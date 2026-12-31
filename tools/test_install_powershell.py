@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -692,6 +693,116 @@ class CityFromBase(CityCase):
                 ("a file is changed", OLD_FILES | {"city/modules/wall.glb": b"evil"}, OLD, "city/modules/wall.glb")):
             with self.subTest(name):
                 self.assert_refused(self.apply_with_base(self.publish_base(files, folder)), message)
+
+
+
+# The clean-up and the start of the real install.ps1, for a player who says yes to each deletion.
+CLEAN_UP = r"""
+param([string]$Installer, [string]$Data, [string]$Root)
+$ErrorActionPreference = 'Stop'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
+foreach ($node in $ast.EndBlock.Statements) {
+    if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+function Test-Terminal { $true }
+function Clear-TypedKeys { $true }
+function Read-Host { if ($script:answers) { Write-Host 'y'; 'y' } else { Write-Host 'n'; 'n' } }
+$answers = $true
+Remove-Downloads ([pscustomobject]@{ Pieces = @() }) (Join-Path $Data 'downloads')
+Remove-OtherCities (Join-Path $Data 'release-test-r2')
+Remove-BuildLeftovers $Root
+$answers = $false
+Start-Game $Root
+"""
+
+RED, GREEN, YELLOW = "\x1b[91m", "\x1b[92m", "\x1b[93m"
+ESCAPES = re.compile(r"\x1b(\[[0-9;?]*[A-Za-z]|[=>])")
+
+
+@unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
+@unittest.skipIf(os.name == "nt", "Python has no pty on Windows")
+class Colours(unittest.TestCase):
+    """Colours are for people: a log and NO_COLOR get the plain text."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="colours ")
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.data = self.home / "aetherfall"
+        self.script = self.home / "clean-up.ps1"
+        self.script.write_text(CLEAN_UP, encoding="utf-8")
+
+    def make_what_can_go(self):
+        self.gone = [self.data / OLD, self.data / "downloads/aetherfall-city-r2.zip", self.home / "target/release/deps"]
+        for release in (OLD, NEW):
+            for part in ("city", "gardens"):
+                (self.data / release / part).mkdir(parents=True, exist_ok=True)
+        self.gone[1].parent.mkdir(exist_ok=True)
+        self.gone[1].write_bytes(b"zip")
+        self.gone[2].mkdir(parents=True, exist_ok=True)
+
+    def run_script(self, script, *arguments, terminal, **environment):
+        import pty
+
+        env = {name: value for name, value in os.environ.items() if name != "NO_COLOR"}
+        env |= dict(HOME=str(self.home), TERM="xterm-256color", POWERSHELL_TELEMETRY_OPTOUT="1") | environment
+        command = [POWERSHELL, "-NoProfile", "-File", str(script), *map(str, arguments)]
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(command, env=env, cwd=self.home, stdin=slave, start_new_session=True,
+                                       stdout=slave if terminal else subprocess.PIPE, stderr=subprocess.STDOUT)
+            os.close(slave)
+            source = master if terminal else process.stdout.fileno()
+            output = b""
+            while chunk := self.read(source):
+                output += chunk
+            code = process.wait(timeout=60)
+            if process.stdout:
+                process.stdout.close()
+            return code, output.decode()
+        finally:
+            os.close(master)
+
+    @staticmethod
+    def read(source):
+        try:
+            return os.read(source, 4096)
+        except OSError:  # Linux says so when the last program has left the terminal.
+            return b""
+
+    def clean_up(self, **options):
+        self.make_what_can_go()
+        code, output = self.run_script(self.script, INSTALLER, self.data, self.home, **options)
+        self.assertEqual(code, 0, output)
+        self.assertFalse([path for path in self.gone if path.exists()])
+        self.assertTrue((self.data / NEW).is_dir())
+        return output
+
+    def test_delete_is_red_in_each_question_and_in_what_was_done(self):
+        output = self.clean_up(terminal=True)
+        self.assertEqual(output.count(f"{RED}Delete\x1b"), 3, output)
+        self.assertEqual(output.count(f"{RED}Deleted\x1b"), 3, output)
+        self.assertIn(f"{GREEN}Aetherfall is ready.", output)
+
+    def test_the_words_are_the_same_with_and_without_colours(self):
+        coloured = self.clean_up(terminal=True)
+        for name, options in (("log", {"terminal": False}), ("NO_COLOR", {"terminal": True, "NO_COLOR": "1"})):
+            with self.subTest(name):
+                plain = self.clean_up(**options)
+                self.assertNotRegex(plain, r"\x1b\[[0-9;]*m")
+                self.assertEqual(ESCAPES.sub("", coloured).split(), ESCAPES.sub("", plain).split())
+        self.assertIn("Delete another city version, release-test-r1 (0 MB)? Another copy of the game may still need it. [y/N]: y", plain)
+
+    def test_a_stop_has_a_red_name_and_what_is_missing_a_yellow_one(self):
+        # A copy outside a checkout: it stops at the missing build tools and could install nothing here.
+        installer = shutil.copy(INSTALLER, self.home)
+        code, output = self.run_script(installer, "-Into", self.home / "game", terminal=True, PATH="")
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"{YELLOW}install:", output)
+        self.assertIn(f"{RED}install:", output)
+        self.assertIn("install: install what is listed above, then run this again.", ESCAPES.sub("", output))
 
 
 if __name__ == "__main__":

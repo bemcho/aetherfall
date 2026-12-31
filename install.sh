@@ -14,12 +14,31 @@ Usage: sh install.sh [--yes] [--portable] [--into FOLDER]
 EOF
 }
 
+# Colours are for a person at a terminal. A log, NO_COLOR (https://no-color.org) and a terminal
+# without colours get the same words plain. Red is only for errors and for what deletes.
+choose_colours() {
+    plain='' strong='' red='' green='' yellow='' cyan='' command=''
+    [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] || return 0
+    case ${TERM:-dumb} in dumb) return 0 ;; esac
+    escape=$(printf '\033[')
+    plain=${escape}0m strong=${escape}1m red="${escape}1;31m" green="${escape}1;32m"
+    yellow=${escape}33m cyan=${escape}36m command="${escape}1;36m"
+}
+
 say() {
-    printf 'install: %s\n' "$*"
+    printf '%sinstall:%s %s\n' "$cyan" "$plain" "$*"
+}
+
+say_done() {
+    printf '%sinstall:%s %s%s%s\n' "$cyan" "$plain" "$green" "$*" "$plain"
+}
+
+warn() {
+    printf '%sinstall:%s %s\n' "$yellow" "$plain" "$*"
 }
 
 stop() {
-    printf 'install: %s\n' "$*" >&2
+    printf '%sinstall:%s %s\n' "$red" "$plain" "$*" >&2
     exit 1
 }
 
@@ -50,7 +69,7 @@ finish() {
     case $status in
         0 | 1 | 129 | 130 | 131 | 143) exit "$status" ;;
     esac
-    printf 'install: stopped, see the message above. Run this again when that is solved.\n' >&2
+    printf '%sinstall:%s stopped, see the message above. Run this again when that is solved.\n' "$red" "$plain" >&2
     exit 1
 }
 
@@ -87,14 +106,14 @@ look_for_terminal() {
         terminal=yes
     else
         terminal=no
-        say 'There is no terminal to ask in. The city and the game are installed all the same, but tools only with --yes. Nothing is deleted and the game is not started.'
+        warn 'There is no terminal to ask in. The city and the game are installed all the same, but tools only with --yes. Nothing is deleted and the game is not started.'
     fi
 }
 
 restore_terminal() {
     [ -n "$terminal_settings" ] || return 0
     stty "$terminal_settings" 2> /dev/null < /dev/tty ||
-        say 'The terminal could not be set back as it was. Type: stty sane' || :
+        warn 'The terminal could not be set back as it was. Type: stty sane' || :
     terminal_settings=
 }
 
@@ -114,7 +133,7 @@ discard_typed_input() {
 read_prompt() {
     before_reader=${!:-none}
     (
-        printf '%s ' "$1" > /dev/tty || exit 1
+        printf '%s %s' "$1" "$plain" > /dev/tty || exit 1
         read -r answer < /dev/tty || exit 1
         if [ "$#" -eq 2 ]; then
             printf '%s\n' "$answer" > "$2" || exit 1
@@ -132,12 +151,12 @@ read_prompt() {
 }
 
 read_yes() {
-    read_prompt "$1 [y/N]"
+    read_prompt "$1 ${command}[y/N]"
 }
 
 ask() {
     [ "$terminal" = yes ] || return 1
-    discard_typed_input || say 'Keys pressed before this question may answer it.'
+    discard_typed_input || warn 'Keys pressed before this question may answer it.'
     read_yes "$1"
 }
 
@@ -145,7 +164,7 @@ ask() {
 ask_to_delete() {
     [ "$terminal" = yes ] || return 1
     if ! discard_typed_input; then
-        say 'Left where it is: this terminal cannot clear the keys that were pressed earlier.'
+        warn 'Left where it is: this terminal cannot clear the keys that were pressed earlier.'
         return 1
     fi
     read_yes "$1"
@@ -160,9 +179,9 @@ read_system() {
     machine=$(uname -m)
     case $system in
         Darwin)
-            [ "$machine" = arm64 ] || say 'Nobody has tried the game on an Intel Mac yet. Going on.' ;;
+            [ "$machine" = arm64 ] || warn 'Nobody has tried the game on an Intel Mac yet. Going on.' ;;
         Linux)
-            [ "$machine" = x86_64 ] || say "Nobody has tried the game on Linux on $machine yet. Going on." ;;
+            [ "$machine" = x86_64 ] || warn "Nobody has tried the game on Linux on $machine yet. Going on." ;;
         *) stop 'this script is for macOS and Linux. On Windows, run install.ps1.' ;;
     esac
 }
@@ -219,9 +238,9 @@ get_what_is_missing() {
     has cargo || rust_is_missing=yes
     [ -n "$parts" ] || [ "$rust_is_missing" = yes ] || return 0
 
-    say 'Missing on this computer:'
-    [ -z "$parts" ] || printf '%s\n' "$parts" | sed 's/^[^ ]* /  - /'
-    [ "$rust_is_missing" = no ] || echo '  - Rust, the programming language the game is written in'
+    warn 'Missing on this computer:'
+    [ -z "$parts" ] || printf '%s\n' "$parts" | sed "s/^[^ ]* /  ${yellow}-$plain /"
+    [ "$rust_is_missing" = no ] || echo "  ${yellow}-$plain Rust, the programming language the game is written in"
     if [ -n "$parts" ]; then
         case $system in
             Darwin) install_apple_tools ;;
@@ -248,7 +267,7 @@ install_packages() {
         apt_options=' -y'
     fi
     say 'This command installs them:'
-    printf '  sudo apt-get install%s%s\n' "$apt_options" "$packages"
+    printf '  %ssudo apt-get install%s%s%s\n' "$command" "$apt_options" "$packages" "$plain"
     may_install 'Run it now?' || stop 'run that command yourself, then run this again.'
     answers_from=/dev/null
     if [ "$terminal" = yes ]; then
@@ -283,11 +302,11 @@ require_a_place_to_clone() {
 choose_place_to_clone() {
     place=$into
     if [ -z "$place" ]; then
-        discard_typed_input || say 'Keys pressed before this question may answer it.'
+        discard_typed_input || warn 'Keys pressed before this question may answer it.'
         # A signal must leave mktemp time to tell finish which file to remove.
         temporary=$(trap '' HUP INT QUIT TERM; exec mktemp "${TMPDIR:-/tmp}/aetherfall-folder.XXXXXX") ||
             stop 'cannot make a private answer file. Check TMPDIR or use --into FOLDER.'
-        read_prompt 'Where shall the game go? Press Enter for ./aetherfall:' "$temporary" &&
+        read_prompt "Where shall the game go? Press Enter for $command./aetherfall:" "$temporary" &&
             read -r place < "$temporary" || stop 'no folder was named. Run this again.'
         rm -f -- "$temporary"
         temporary=
@@ -306,9 +325,9 @@ choose_place_to_clone() {
 clone_and_hand_over() {
     choose_place_to_clone
     if is_checkout "$clone_folder"; then
-        say "Using the copy of the game in $clone_folder."
+        say "Using the copy of the game in $strong$clone_folder$plain."
     else
-        say "Getting the game into $clone_folder."
+        say "Getting the game into $strong$clone_folder$plain."
         git clone https://github.com/bemcho/aetherfall.git "$clone_folder" < /dev/null ||
             give_up $? "the game could not be copied into $clone_folder. Check the connection, or choose an empty folder with --into."
     fi
@@ -460,12 +479,12 @@ EOF
 # A file of the script's own that is not what the list says is of no use: it goes, and the run stops.
 discard() {
     rm -f -- "$1"
-    stop "$1 did not arrive correctly, so it was removed. Run this again to download it."
+    stop "$1 did not arrive correctly, so it was ${red}removed$plain. Run this again to download it."
 }
 
 # Through a link the script would write, or delete, in a place that is not its own.
 refuse_link() {
-    [ ! -L "$1" ] || stop "$1 is a link. Remove the link and run this again."
+    [ ! -L "$1" ] || stop "$1 is a link. ${red}Remove$plain the link and run this again."
 }
 
 # NAME SIZE: after an answer that the server sent to its end. Going on from a file that is too
@@ -473,7 +492,7 @@ refuse_link() {
 discard_if_short() {
     [ "$(size_of "$downloads/$1.part")" -lt "$2" ] || return 0
     rm -f -- "${downloads:?}/${1:?}.part"
-    stop "the published $1 does not fit this version of the game: it is shorter than tools/city_archive.txt says. What arrived was removed. Get a fresh copy of the game and run this again."
+    stop "the published $1 does not fit this version of the game: it is shorter than tools/city_archive.txt says. What arrived was ${red}removed$plain. Get a fresh copy of the game and run this again."
 }
 
 # PART FINAL SIZE SHA256
@@ -495,7 +514,7 @@ transfer() {
     code=$(run_curl "$1" "$2") || status=$?
     # 33 and 36: the server cannot go on from the middle of a file.
     if [ "$status" -eq 33 ] || [ "$status" -eq 36 ]; then
-        say 'The server cannot go on where the download stopped, so it starts again.'
+        warn 'The server cannot go on where the download stopped, so it starts again.'
         rm -f -- "$2"
         status=0
         code=$(run_curl "$1" "$2") || status=$?
@@ -517,7 +536,7 @@ fetch() {
     fi
     refuse_link "$final.part"
     if [ "$(size_of "$final.part")" -lt "$2" ]; then
-        say "Downloading $1 ($(human_size $(($2 / 1024))))."
+        say "Downloading $strong$1$plain ($yellow$(human_size $(($2 / 1024)))$plain)."
         transfer "$address/$1" "$final.part"
         discard_if_short "$1" "$2"
     fi
@@ -570,7 +589,7 @@ find_archive() {
             require_room 0
             return
         fi
-        say "$own_copy is not the city that this version needs. It stays there; the right one is downloaded."
+        warn "$own_copy is not the city that this version needs. It stays there; the right one is downloaded."
     fi
     require_room "$(bytes_to_download)"
     download_archive
@@ -604,7 +623,7 @@ release_lock() {
     if (trap '' HUP INT QUIT TERM; exec rmdir "$lock_held"); then
         lock_held=
     elif [ -z "$pending_exit" ]; then
-        say "Delete the folder $lock_held by hand." || :
+        warn "${red}Delete$plain the folder $lock_held by hand." || :
         lock_held=
     fi
     changing_lock=
@@ -652,7 +671,7 @@ EOF
         run_city_installer "$patch" || result=$?
         case $result in
             0) return ;;
-            3) say "The local copy of $previous is incomplete. Getting a clean base archive." ;;
+            3) warn "The local copy of $previous is incomplete. Getting a clean base archive." ;;
             *) give_up "$result" 'the city update could not be installed' ;;
         esac
     fi
@@ -677,7 +696,7 @@ install_city() {
     fi
     mkdir -p "$data"
     try_lock ||
-        stop "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it, and any folder $data/.install-city.* too, and run this again."
+        stop "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: ${red}delete$plain it, and any folder $data/.install-city.* too, and run this again."
     base_update=$(run_city_installer --base) || give_up $? 'cannot read the base city release'
     if [ -n "$base_update" ]; then
         install_from_base "$base_update"
@@ -695,14 +714,14 @@ install_city() {
 $update
 EOF
         pieces=
-        say "Updating from $previous. The existing city stays in place."
+        say "Updating from $strong$previous$plain. The existing city stays in place."
         find_archive
         result=0
         run_city_installer "$archive" || result=$?
         read_list
         case $result in
             0) release_lock; return ;;
-            3) say 'The previous files do not match. Downloading the full city.' ;;
+            3) warn 'The previous files do not match. Downloading the full city.' ;;
             *) give_up "$result" 'the city update could not be installed' ;;
         esac
     fi
@@ -732,7 +751,7 @@ clean_revision() {
 say_room_for_the_build() {
     free_kb=$(free_kb_for "$checkout")
     if is_number "$free_kb"; then
-        say "Free space where the game is built: $(human_size "$free_kb"). A first build needs several GB."
+        say "Free space where the game is built: $yellow$(human_size "$free_kb")$plain. A first build needs several GB."
     else
         say 'A first build needs several GB of free space.'
     fi
@@ -774,7 +793,7 @@ build_identity() {
     elif [ "$portable" = no ] && [ -n "$compiler" ]; then
         if [ "$system" = Darwin ] && { [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || :)" = 1 ] ||
             { [ "$machine" = arm64 ] && [ "${compiler#*x86_64-apple-darwin}" != "$compiler" ]; }; }; then
-            say 'Rosetta or Intel Rust on Apple Silicon. Using a portable build. Use an arm64 terminal and native Rust to tune for Apple Silicon.'
+            warn 'Rosetta or Intel Rust on Apple Silicon. Using a portable build. Use an arm64 terminal and native Rust to tune for Apple Silicon.'
         elif features=$(rustc -Ctarget-cpu=native --print cfg 2>/dev/null) &&
             cpus=$(rustc --print target-cpus 2>/dev/null); then
             native_cpu=$(printf '%s\n' "$cpus" | awk '$1 == "native" {print; exit}')
@@ -812,7 +831,7 @@ build_game() {
     [ -n "$compiler" ] || revision=
     if [ -n "$revision" ] && [ -x "$program" ] && [ -f "$stamp" ] &&
         [ "$(cat "$stamp" 2> /dev/null)" = "$revision $identity $(sum_of "$program")" ]; then
-        say "The game is built already. CPU $mode."
+        say_done "The game is built already. CPU $mode."
         return
     fi
     say_room_for_the_build
@@ -846,8 +865,8 @@ folder_kb() {
 # The files stay as they are: one may have a second name elsewhere, which shares its permissions.
 remove_folder() {
     find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; && rm -rf -- "${1:?}" ||
-        give_up $? "$1 could not be deleted completely. Delete it by hand."
-    say "Deleted $1."
+        give_up $? "$1 could not be deleted completely. ${red}Delete$plain it by hand."
+    say "${red}Deleted$plain $1."
 }
 
 # A plain name keeps the list of names safe to split at spaces.
@@ -873,16 +892,16 @@ delete_downloads_if_asked() {
     names=$(own_downloads)
     [ -n "$names" ] || return 0
     total=0
-    say "Downloaded files in $downloads:"
+    say "Downloaded files in $strong$downloads$plain:"
     for name in $names; do
         total=$((total + $(size_of "$downloads/$name")))
-        echo "  - $name"
+        echo "  ${red}-$plain $name"
     done
-    ask_to_delete "Delete these downloaded city files ($(human_size $((total / 1024))))? The installed city does not need them." || return 0
+    ask_to_delete "${red}Delete$plain these downloaded city files ($yellow$(human_size $((total / 1024)))$plain)? The installed city does not need them." || return 0
     for name in $names; do
         if is_real_file "$downloads/$name"; then
             rm -f -- "${downloads:?}/${name:?}"
-            say "Deleted $downloads/$name."
+            say "${red}Deleted$plain $downloads/$name."
         fi
     done
 }
@@ -891,7 +910,7 @@ offer_downloads() {
     is_real_folder "$downloads" || return 0
     # Another run may be writing one of these files.
     if ! try_lock; then
-        say "The downloaded files are left: another installation may be running. If none is, delete the folder $lock."
+        warn "The downloaded files are left: another installation may be running. If none is, ${red}delete$plain the folder $lock."
         return 0
     fi
     delete_downloads_if_asked
@@ -914,7 +933,7 @@ is_other_city() {
 offer_other_cities() {
     for folder in "$data"/release-*; do
         is_other_city "$folder" || continue
-        ask_to_delete "Delete another city version, ${folder##*/} ($(human_size "$(folder_kb "$folder")"))? Another copy of the game may still need it." || continue
+        ask_to_delete "${red}Delete$plain another city version, $strong${folder##*/}$plain ($yellow$(human_size "$(folder_kb "$folder")")$plain)? Another copy of the game may still need it." || continue
         is_other_city "$folder" || continue
         remove_folder "$folder"
     done
@@ -931,7 +950,7 @@ offer_build_leftovers() {
     done
     [ -n "$leftovers" ] || return 0
     # Unquoted on purpose: these are the fixed names above, without spaces.
-    ask_to_delete "Delete what the build left in target/release ($(human_size "$(folder_kb $leftovers)"))? The game keeps working, but the next update compiles everything again." || return 0
+    ask_to_delete "${red}Delete$plain what the build left in ${strong}target/release$plain ($yellow$(human_size "$(folder_kb $leftovers)")$plain)? The game keeps working, but the next update compiles everything again." || return 0
     for leftover in $leftovers; do
         if is_real_folder "$leftover"; then
             remove_folder "$checkout/$leftover"
@@ -954,8 +973,8 @@ quoted() {
 
 # The program itself is started: "cargo run" would build again after the clean-up.
 offer_to_start() {
-    say 'Aetherfall is ready. To start it later:'
-    printf '  cd %s && BEVY_ASSET_ROOT="$PWD" target/release/aetherfall\n' "$(quoted "$checkout")"
+    say_done 'Aetherfall is ready. To start it later:'
+    printf '  %scd %s && BEVY_ASSET_ROOT="$PWD" target/release/aetherfall%s\n' "$command" "$(quoted "$checkout")" "$plain"
     ask 'Start the game now?' || return 0
     BEVY_ASSET_ROOT="$checkout" ./target/release/aetherfall < /dev/null ||
         give_up $? 'the game stopped with an error, see its messages above.'
@@ -964,7 +983,7 @@ offer_to_start() {
 install_in_checkout() {
     # Compared before the folder changes: a relative --into is meant from where the run started.
     if [ -n "$into" ] && ! [ "$into" -ef "$checkout" ]; then
-        say "--into counts only outside a copy of the game. Using $checkout."
+        warn "--into counts only outside a copy of the game. Using $checkout."
     fi
     cd "$checkout"
     find_city_folder
@@ -980,6 +999,7 @@ install_in_checkout() {
 main() {
     set -eu
     unset CDPATH
+    choose_colours
     temporary=
     lock_held=
     changing_lock=
