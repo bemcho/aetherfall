@@ -126,8 +126,9 @@ pub(super) enum Pull {
     Stride,
     /// Plant directly on a supported sill, without the last stride.
     Sill,
-    /// Keep the full crossing over a narrow rail, bringing the arms in.
-    Tucked,
+    /// Full crossing, with the obstructed arms tucked in. Same order as
+    /// the palms, positive lateral first.
+    Tucked([bool; 2]),
 }
 
 /// Where the walker goes once the arms have it: `exit` is over the standing
@@ -165,26 +166,24 @@ pub(super) fn finish(
     let m = |v| rules.scale.metres(v);
     let side = Vec3::Y.cross(forward);
     let back = rules.body().radius_m;
-    let room = [-HAND_ASIDE_M, HAND_ASIDE_M]
-        .map(|aside| {
-            let hand = edge + side * m(aside) + Vec3::Y * m(0.9);
-            let from = hand - forward * back;
-            let to = hand + forward * m(past);
-            let way = stone.ball_way(from, to, m(HAND_RADIUS_M));
-            if way >= 1. {
-                return past;
-            }
-            rules.scale.real((m(past) + back) * way - back) - HAND_RADIUS_M
-        })
-        .into_iter()
-        .fold(past, f32::min);
+    let clearance = [HAND_ASIDE_M, -HAND_ASIDE_M].map(|aside| {
+        let hand = edge + side * m(aside) + Vec3::Y * m(0.9);
+        let from = hand - forward * back;
+        let to = hand + forward * m(past);
+        let way = stone.ball_way(from, to, m(HAND_RADIUS_M));
+        if way >= 1. {
+            return past;
+        }
+        rules.scale.real((m(past) + back) * way - back) - HAND_RADIUS_M
+    });
+    let room = clearance[0].min(clearance[1]);
     if room < past {
         // The hand sweep only chooses how to pull. Even a flush side wall
         // can leave room to plant both boots. A rail may have no such top.
         if let Some(short) = close_finish(stone, edge, forward, room.max(PLACE_STEP_M), rules) {
             return Some(short);
         }
-        long.pull = Pull::Tucked;
+        long.pull = Pull::Tucked(clearance.map(|space| space < past));
     }
     Some(long)
 }

@@ -296,6 +296,11 @@ impl Climb {
         self.grip.is_some_and(|g| !g.pulling)
     }
 
+    /// What the hands have reached while the feet are still below a sill.
+    pub(in super::super) fn held_lip(&self) -> Option<Vec3> {
+        self.grip.filter(|_| !self.landed()).map(|g| g.edge)
+    }
+
     pub(in super::super) fn catch_lip(
         w: &Walker,
         jump: Jump,
@@ -795,7 +800,7 @@ impl Climb {
     }
 
     pub(in super::super) fn against_panel(&self) -> bool {
-        self.grip.is_some_and(|grip| grip.pull != Pull::Stride) && self.phase() >= 0.63
+        self.short_pull() && self.phase() >= 0.63
     }
 
     pub(super) fn pull_pose(&self, rules: &WalkRules) -> ClimbPose {
@@ -805,8 +810,9 @@ impl Climb {
         let landing_s = self.landed_s.unwrap_or_default();
         let arrive = smooth(landing_s / FADE_S);
         let mut up = smooth((self.phase() - 0.30) / 0.24) * (1. - arrive);
-        if self.grip.is_some_and(|g| g.pull != Pull::Stride) {
-            // Withdraw the wide arm swing before it reaches the frame.
+        if self.short_pull() {
+            // Only the sill has separate boot targets. Keep the legs of
+            // the crossing clip above a rail even when an arm must fold.
             up *= 1. - smooth((self.phase() - JOIN) / 0.21);
         }
         let falling_s = (self.elapsed_s - self.approach_s - self.rise_s).max(0.);
@@ -879,8 +885,16 @@ impl Climb {
         let phase = self.phase();
         let weight = smooth(grip.age / REACH_S) * (1. - smooth((phase - 0.50) / 0.13));
         let shown = self.shown(feet, rules);
-        if grip.pull == Pull::Sill && phase > JOIN {
-            self.plant_on_sill(skin, pose, shown, grip.edge, rules);
+        match grip.pull {
+            Pull::Sill if phase > JOIN => self.plant_on_sill(skin, pose, shown, grip.edge, rules),
+            Pull::Tucked(sides) => {
+                // The palms below still own contact until the release.
+                // The landing clip swings wide too, even over flat ground.
+                let releasing = smooth((phase - 0.50) / 0.06);
+                let settled = smooth((self.landed_s.unwrap_or_default() - FADE_S) / FADE_S);
+                skin.tuck_arms(pose, sides, releasing * (1. - settled));
+            }
+            _ => {}
         }
         if weight <= 0. {
             return None;

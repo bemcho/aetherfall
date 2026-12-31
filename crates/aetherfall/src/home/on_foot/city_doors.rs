@@ -250,6 +250,14 @@ fn swing(
     feet.clear();
     if let Some(player) = walk {
         feet.push(player.feet());
+        // A walker hanging by the hands can have both boots on the level
+        // below. Keep the actual grip in the doorway's occupancy check.
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if let super::walker::Posture::Climbing(climb) = player.walker.posture
+            && let Some(lip) = climb.held_lip()
+        {
+            feet.push(lip);
+        }
     }
     for (_, _, at, shown) in &people {
         if *shown != Visibility::Hidden {

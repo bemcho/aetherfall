@@ -80,6 +80,33 @@ impl Skin {
         }
     }
 
+    /// Fold the forearm in front of the chest on the side of a jamb.
+    /// Keep the clip's shoulder, wrist angle and leg motion. As the hand
+    /// comes in, lower the elbow instead of pushing it out sideways.
+    pub(in super::super) fn tuck_arms(
+        &self,
+        pose: &mut [Transform],
+        sides: [bool; 2],
+        weight: f32,
+    ) {
+        if weight <= 0. {
+            return;
+        }
+        for (i, arm) in self.layout().arms.into_iter().enumerate() {
+            if !sides[i] {
+                continue;
+            }
+            let [shoulder, elbow, wrist] = arm.map(|j| self.joint(pose, j));
+            let origin = shoulder.translation;
+            let side = if i == 0 { 1. } else { -1. };
+            let guard = Vec3::new(side * 0.17, origin.y - 0.13, origin.z + 0.31);
+            let goal = wrist.translation.lerp(guard, weight);
+            let bend = elbow.translation - origin;
+            let pole = bend.lerp(Vec3::NEG_Y * bend.length(), weight);
+            self.plant(pose, arm, goal, pole, wrist.rotation);
+        }
+    }
+
     pub(in super::super) fn hold_lip(
         &self,
         local: &mut [Transform],
