@@ -158,8 +158,8 @@ pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
     folder_in_data: "release-2c4e6706-r26/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "ba9f39c7d2d7b190adeb0e4ad5404e0023f4faf254b051995232a4039a930ac4",
-        register_pin: "9577984aa2ff886c35e9171d0f31595d0c1a8778a94fce5c53ca777fadefc2b0",
+        placement_pin: "45578b8d1631abca9e6f0928715434b24fc81c441c2242ea489136cdc4fa40db",
+        register_pin: "4db11c652b3011e6fded57be1432eee719696af11a98eadccaccd75d92a04c72",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
