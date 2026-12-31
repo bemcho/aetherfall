@@ -10,8 +10,10 @@ use crate::{
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
     measures, question,
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
-    save_fit::{check_events_are_of_the_month, check_state, fit_to_rules},
-    schedule::{EventDay, Schedule, ScheduleError, check_events_are_left, days_to_keep},
+    save_fit::{
+        check_events_are_of_the_month, check_no_card_is_proved_again, check_state, fit_to_rules,
+    },
+    schedule::{EventDay, Schedule, days_to_keep},
     summary::{self, Aim, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
@@ -99,15 +101,6 @@ pub(crate) fn starting_discoveries(data: &HomeData) -> BTreeMap<String, Discover
         .collect()
 }
 
-/// Refuses a setup whose events could not have been drawn by the rules it was saved under. Under
-/// later rules the days it keeps are enough: a load draws nothing.
-fn check_the_draw_was_possible(setup: &HomeSetup, data: &HomeData) -> Result<(), ScheduleError> {
-    if setup.event_days.is_none() {
-        return Ok(());
-    }
-    check_events_are_left(&setup.carried.last_events, data)
-}
-
 pub struct HomeSim {
     data: HomeData,
     setup: HomeSetup,
@@ -181,8 +174,9 @@ impl HomeSim {
 
     /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
     /// Refuses a save of another format, game or pack (H48), one whose clock stands beyond the
-    /// Month, that names what does not exist or whose events do not fit their days, and one made
-    /// under other rules that the loaded rules do not fit (HA 3.16).
+    /// Month, that names what does not exist, that holds a use or a card twice or whose events do
+    /// not fit their days, and one made under other rules that the loaded rules do not fit (HA 3.16).
+    /// It draws nothing, so it does not ask whether the loaded rules could draw the Month's events.
     pub fn from_save(
         data: HomeData,
         save: SaveFile,
@@ -194,11 +188,11 @@ impl HomeSim {
         save.setup.carried.check(&data, pack.as_ref())?;
         let schedule = Schedule::of_month(&save.setup, &data)?;
         check_state(&save.state, &data).map_err(refused)?;
+        check_no_card_is_proved_again(&save.state.ledger, &save.setup.carried).map_err(refused)?;
         check_events_are_of_the_month(&save.state.ledger, &schedule).map_err(refused)?;
         let state = if save.made_with_other_rules(&data) {
             fit_to_rules(save.state, &data).map_err(refused)?
         } else {
-            check_the_draw_was_possible(&save.setup, &data)?;
             save.state
         };
         Ok(Self::from_state(data, save.setup, state, pack, schedule))
