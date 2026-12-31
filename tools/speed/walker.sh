@@ -37,7 +37,7 @@ steps+=' waitlog:Walk\sfigure:\sactive\sragdoll\sready:30 sleep:6 shot:standing 
 steps+=' down:w sleep:0.6 shot:walking sleep:4 shot:end up:w sleep:0.5'
 trap speed_stop_card_log EXIT
 speed_record_card "$out/card.csv"
-ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info,stone_range=debug' \
+ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info,stone_range=debug,frame_cost=debug' \
     "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 -T 300 -f \
     -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
     --home --continue --home-save "$out/save.ron" --agent-playtest
@@ -51,9 +51,13 @@ import re
 from statistics import median
 import sys
 from scene_figures import Scene, print_scene, read_trace
+from frame_cost import joined_frames, print_costs, write_csv
 
 folder, tag = Path(sys.argv[1]), sys.argv[2]
 trace = read_trace(tag, folder)
+frames = list(joined_frames(folder))
+with (folder / "frame_cost.csv").open("w", newline="") as output:
+    write_csv(frames, output)
 # Match the timed system to the movement window, excluding startup and still frames.
 updates = []
 for line in (folder / "game.log").read_text().splitlines():
@@ -64,6 +68,7 @@ for start, stop in [('standing', 'still'), ('walking', 'end')]:
     first, last = [(folder / f'{tag}-{key}.png').stat().st_mtime for key in (start, stop)]
     scene = Scene(start, first + 0.25, last - 0.1)
     print_scene(tag, folder, trace, scene)
+    print_costs(tag, frames, trace, scene)
     if start == 'walking':
         samples = [(meshes, ns) for t, meshes, ns in updates if scene.first_s <= t <= scene.last_s]
         if not samples:
