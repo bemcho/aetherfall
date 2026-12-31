@@ -2292,12 +2292,12 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r26.name, "2c4e6706-r26-ktx2")
         self.assertIs(release.COMPRESSED[r26.name], r26)
         self.assertEqual(r26.pins, dict(r25.pins) | {
-            release.PLACEMENT: "32cedba56ca45bb38102762cedb987cd48233df9fda4db189c1c37fb3879267a",
+            release.PLACEMENT: "1d200b2c862b7b8b9e3550582affeb7c8634cda941fa760c21e8e2b330e75003",
         })
-        own = {"register": "ff221adc56697749b0763d4726d20c8d8a12d3489a6497b9b79e9254246df505",
+        own = {"register": "4efbb55c7c41d6d09042af62e3521e3c99e3d2f3618443c49bb3ce84e942db92",
                "register_size": 170819,
                "distance_bounds": "099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
-               "sums": "c35315f9401db2625a3d8299d3df643675e7ca5f14c8adc6a29d7ea302b75b5f"}
+               "sums": "40643835fa8a093b03eb5c10c4f2b7e80abf0491c009d89dc96b07ed3d0335b9"}
         for field, pin in own.items():
             with self.subTest(field=field):
                 self.assertEqual(getattr(r26, field), pin)
@@ -5910,6 +5910,13 @@ class PiecesOfR13(PieceRules, TowersCity):
         self.refuse_pieces("tip-6-0-2: not one level each for near", "side-rails",
                            also_in_the_middle)
 
+    def test_far_away_a_tip_is_refused(self):
+        def also_far_away(nodes):
+            end = next(node for node in nodes if node["name"].startswith("end-middle"))
+            nodes.append(end | {"name": "tip-middle-6-0-2", "translation": [4, 5, 0]})
+        self.refuse_pieces("tip-6-0-2: has no level in the distance tier$", "side-rails",
+                           also_far_away, tier="distance")
+
     def test_a_bay_is_as_long_in_every_level(self):
         self.refuse_pieces("size changes between levels", "side-rails",
                            self.shorten("bay", 0.4, levels=("near",)))
@@ -6374,9 +6381,9 @@ class InstalledR26Ktx2(SealedCompressedRelease, unittest.TestCase):
 
     def test_the_gardens_greenhouse_and_walking_ground_match_the_side_railings(self):
         for folder, expected in (
-            ("gardens", "32b4e050bc8efa02b9ccc47dc979f3f8d1d829e0cb2f3aa3d9fd2db422428fa6"),
-            ("greenhouse", "0375bafe94cbff418f0219478b2d427837e0a5afc5c71079270ba323d535ea85"),
-            ("walk", "89881f2f4088ce1b21446328552674456ccc6d669e0d703b1b0b66fee3d6e79b"),
+            ("gardens", "2fb212b06b646cafe1d9ca1125908b0f17e8bc91b7fb63f5d815f3a6157d3b83"),
+            ("greenhouse", "40f7b53a761b0e653f748cfa6576bc203f7379d16658f497d5617d50e5c13a62"),
+            ("walk", "fa2e3f0de322c846b16a2d87ff295f24d5af12e451cbb47db10843e89e756f14"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()

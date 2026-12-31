@@ -1668,6 +1668,7 @@ def levelled_boxes(doc, name, kind):
     require_own_places(stands, kind)
     for (shape, place), held in distances.items():
         wanted = kind.levels_of(shape, tier)
+        require(wanted, f"{kind.noun} {shape}-{place}: has no level in the {tier} tier")
         require(sorted(held) == sorted(wanted),
                 f"{kind.noun} {shape}-{place}: not one level each for {', '.join(wanted)}")
     require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
@@ -3218,12 +3219,12 @@ R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({
         **R25_KTX2.pins,
-        PLACEMENT: "32cedba56ca45bb38102762cedb987cd48233df9fda4db189c1c37fb3879267a",
+        PLACEMENT: "1d200b2c862b7b8b9e3550582affeb7c8634cda941fa760c21e8e2b330e75003",
     }),
-    register="ff221adc56697749b0763d4726d20c8d8a12d3489a6497b9b79e9254246df505",
+    register="4efbb55c7c41d6d09042af62e3521e3c99e3d2f3618443c49bb3ce84e942db92",
     register_size=170819,
     distance_bounds="099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
-    sums="c35315f9401db2625a3d8299d3df643675e7ca5f14c8adc6a29d7ea302b75b5f")
+    sums="40643835fa8a093b03eb5c10c4f2b7e80abf0491c009d89dc96b07ed3d0335b9")
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R26_KTX2
 COMPRESSED = MappingProxyType(
