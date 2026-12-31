@@ -1753,10 +1753,10 @@ impl Planner<'_> {
         let mut single_file = None;
         let (slots, tracks, on_benches) = if self.town.streets.parties_keep_apart {
             let rows = self.kept_rows(number);
-            single_file = self.single_file(number, &rows, &route);
             let mut seats = seats_in_berths(&route, &rows);
             let on_benches = self.places_on_benches(&seats, [from, destination], stood);
             on_benches.bring_to_them(&mut seats);
+            single_file = self.single_file(number, &rows, &route, &seats);
             let tracks = match &single_file {
                 Some(file) => file.tracks(&route, &seats),
                 None => tracks_from_rows(&route, &rows, &seats),
@@ -2436,6 +2436,15 @@ pub struct StreetLife {
     free: FreeNumbers,
 }
 
+/// The number and the name of each area whose people live with another one, and that one's name.
+fn guests_and_hosts(areas: &[Area]) -> Vec<(usize, String, String)> {
+    let guests = areas.iter().enumerate().filter_map(|(index, area)| {
+        let host = &areas[area.lives_with?];
+        Some((index, area.name.clone(), host.name.clone()))
+    });
+    guests.collect()
+}
+
 impl StreetLife {
     /// The street life on the Table's own lanes.
     #[cfg(test)]
@@ -2461,6 +2470,7 @@ impl StreetLife {
             homes.push(Residents::default());
             homes[area.lives_with.unwrap_or(index)].take_in(its_own);
         }
+        let guests = guests_and_hosts(&areas);
         let mut settled: Vec<AreaLife> = Vec::with_capacity(areas.len());
         let mut without_room = None;
         for (index, (area, its_own)) in areas.into_iter().zip(homes).enumerate() {
@@ -2474,6 +2484,11 @@ impl StreetLife {
                     report_empty(index, &area.name, &error);
                     without_room = Some(error);
                 }
+            }
+        }
+        for (index, guest, host) in guests {
+            if settled.iter().all(|life| life.town.name != host) {
+                report_empty(index, &guest, &format!("they live with {host}"));
             }
         }
         match without_room {
