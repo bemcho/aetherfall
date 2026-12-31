@@ -189,7 +189,7 @@ fn is_ahead_today(peg: &PegMark, tick: HomeTick) -> bool {
         PegMark::LampOut
         | PegMark::Trial { .. }
         | PegMark::ShelfReady { .. }
-        | PegMark::QuietSay => tick_of_day(tick) > HomeTick::MAX - 1,
+        | PegMark::QuietSay => tick_of_day(tick) == 0,
         PegMark::Today | PegMark::Past | PegMark::Covenant => false,
     }
 }
@@ -209,7 +209,7 @@ pub enum ListEntry<'a> {
 /// Every page of `book`, newest first, its quiet days folded. The page that the Month at `ledger`
 /// still writes is not over, so it is never folded.
 pub fn day_list<'a>(book: &'a DayBook, ledger: &Ledger, data: &HomeData) -> Vec<ListEntry<'a>> {
-    let unfinished = page_day(ledger, data).max(ledger.day);
+    let unfinished = page_day(ledger, data);
     let mut entries = vec![];
     for page in book.pages().iter().rev() {
         let is_foldable =

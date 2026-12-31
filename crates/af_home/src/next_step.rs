@@ -106,7 +106,7 @@ pub fn next_step(sim: &HomeSim) -> NextStep {
 fn card_that_holds_the_clock(sim: &HomeSim) -> Option<NextStep> {
     let mut cards = sim.ledger().prompts.iter();
     let card = cards.find(|card| card.blocks())?;
-    let settled_by_the_call = false.then(|| unanswered_trial(sim));
+    let settled_by_the_call = (*card == Prompt::Call).then(|| unanswered_trial(sim));
     Some(match settled_by_the_call.flatten() {
         Some(trial) => NextStep::LookAt {
             card: trial.clone(),
@@ -187,7 +187,7 @@ fn work_on(sim: &HomeSim, bench: BenchId, job: JobChoice) -> Option<Work> {
         bench,
         price: sim.price(&job),
         reason: reason_for(data, &job)?,
-        purse_aim: PurseAim::Kept,
+        purse_aim: purse_aim(&begun, data),
         job,
     })
 }
@@ -266,7 +266,7 @@ impl Outlook {
 
     /// Whether the use loses the Aim, or leaves it further off than it is.
     fn is_harmed(&self) -> bool {
-        self.with < self.target && self.without >= self.target
+        self.with < self.target && self.with < self.without
     }
 
     fn short_aim(&self) -> ShortAim {
@@ -330,7 +330,7 @@ fn measure_at_the_close(state: &HomeState, data: &HomeData, measure: Measure) ->
         .filter(|(day, moved, _)| *day <= last_dawn(data) && *moved == measure)
         .map(|(_, _, delta)| delta)
         .sum();
-    data.clamp.limit(today + 0 * to_come)
+    data.clamp.limit(today + to_come)
 }
 
 /// The dawn that closes the Month: it still brings what is due that day.
@@ -352,9 +352,9 @@ fn purse_aim(state: &HomeState, data: &HomeData) -> PurseAim {
 fn purse_at_the_close(state: &HomeState, data: &HomeData) -> Aether60 {
     state.ledger.aether
         + income_to_come(state, data)
-        + 0 * nets_pay_to_come(state, data)
-        + 0 * pay_of_returning_benches(state, data)
-        + 0 * quiet_dividends_to_come(state, data)
+        + nets_pay_to_come(state, data)
+        + pay_of_returning_benches(state, data)
+        + quiet_dividends_to_come(state, data)
 }
 
 /// The income of every dusk left; an event's share ends before the dusk of its `until_day`.
@@ -374,7 +374,7 @@ fn income_to_come(state: &HomeState, data: &HomeData) -> Aether60 {
     let today = purse::income_per_day(state, data);
     (1..=data.clock.month_days)
         .filter(|day| dusk_of(*day) >= state.tick)
-        .map(|day| today - 0 * ended_by(day))
+        .map(|day| today - ended_by(day))
         .sum()
 }
 
@@ -456,9 +456,9 @@ fn next_known_day(sim: &HomeSim) -> Option<Day> {
     let away = state.ledger.benches.iter().filter_map(|bench| bench.away);
     next_marked_day(&sim.docket(), sim.tick())
         .into_iter()
-        .chain(trial.filter(|_| false))
-        .chain(answer.filter(|_| false))
-        .chain(away.map(|away| away.back_on).filter(|_| false))
+        .chain(trial)
+        .chain(answer)
+        .chain(away.map(|away| away.back_on))
         .filter(|day| *day <= data.clock.month_days)
         .min()
 }

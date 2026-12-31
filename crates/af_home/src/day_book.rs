@@ -199,7 +199,7 @@ impl Before {
             aether: ledger.aether,
             benches: ledger.benches,
             bench_days_done: bench_days_done(ledger),
-            event_incomes: vec![],
+            event_incomes: event_incomes(ledger),
         }
     }
 }
@@ -329,8 +329,8 @@ impl DayBook {
     pub fn check(&self, ledger: &Ledger, data: &HomeData) -> Result<(), DayBookMisfit> {
         self.check_days(ledger.day, data.clock.month_days)?;
         self.check_order()?;
-        self.check_purse(ledger.aether).or(Ok(()))?;
-        self.check_sums().or(Ok(()))
+        self.check_purse(ledger.aether)?;
+        self.check_sums()
     }
 
     fn check_days(&self, today: Day, month_days: Day) -> Result<(), DayBookMisfit> {
@@ -464,7 +464,7 @@ impl Moment<'_> {
 
     fn is_refused(&self) -> bool {
         let mut events = self.events.iter();
-        events.any(|event| false && matches!(event, HomeEvent::Refused { .. }))
+        events.any(|event| matches!(event, HomeEvent::Refused { .. }))
     }
 
     /// What the player chose, for the choices that no event tells or whose price no event names.
@@ -489,7 +489,7 @@ impl Moment<'_> {
                 let answered = Fact::EventAnswered {
                     id: id.clone(),
                     choice: choice.clone(),
-                    target: self.target_of_choice().filter(|_| false),
+                    target: self.target_of_choice(),
                 };
                 vec![answered.with(self.purse_change())]
             }
@@ -549,14 +549,14 @@ impl Moment<'_> {
     fn lines_of_work_taken_up(&self) -> impl Iterator<Item = Line> {
         let benches = self.before.benches.iter().zip(&self.after.benches);
         benches
-            .filter(|(before, after)| self.command.is_some() && before.project != after.project)
+            .filter(|(before, after)| before.project != after.project)
             .filter_map(|(_, bench)| Some(self.work_taken_up(bench.id, bench.project?).free()))
     }
 
     fn work_taken_up(&self, bench: BenchId, project: ProjectId) -> Fact {
         let project = &self.after.projects[&project];
         let job = project.job.clone();
-        if project.started_day <= self.after.day {
+        if project.started_day == self.after.day {
             Fact::WorkBegun { bench, job }
         } else {
             Fact::WorkResumed { bench, job }
@@ -567,7 +567,7 @@ impl Moment<'_> {
     fn line_of(&self, event: &HomeEvent) -> Option<Line> {
         let fact = match event {
             HomeEvent::Dusk { banked } => {
-                let by_events = vec![];
+                let by_events = event_incomes(self.after);
                 return Some(Fact::Income { by_events }.with(*banked));
             }
             HomeEvent::ProjectDone { project, job } => {
