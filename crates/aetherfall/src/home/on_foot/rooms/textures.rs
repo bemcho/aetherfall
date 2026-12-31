@@ -63,17 +63,25 @@ async fn approach(mut file: impl Reader) -> std::io::Result<impl Reader> {
                 .take(len as u64)
                 .read_to_end(&mut prefix)
                 .await?;
-            if let Some(json) = prefix.get_mut(20..20 + len)
-                && let Some((packed, before, after)) = share_textures(json)
-                && packed.len() <= json.len()
-            {
-                json[..packed.len()].copy_from_slice(&packed);
-                json[packed.len()..].fill(b' ');
-                debug!(target: "walk_memory", "Weigh House approach: {before} texture entries share {after} images");
+            if let Some(json) = prefix.get_mut(20..20 + len) {
+                compact_header(json);
             }
         }
     }
     Ok(Approach(VecReader::new(prefix).chain(file)))
+}
+
+fn compact_header(json: &mut [u8]) {
+    let Some((packed, before, after)) =
+        share_textures(json).filter(|(bytes, _, _)| bytes.len() <= json.len())
+    else {
+        debug!(target: "walk_memory", "Weigh House approach: retaining original texture table");
+        return;
+    };
+    // Whitespace padding keeps all GLB lengths and binary offsets unchanged.
+    json[..packed.len()].copy_from_slice(&packed);
+    json[packed.len()..].fill(b' ');
+    debug!(target: "walk_memory", "Weigh House approach: {before} texture entries share {after} images");
 }
 
 struct Approach<R>(R);
@@ -118,8 +126,41 @@ fn share_textures(json: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
     }
     let textures: Vec<Value> = serde_json::from_str(root.get("textures")?.get()).ok()?;
     let mut materials: Vec<Value> = serde_json::from_str(root.get("materials")?.get()).ok()?;
-    let mut linear = vec![false; textures.len()];
-    for material in &materials {
+    let linear = linear_slots(&materials, textures.len())?;
+    let (shared, remap) = shared_table(&textures, linear)?;
+    if shared.len() == textures.len() {
+        return None;
+    }
+    for material in &mut materials {
+        for (slot, _) in SLOTS {
+            if let Some(binding) = material.pointer_mut(slot) {
+                let index = binding.get_mut("index")?;
+                *index = Value::from(*remap.get(usize::try_from(index.as_u64()?).ok()?)?);
+            }
+        }
+    }
+    let new_materials = to_raw_value(&materials).ok()?;
+    let new_textures = to_raw_value(&shared).ok()?;
+    root.insert("materials", &new_materials);
+    root.insert("textures", &new_textures);
+    Some((
+        serde_json::to_vec(&root).ok()?,
+        textures.len(),
+        shared.len(),
+    ))
+}
+
+fn linear_slots(materials: &[Value], count: usize) -> Option<Vec<bool>> {
+    let mut linear = vec![false; count];
+    for material in materials {
+        if let Some(extensions) = material.get("extensions")
+            && extensions
+                .as_object()?
+                .keys()
+                .any(|key| key != "KHR_materials_emissive_strength")
+        {
+            return None;
+        }
         for (slot, is_linear) in SLOTS {
             if let Some(binding) = material.pointer(slot) {
                 let index = usize::try_from(binding.get("index")?.as_u64()?).ok()?;
@@ -127,6 +168,10 @@ fn share_textures(json: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
             }
         }
     }
+    Some(linear)
+}
+
+fn shared_table(textures: &[Value], linear: Vec<bool>) -> Option<(Vec<&Value>, Vec<usize>)> {
     let mut shared = Vec::new();
     let mut indices = BTreeMap::new();
     let mut remap = Vec::new();
@@ -149,26 +194,7 @@ fn share_textures(json: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
         });
         remap.push(*index);
     }
-    if shared.len() == textures.len() {
-        return None;
-    }
-    for material in &mut materials {
-        for (slot, _) in SLOTS {
-            if let Some(binding) = material.pointer_mut(slot) {
-                let index = binding.get_mut("index")?;
-                *index = Value::from(remap[usize::try_from(index.as_u64()?).ok()?]);
-            }
-        }
-    }
-    let new_materials = to_raw_value(&materials).ok()?;
-    let new_textures = to_raw_value(&shared).ok()?;
-    root.insert("materials", &new_materials);
-    root.insert("textures", &new_textures);
-    Some((
-        serde_json::to_vec(&root).ok()?,
-        textures.len(),
-        shared.len(),
-    ))
+    Some((shared, remap))
 }
 
 #[cfg(test)]
