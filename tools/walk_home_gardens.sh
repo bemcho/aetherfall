@@ -939,7 +939,7 @@ R22_LAYOUT = "65c2582d142f4fd7aa7a1a79a20eebcc3f8291d07ba29cf903ea04b0a8b818db"
 # R23 changes the register recorded by the layout. All plant IDs stay the same.
 R23_LAYOUT = "0050c3505eed7950d71853e14e0670f7176dc5ae96869cad40074239ffaaaee7"
 R24_LAYOUT = "cb2a765be3244ca87506b8d998a1f1a0ce17ffce523203b6a38c6a73e4b9e56d"
-R25_LAYOUT = "438347d50a953553a1072908eca907f102c496f8add45279c6580360b0fea543"
+R25_LAYOUT = "8bb44fefdf882039ad66eb0b9779481ede22fe86814d61bd0e86d6dc40d15d80"
 R22_SELECTIONS = {
     "Minimum": (19557, 101, 0, 0),
     "Compact": (26077, 212, 29, 343),

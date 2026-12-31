@@ -3163,9 +3163,9 @@ R25_KTX2 = R24_KTX2._replace(
     name="2c4e6706-r25-ktx2",
     pins=MappingProxyType({
         **R24_KTX2.pins,
-        PLACEMENT: "ea6799e45d95f65267c38104866a7884a477089bf417dc496bfb5b31290af271",
+        PLACEMENT: "5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5",
     }),
-    register="a05210159bfe01b1f5542bc2cf0b161081c0e23763e6752d08b7ce47da6bc8ad",
+    register="0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6",
     register_size=170818,
     table="370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
     distance_bounds="bcec2b518db22c4ced87287647ad3e7bde44a581a6abbdcb2e48a2a33f254d44",
@@ -3173,7 +3173,7 @@ R25_KTX2 = R24_KTX2._replace(
         **R24_KTX2.canal,
         "island": "a12ee5a70fcd122d18aa8415b71347b2a3411144295ef533133bfe497ff35b78",
     }),
-    sums="d8e1425c49432f1e65578dffc24d2244848757ce2871cdbd687c95562fe6f35a")
+    sums="3554a6e0d5d90f1ff7dce4699083c8dd1580b56c11505dfb4691e57e090a863f")
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R25_KTX2
 COMPRESSED = MappingProxyType(

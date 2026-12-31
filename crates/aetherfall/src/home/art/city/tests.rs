@@ -1710,11 +1710,11 @@ fn the_installed_release_is_compressed_r25_in_its_own_folder_with_one_flow_pin()
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "ea6799e45d95f65267c38104866a7884a477089bf417dc496bfb5b31290af271"
+        "5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "a05210159bfe01b1f5542bc2cf0b161081c0e23763e6752d08b7ce47da6bc8ad"
+        "0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6"
     );
     assert_eq!(
         INSTALLED.table_pin, "370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
