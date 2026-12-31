@@ -2494,12 +2494,12 @@ impl StreetLife {
     ) -> Result<Self, NoStopLeft> {
         let mut free = FreeNumbers::default();
         let mut homes: Vec<Residents> = Vec::with_capacity(areas.len());
-        for area in &areas {
+        for (index, area) in areas.iter().enumerate() {
             let people = area.people.unwrap_or(residents.people);
             let its_own = Residents::numbered_from(free, people, table, residents);
             free = free.after(&its_own.walkers);
             homes.push(Residents::default());
-            homes[area.lives_with.unwrap_or(homes.len() - 1)].take_in(its_own);
+            homes[area.lives_with.unwrap_or(index)].take_in(its_own);
         }
         let mut settled: Vec<AreaLife> = Vec::with_capacity(areas.len());
         let mut without_room = None;
@@ -2977,6 +2977,8 @@ impl Party {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::home::{
         city_scale::CityScale,
