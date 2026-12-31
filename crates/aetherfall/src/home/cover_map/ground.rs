@@ -133,6 +133,9 @@ pub(crate) struct Ground {
     openings: Vec<UVec2>,
     highest_m: f32,
     lowest_m: f32,
+    /// Once a look has passed a gap, it must be below every face to be hidden.
+    /// This is the highest of those per-cell limits, including the island foot.
+    highest_floor_m: f32,
 }
 
 impl Ground {
@@ -146,13 +149,16 @@ impl Ground {
         let width = size.x as usize;
         let stride = width + 1;
         let mut openings = vec![UVec2::ZERO; stride * (size.y as usize + 1)];
+        let mut highest_floor_m = lowest_m;
         for (z, row) in cells.chunks_exact(width).enumerate() {
             let mut count = UVec2::ZERO;
             for (x, cell) in row.iter().enumerate() {
                 match cell {
                     Cell::Open => count.x += 1,
-                    Cell::Covered { rock: None, .. } => count.y += 1,
-                    Cell::Covered { rock: Some(_), .. } => {}
+                    Cell::Covered { lowest_m, rock } => {
+                        highest_floor_m = highest_floor_m.max(*lowest_m);
+                        count.y += u32::from(rock.is_none());
+                    }
                 }
                 let above = z * stride + x + 1;
                 openings[above + stride] = openings[above] + count;
@@ -165,6 +171,7 @@ impl Ground {
             openings,
             highest_m,
             lowest_m,
+            highest_floor_m,
         }
     }
 
@@ -249,6 +256,10 @@ impl Ground {
         self.lowest_m
     }
 
+    pub(crate) fn highest_floor_m(&self) -> f32 {
+        self.highest_floor_m
+    }
+
     /// The way of a look through this space.
     pub(crate) fn way_through(&self, space: &Aabb3d) -> Way {
         if space.min.y > self.highest_m {
@@ -287,7 +298,10 @@ impl Ground {
         // One of the two conditions must hold over the entire box. Different
         // cells satisfying different conditions are not enough.
         let mut inside_rock = way == Way::OverRock;
-        let mut below_faces = true;
+        let mut below_faces = space.max.y < self.highest_floor_m;
+        if !inside_rock && !below_faces {
+            return false;
+        }
         for cell in self.cells_under(space) {
             let Cell::Covered { lowest_m, rock } = cell else {
                 return false;
@@ -671,6 +685,32 @@ mod tests {
     fn over_the_highest_face_every_way_is_clear() {
         let ground = rock_gap_and_nothing();
         assert_eq!(ground.way_through(&round(20.0, TOP_M + 2.0)), Way::OverRock);
+    }
+
+    #[test]
+    fn the_gap_limit_includes_rock_floors_and_the_island_foot() {
+        let cells = vec![
+            Cell::Open,
+            Cell::Covered {
+                lowest_m: 4.0,
+                rock: None,
+            },
+            Cell::Covered {
+                lowest_m: 12.0,
+                rock: Some(Rock {
+                    bottom_m: 13.0,
+                    top_m: 30.0,
+                }),
+            },
+        ];
+        let make =
+            |foot| Ground::from_cells(IVec2::ZERO, IVec2::new(3, 1), cells.clone(), 30.0, foot);
+        let ground = make(-10.0);
+        assert_eq!(ground.highest_floor_m(), 12.0);
+        assert!(ground.hides(&round(20.0, 10.0), Way::OverGaps));
+        assert!(!ground.hides(&round(20.0, 11.0), Way::OverGaps));
+        assert!(ground.hides(&round(20.0, 20.0), Way::OverRock));
+        assert_eq!(make(14.0).highest_floor_m(), 14.0);
     }
 
     #[test]
