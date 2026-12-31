@@ -54,7 +54,7 @@ pub(super) struct Outlook {
 }
 
 impl Outlook {
-    fn is_helped(&self) -> bool {
+    pub(super) fn is_helped(&self) -> bool {
         self.without < self.target && self.without < self.with
     }
 
@@ -63,7 +63,7 @@ impl Outlook {
         self.with < self.target && self.with < self.without
     }
 
-    fn short_aim(&self) -> ShortAim {
+    pub(super) fn short_aim(&self) -> ShortAim {
         ShortAim {
             aim: self.aim,
             lacks: self.target - self.without,

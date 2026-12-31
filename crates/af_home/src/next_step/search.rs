@@ -7,11 +7,13 @@
 //! To stop a job is no open order (`OpenOrder`), and is not tried; the Months themselves do stop jobs.
 
 use super::{
-    NextStep, Work, WorkEnd, next_step,
+    NextStep, Work, WorkEnd,
+    forecast::{Outlook, outlooks},
+    next_step,
     player::{
         BENCH_1, BENCH_2, after, answers_to, copy_of, every_order, give, home_with_the_pack, obey,
     },
-    work_on,
+    state_of, work_on,
 };
 use crate::{
     command::{HomeAction, Prompt},
@@ -228,6 +230,15 @@ impl Aims {
         self.0.iter().filter(|aim| aim.met).count()
     }
 
+    /// The Aims met here and missed in `other`.
+    fn gained_over(&self, other: &Self) -> Vec<Aim> {
+        let results = self.0.iter();
+        results
+            .filter(|result| result.met && !other.result(result.aim).met)
+            .map(|result| result.aim)
+            .collect()
+    }
+
     fn result(&self, aim: Aim) -> &AimResult {
         let mut results = self.0.iter();
         results
@@ -249,8 +260,11 @@ impl fmt::Display for Aims {
 /// What the hint missed, by the order that would have been better.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Kind {
-    /// A use from its button.
-    Use,
+    /// A use that brings a short Hearth or Guard, and with it the Aim.
+    RefusedUse,
+    /// A use that brings no short measure, or not to its Aim. It helped in another way: Season
+    /// Tables shorten the question until it ends in the Month.
+    UseWithAnotherGain,
     /// The question, while it could still end in the Month.
     Question,
     /// Research of a finding, while it could still end in the Month.
@@ -266,10 +280,11 @@ enum Kind {
 }
 
 impl Kind {
-    fn of(sim: &HomeSim, better: &HomeAction) -> Self {
+    fn of(sim: &HomeSim, better: &HomeAction, gained: &[Aim]) -> Self {
         match better {
             HomeAction::PlaceShelf { .. } => Self::Shelf,
-            HomeAction::BuildUse { .. } => Self::Use,
+            HomeAction::BuildUse { .. } if brings_one_of(gained, sim, better) => Self::RefusedUse,
+            HomeAction::BuildUse { .. } => Self::UseWithAnotherGain,
             HomeAction::Assign { bench, job } => {
                 let work = work_on(sim, *bench, job.clone()).expect("the order is open");
                 Self::of_work(&work)
@@ -289,6 +304,17 @@ impl Kind {
             JobKind::MendingNets => Self::Nets,
         }
     }
+}
+
+/// Whether the use that `build` builds raises the measure of one of the `aims` that is short by all
+/// that is known.
+fn brings_one_of(aims: &[Aim], sim: &HomeSim, build: &HomeAction) -> bool {
+    let now = state_of(sim);
+    let built = state_of(&after(sim, build.clone()));
+    let outlooks = outlooks(&now, &built, sim.data()).into_iter();
+    outlooks
+        .filter(Outlook::is_helped)
+        .any(|outlook| aims.contains(&outlook.short_aim().aim))
 }
 
 /// An order that ends with more met Aims than the hint. `Month::of(seed)` plays to it again.
@@ -444,7 +470,7 @@ fn better_order(sim: &HomeSim, month: &Month, orders: Vec<HomeAction>) -> Option
     let obeyed = aims_of_obeying(copy_of(sim), &month.answers);
     let hint = next_step(sim);
     (after_the_better.met() > obeyed.met()).then(|| Case {
-        kind: Kind::of(sim, &better),
+        kind: Kind::of(sim, &better, &after_the_better.gained_over(&obeyed)),
         pair: pair_of(sim, &hint, &better),
         seed: month.random.seed,
         day: sim.ledger().day,
@@ -466,7 +492,7 @@ fn search(months: Range<u64>) -> Found {
 
 /// The hint has a rule for each of these, so that no such order may beat it.
 fn assert_the_rules_leave_no_case(found: &Found) {
-    for kind in [Kind::Use, Kind::Question] {
+    for kind in [Kind::RefusedUse, Kind::Question] {
         assert_eq!(found.count(kind), 0, "{kind:?}: orders that beat the hint");
     }
 }

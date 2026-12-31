@@ -17,7 +17,7 @@ use crate::{
     jobs::{self, JobChoice},
     ledger::HomeState,
     sim::HomeSim,
-    time::{BenchDays, Day},
+    time::{Day, dusk_of},
 };
 use af_sim::fixed::{Aether60, aether};
 use forecast::{loses_an_aim, purse_aim, short_aim_helped};
@@ -186,23 +186,25 @@ fn work_worth_doing(sim: &HomeSim, open: &[Work]) -> Option<NextStep> {
 /// held its Bench.
 fn question_shut_out_by<'a>(other: &Work, sim: &HomeSim, open: &'a [Work]) -> Option<&'a Work> {
     let question = work_of_kind(open, JobKind::AskQuestion)?;
-    let WorkEnd::OnDay(free_from) = other.end else {
-        return None;
+    let waits_in_vain = question.bench == other.bench
+        && end_behind(other, sim, question)? == WorkEnd::AfterTheMonth;
+    waits_in_vain.then_some(question)
+}
+
+/// When `work` ends if it takes the Bench on the evening that `other` leaves it.
+fn end_behind(other: &Work, sim: &HomeSim, work: &Work) -> Option<WorkEnd> {
+    let WorkEnd::OnDay(free_on) = other.end else {
+        return Some(WorkEnd::AfterTheMonth);
     };
-    let end_behind_it = free_from + bench_days_left(sim, question)?;
-    let waits_in_vain = end_behind_it > sim.data().clock.month_days;
-    (question.bench == other.bench && waits_in_vain).then_some(question)
+    let mut that_evening = home_after_assigning(sim, work.bench, &work.job)?;
+    that_evening.ledger.day = free_on;
+    that_evening.tick = dusk_of(free_on) + 1;
+    let project = project_on(&that_evening, work.bench)?;
+    Some(end_of_work(&that_evening, sim.data(), project))
 }
 
-/// The bench-days that `work` still needs once it is on its Bench.
-fn bench_days_left(sim: &HomeSim, work: &Work) -> Option<BenchDays> {
-    let at_work = home_after_assigning(sim, work.bench, &work.job)?;
-    let project = at_work.ledger.benches[usize::from(work.bench.0)].project?;
-    let project = &at_work.ledger.projects[&project];
-    Some(project.needed.saturating_sub(project.done))
-}
-
-/// Research first, then the question, then the nets. A research that the purse Aim cannot bear
+/// Research first, then the question, then the nets. A question that this order shuts out of the
+/// Month goes before it (`question_shut_out_by`). A research that the purse Aim cannot bear
 /// waits for the nets.
 fn work_for_a_free_bench(open: &[Work]) -> Option<&Work> {
     let research = work_of_kind(open, JobKind::Research);
@@ -239,7 +241,7 @@ fn open_work(sim: &HomeSim) -> Vec<Work> {
 /// `job` on `bench`; `None` where the rules refuse it.
 fn work_on(sim: &HomeSim, bench: BenchId, job: JobChoice) -> Option<Work> {
     let at_work = home_after_assigning(sim, bench, &job)?;
-    let project = at_work.ledger.benches[usize::from(bench.0)].project?;
+    let project = project_on(&at_work, bench)?;
     let was_stopped = sim.ledger().projects.contains_key(&project);
     Some(Work {
         bench,
@@ -253,6 +255,10 @@ fn work_on(sim: &HomeSim, bench: BenchId, job: JobChoice) -> Option<Work> {
         purse_aim: purse_aim(&at_work, sim.data()),
         job,
     })
+}
+
+fn project_on(state: &HomeState, bench: BenchId) -> Option<ProjectId> {
+    state.ledger.benches[usize::from(bench.0)].project
 }
 
 /// A stopped job is judged by the bench-days it still needs, as on the Docket.
@@ -368,7 +374,7 @@ mod tests {
             quiet_answer, run_quietly_to_tick, run_to_close, start_day1, to_covenant,
             weighing_report, with_purse,
         },
-        time::{dawn_of, dusk_of},
+        time::{BenchDays, dawn_of},
         trace::{HomeLog, replay_steps},
         weighing::WeighingReport,
     };
@@ -943,8 +949,9 @@ mod tests {
     // Every rule, in every state of a played Month.
 
     fn end_of_work_on(sim: &HomeSim, bench: BenchId) -> Day {
-        let project: ProjectId = sim.ledger().benches[usize::from(bench.0)].project.unwrap();
-        projected_end(&state_of(sim), sim.data(), project).unwrap()
+        let state = state_of(sim);
+        let project = project_on(&state, bench).unwrap();
+        projected_end(&state, sim.data(), project).unwrap()
     }
 
     /// Whether `event` is one whose day the rules know in advance.
