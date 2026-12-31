@@ -172,7 +172,7 @@ fn settled_on(card: &Prompt, sim: &HomeSim) -> Option<Day> {
 }
 
 fn work_worth_doing(sim: &HomeSim, open: &[Work]) -> Option<NextStep> {
-    let first = work_for_a_free_bench(sim, open)?;
+    let first = work_for_a_free_bench(open)?;
     let work = question_shut_out_by(first, sim, open)
         .unwrap_or(first)
         .clone();
@@ -206,8 +206,8 @@ fn end_behind(other: &Work, sim: &HomeSim, work: &Work) -> Option<WorkEnd> {
 /// Research first, then the question, then the nets. A question that this order shuts out of the
 /// Month goes before it (`question_shut_out_by`). A research that the purse Aim cannot bear
 /// waits for the nets.
-fn work_for_a_free_bench<'a>(sim: &HomeSim, open: &'a [Work]) -> Option<&'a Work> {
-    let research = measured_order::research(sim, open);
+fn work_for_a_free_bench(open: &[Work]) -> Option<&Work> {
+    let research = work_of_kind(open, JobKind::Research);
     let costs_the_aim = research.is_some_and(|work| work.purse_aim != PurseAim::Kept);
     let nets = || work_of_kind(open, JobKind::MendingNets);
     let nets_first = costs_the_aim.then(nets).flatten();
@@ -350,84 +350,6 @@ fn next_known_day(sim: &HomeSim) -> Option<Day> {
         .chain(away.map(|away| away.back_on))
         .filter(|day| *day <= data.clock.month_days)
         .min()
-}
-
-/// For one measurement only.
-mod measured_order {
-    use super::*;
-    use crate::{covenant::slice_effect, measures::BuildFrom, tender::weighing_takes};
-    use std::cell::Cell;
-
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub(super) enum Order {
-        Hall,
-        HallReversed,
-        /// What can bring a short Aim waits for the Quiet Say.
-        ShortAimToTheQuietSay,
-        /// What can bring a short Aim goes first.
-        ShortAimFirst,
-    }
-
-    thread_local! {
-        pub(super) static ORDER: Cell<Order> = const { Cell::new(Order::Hall) };
-        pub(super) static QUIET_AS_TENDER: Cell<bool> = const { Cell::new(false) };
-    }
-
-    pub(super) fn research<'a>(sim: &HomeSim, open: &'a [Work]) -> Option<&'a Work> {
-        let found = open.iter().filter(|work| {
-            work.job.kind() == JobKind::Research && work.end != WorkEnd::AfterTheMonth
-        });
-        let mut found: Vec<_> = found.enumerate().collect();
-        found.sort_by_key(|(at, work)| {
-            let at = i32::try_from(*at).unwrap();
-            let kept_first = (
-                work.purse_aim != PurseAim::Kept,
-                work.start == WorkStart::Begin,
-            );
-            let among = match ORDER.get() {
-                Order::Hall => at,
-                Order::HallReversed => -at,
-                Order::ShortAimFirst => -points(sim, work),
-                Order::ShortAimToTheQuietSay => {
-                    let WorkEnd::OnDay(end) = work.end else {
-                        unreachable!()
-                    };
-                    if weighing_takes(&state_of(sim), sim.data(), end) {
-                        points(sim, work)
-                    } else {
-                        -points(sim, work)
-                    }
-                }
-            };
-            (kept_first, among)
-        });
-        found.first().map(|(_, work)| *work)
-    }
-
-    fn points(sim: &HomeSim, work: &Work) -> i32 {
-        let JobChoice::Research { discovery } = &work.job else {
-            unreachable!()
-        };
-        let data = sim.data();
-        let state = state_of(sim);
-        let lack = |measure| {
-            let target = match measure {
-                af_cards::use_row::Measure::Hearth => data.aims.hearth,
-                _ => data.aims.guard,
-            };
-            (target - forecast::measure_at_the_close(&state, data, measure)).max(0)
-        };
-        let uses = data.entry(discovery).unwrap().uses.iter();
-        uses.map(|row| {
-            let effect = slice_effect(row, BuildFrom::Say, &data.free_use);
-            let moves = effect.measures.into_iter();
-            moves
-                .map(|(measure, by)| by.min(lack(measure)).max(0))
-                .sum()
-        })
-        .max()
-        .unwrap_or(0)
-    }
 }
 
 #[cfg(test)]

@@ -81,9 +81,6 @@ impl Answers {
         let mut answers = answers_to(sim, card, &self.battle);
         let at = match card {
             Prompt::Tender => self.tender % answers.len(),
-            Prompt::QuietSay { .. } if super::measured_order::QUIET_AS_TENDER.get() => {
-                self.tender % answers.len()
-            }
             // It costs neither Aether nor a Bench, so a fuller purse does not answer differently.
             Prompt::Event { .. } => answers.len() - 1,
             _ => 0,
@@ -509,50 +506,4 @@ fn no_use_and_no_question_beats_the_hint() {
 #[ignore = "takes minutes"]
 fn no_use_and_no_question_beats_the_hint_in_many_months() {
     assert_the_rules_leave_no_case(&search(MANY_MONTHS));
-}
-
-mod measured {
-    use super::{super::measured_order::*, *};
-
-    fn measure(order: Order, quiet_as_tender: bool) {
-        ORDER.set(order);
-        QUIET_AS_TENDER.set(quiet_as_tender);
-        for months in [FEW_MONTHS, MANY_MONTHS] {
-            println!("MEASURED {order:?}, quiet as tender {quiet_as_tender}");
-            search(months);
-        }
-    }
-
-    #[test]
-    fn m1() {
-        measure(Order::Hall, false);
-    }
-    #[test]
-    fn m2() {
-        measure(Order::HallReversed, false);
-    }
-    #[test]
-    fn m3() {
-        measure(Order::Hall, true);
-    }
-    #[test]
-    fn m4() {
-        measure(Order::HallReversed, true);
-    }
-    #[test]
-    fn m5() {
-        measure(Order::ShortAimToTheQuietSay, false);
-    }
-    #[test]
-    fn m6() {
-        measure(Order::ShortAimToTheQuietSay, true);
-    }
-    #[test]
-    fn m7() {
-        measure(Order::ShortAimFirst, false);
-    }
-    #[test]
-    fn m8() {
-        measure(Order::ShortAimFirst, true);
-    }
 }
