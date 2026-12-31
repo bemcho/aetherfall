@@ -105,7 +105,7 @@ pub fn next_step(sim: &HomeSim) -> NextStep {
 
 fn step_without_a_card(sim: &HomeSim) -> NextStep {
     let work = open_work(sim);
-    work_worth_doing(sim.data(), &work)
+    work_worth_doing(sim, &work)
         .or_else(|| use_worth_building(sim))
         .unwrap_or_else(|| NextStep::LetTimeRun {
             until: next_known_day(sim),
@@ -171,12 +171,20 @@ fn settled_on(card: &Prompt, sim: &HomeSim) -> Option<Day> {
     }
 }
 
-fn work_worth_doing(data: &HomeData, open: &[Work]) -> Option<NextStep> {
-    let work = work_for_a_free_bench(open)?.clone();
+fn work_worth_doing(sim: &HomeSim, open: &[Work]) -> Option<NextStep> {
+    let work = question_at_its_last_chance(sim, open)
+        .or_else(|| work_for_a_free_bench(open))?
+        .clone();
     Some(NextStep::PutToWork {
-        reason: reason_for(data, &work.job)?,
+        reason: reason_for(sim.data(), &work.job)?,
         work,
     })
+}
+
+/// The question on the last day on which it still ends in the Month, begun today.
+fn question_at_its_last_chance<'a>(sim: &HomeSim, open: &'a [Work]) -> Option<&'a Work> {
+    let last_day = WorkEnd::OnDay(sim.data().clock.month_days);
+    work_of_kind(open, JobKind::AskQuestion).filter(|question| question.end == last_day)
 }
 
 /// Research first, then the question, then the nets. A research that the purse Aim cannot bear
