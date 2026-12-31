@@ -182,7 +182,8 @@ class WalkRenderScaleTests(unittest.TestCase):
                 self.assertEqual(run["game"][len(STILL):], ["--rock-city"])
             self.assertEqual("-V" in run["walker"], run["name"].startswith("move-"))
             self.assertNotIn("-f", run["walker"])
-        saved = [run["settings"][-2] for run in receipts if run["name"].startswith("move-")]
+        saved = [line for run in receipts if run["name"].startswith("move-")
+                 for line in run["settings"] if line.startswith("game.gfx_scale = ")]
         self.assertEqual(saved, ["game.gfx_scale = 1", "game.gfx_scale = 1.5", "game.gfx_scale = 2"])
         picks = [run for run in receipts if run["name"] in ("pick-1x", "pick-15x")]
         self.assertIn("game.gfx_scale = 1.5", picks[1]["settings"])
