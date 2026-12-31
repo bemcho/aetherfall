@@ -407,8 +407,9 @@ mod tests {
         save::{read_save, save_text, write_save_text},
         schedule::EventDay,
         testkit::{
-            act_accepted, dismiss_start_card, from_state, home, month_after, open_event, refusal,
-            run_quietly_to_tick, run_to_close, state_of, with_purse,
+            act_accepted, act_nothing, dismiss_start_card, from_state, home, month_after,
+            open_event, refusal, run_quietly_to_dawn, run_quietly_to_tick, run_to_close, state_of,
+            with_purse,
         },
         time::{Day, dawn_of},
         trace::HomeLog,
@@ -466,8 +467,10 @@ mod tests {
     fn home_on_the_fever_day() -> HomeSim {
         let mut sim = after_the_say("say_people_tidewardens");
         let day = sim.schedule().day_of(FEVER).expect("a first Month's event");
-        run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
-        assert!(sim.blocked());
+        run_quietly_to_dawn(&mut sim, day);
+        act_nothing(&mut sim);
+        let card = Prompt::Event { id: FEVER.into() };
+        assert!(sim.ledger().prompts.contains(&card));
         sim
     }
 
