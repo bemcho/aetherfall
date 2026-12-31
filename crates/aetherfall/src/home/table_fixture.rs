@@ -11,16 +11,10 @@ use crate::{
 
 /// The app and its screen.
 pub(super) fn table(scratch: &Scratch) -> (App, Entity) {
-    table_with(scratch, |_| {})
-}
-
-/// [`table`] with something in the app before the game builds itself.
-pub(super) fn table_with(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> (App, Entity) {
     let mut app = live_home_app(scratch, |app| {
         add_ui_layout(app);
         app.add_plugins(ButtonPlugin);
         open_the_screen(app);
-        prepare(app);
     });
     load_theme_fonts(&mut app);
     settle(&mut app);

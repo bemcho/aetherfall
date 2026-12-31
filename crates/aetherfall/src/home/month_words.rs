@@ -34,10 +34,6 @@ pub(super) struct DayRow {
 }
 
 impl DayRow {
-    pub(super) fn holds(&self, day: Day) -> bool {
-        (self.first..=self.last).contains(&day)
-    }
-
     /// "24", or "25 to 26".
     pub(super) fn days(&self, t: &HomeText) -> String {
         if self.first == self.last {
@@ -573,7 +569,7 @@ mod tests {
     fn row_of(sim: &HomeSim, day: Day) -> DayRow {
         let rows = day_rows(sim, &text());
         rows.into_iter()
-            .find(|row| row.holds(day))
+            .find(|row| (row.first..=row.last).contains(&day))
             .unwrap_or_else(|| panic!("no row holds day {day}"))
     }
 

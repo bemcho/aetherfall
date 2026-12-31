@@ -53,7 +53,7 @@ const TOP_PX: f32 = BELOW_TOP_ROW_PX + GAP_PX;
 const COMPACT_TOP_PX: f32 = BELOW_READOUT_PX;
 /// As much as a window 720 wide has between its margins. A longer hint takes a second line.
 const MAX_WIDTH_PX: f32 = 704.0;
-const PADDING: UiRect = UiRect::axes(px(11.0), px(4.0));
+const PADDING: UiRect = UiRect::axes(Val::Px(11.0), Val::Px(4.0));
 /// Over the panels that stand at the screen's edges, under every window that opens.
 const LAYER: i32 = 1;
 
