@@ -545,6 +545,47 @@ mod tests {
         }
     }
 
+    /// Day `day` with Storm Salt open and the question not asked. Under Season Tables each takes 8
+    /// bench-days.
+    fn question_beside_storm_salt_at(day: Day) -> HomeSim {
+        with_purse(&covenant_month_at(home_with_the_pack(), day), aether(1_000))
+    }
+
+    #[test]
+    fn a_question_that_still_fits_after_the_research_waits_for_it() {
+        // Storm Salt ends on day 37, and the question then on day 45.
+        let expected = put_to_research("PLA-2d", 37, PurseAim::Kept);
+        assert_eq!(next_step(&question_beside_storm_salt_at(30)), expected);
+    }
+
+    #[test]
+    fn a_question_that_the_research_would_shut_out_goes_first() {
+        for day in [31, 38] {
+            let expected = put_to_the_question(day + 7, PurseAim::Kept);
+            assert_eq!(next_step(&question_beside_storm_salt_at(day)), expected);
+        }
+        // From day 39 it ends after the Month either way.
+        let hint = next_step(&question_beside_storm_salt_at(39));
+        assert!(!matches!(hint, NextStep::PutToWork { .. }), "{hint:?}");
+    }
+
+    #[test]
+    fn a_stopped_research_shuts_the_question_out_by_the_days_it_still_needs() {
+        let ask = |sim: &HomeSim| match next_step(sim) {
+            NextStep::PutToWork { work, .. } => work.job.kind() == JobKind::AskQuestion,
+            other => panic!("{other:?}"),
+        };
+        for (days_done, asks) in [(5, false), (4, true)] {
+            let mut sim = question_beside_storm_salt_at(21);
+            act_accepted(&mut sim, assign(BENCH_1, research("PLA-2d")));
+            run_quietly_to_tick(&mut sim, dawn_of(21 + days_done) + 1);
+            act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+            run_quietly_to_tick(&mut sim, dawn_of(35) + 1);
+            // With 3 days left Storm Salt ends on day 37, with 4 on day 38.
+            assert_eq!(ask(&sim), asks, "{days_done} days done");
+        }
+    }
+
     #[test]
     fn the_nets_come_before_a_research_that_costs_the_purse_aim() {
         // 25 dusks of 15 bring 375, the nets 60.
