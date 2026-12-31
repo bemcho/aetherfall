@@ -537,19 +537,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   survey imports, record the layers tool's digest, add the tests, raise the refusal in any case.
 - **Owner:** Agent 4.
 
-## Walk timings cannot show a frame cost below about 1 ms
-
-- **What:** In a walk a frame takes about 30 ms, of which Bevy's GPU passes are 1 to 5 ms. The mean
-  frame differs by up to 1 ms between equal runs, so `frame` and CPU numbers cannot prove a small
-  cost. The GPU times of equal runs differ by 0.01 to 0.12 ms. The likely cause is the copy of each
-  picture to the walk's private display; that was not measured.
-- **Where:** `--trace-frames` and every walk that times frames.
-- **Found:** 22/12/2026, task `draw-order-probe`, job `e88394315cac43119f9381d157bd89d3`: the stable
-  draw order costs 0.105 ms GPU in the battle; its frame cost stayed inconclusive.
-- **Suggested fix:** Let the trace also write the time from the start of the main loop to the end of
-  the render work before presenting, for the main and the render thread, and judge costs by that.
-- **Owner:** Agent 4. Low priority.
-
 ## RC-11 routes: 838 floor mismatches are reconciled by a private floor patch, not built
 
 - **What:** A paving face no higher than a safe step above `heights.bin` is a walkable top the

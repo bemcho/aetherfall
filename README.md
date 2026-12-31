@@ -557,6 +557,31 @@ measured by the scripts in [tools/speed](tools/speed), which report figures and 
 They are part of no gate or playtest and run only when the owner asks, with the card to themselves:
 `pwq speed` for all of them, or `pwq speed -- steam taa` for some.
 
+### What takes time in a frame
+
+The focused walker measurements also write `frame_cost.csv`. For a desktop
+trace from a local Linux release build, run these commands from the checkout.
+Walk through the slow area, then quit normally before processing the log.
+
+```sh
+run=$(mktemp -d)
+NO_COLOR=1 RUST_LOG=warn,frame_cost=debug ./target/release/aetherfall --home --trace-frames "$run/frames.csv" >"$run/game.log" 2>&1
+python3 tools/speed/frame_cost.py "$run" >"$run/frame_cost.csv"
+echo "$run"
+```
+
+The two CSVs share `frame_index`. The stage measurements are elapsed time on
+the CPU side, including any waits. `main_ms` measures the game update and
+`handoff_ms` includes the wait for the previous render. `extract_ms` measures
+world synchronization and extraction. `render_to_submit_ms` runs from the
+end of extraction through the render graph's submission and finalization.
+`start_to_submit_ms` covers that entire path from the start of the game update.
+`tail_ms` includes the final readback submission, presentation and screenshot
+collection. Rendering can overlap the next update, so the sum of those times
+is not the frame interval. `gpu_ms` in the original trace is the latest
+available GPU sample and can lag the CPU. A missing render sample leaves
+blank timing cells. Runs without the debug filter keep the usual trace.
+
 ## Further reading
 
 See the [architecture guide](arch-readme.md) for the workspace layout, simulation rules and replay format.
