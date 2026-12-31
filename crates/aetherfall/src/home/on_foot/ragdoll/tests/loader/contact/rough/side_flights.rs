@@ -3,6 +3,8 @@
 use super::*;
 use crate::home::on_foot::walker::yaw_of;
 
+mod by_the_lanterns;
+
 /// One sloping stretch of the railing, along the top of its kerb, in city units over the root.
 struct Rail {
     name: &'static str,
@@ -63,6 +65,9 @@ const RAILS: [Rail; 34] = [
 /// are 1.12 wide together.
 const BESIDE: f32 = 1.25;
 
+/// The same where a run begins.
+const RUN_UP: f32 = 3.5;
+
 /// How far from the ends of a railing the walk begins and stops. East 62-0 and 64-0 turn across the
 /// way at their feet. At the feet of 35-1 and 39-1 the front of the forecourt wall juts into it.
 const FROM_THE_END: f32 = 1.3;
@@ -122,41 +127,92 @@ impl Rail {
     }
 }
 
-/// The stone with every cell near `feet` read, as the game has it before anybody walks there.
-fn with_the_stone_at(stone: &mut Stone, feet: Vec3) -> &Stone {
-    let Stone::City(ground) = stone else {
-        unreachable!("the city's own ground")
-    };
-    hold(ground, feet);
-    stone
+/// The surveyor in the installed city.
+struct OnTheStairs {
+    surveyor: Walker,
+    rules: WalkRules,
+    stone: Stone,
+}
+
+impl OnTheStairs {
+    fn open() -> Self {
+        let (app, _file) = loaded(Source::Tidewarden);
+        let surveyor = app.world().resource::<OnFoot>().walker;
+        assert!(surveyor.has_climb && surveyor.balance.ready);
+        Self {
+            surveyor,
+            rules: WalkRules::trial(),
+            stone: Stone::City(installed_ground()),
+        }
+    }
+
+    /// The stone with every cell near `feet` read, as the game has it before anybody walks there.
+    fn stone_at(&mut self, feet: Vec3) -> &Stone {
+        let Stone::City(ground) = &mut self.stone else {
+            unreachable!("the city's own ground")
+        };
+        hold(ground, feet);
+        &self.stone
+    }
+
+    /// The surveyor on the ground at `place`, facing `heading`.
+    fn standing_at(&mut self, place: Vec3, heading: Vec2) -> Walker {
+        let rules = self.rules;
+        Walker {
+            feet: feet_under(self.stone_at(place), place, &rules),
+            facing: yaw_of(heading),
+            ..self.surveyor
+        }
+    }
+
+    /// One frame of `dt` seconds with these keys, the camera looking along `yaw`.
+    fn step(&mut self, walker: &mut Walker, keys: Steering, yaw: f32, dt: f32) {
+        let rules = self.rules;
+        let stone = self.stone_at(walker.feet);
+        walker.follow_keys(keys, yaw, stone, &rules);
+        let way = walker.pace(keys, yaw, ANY_VELOCITY, &rules, dt);
+        walker.step(stone, way, &rules, dt);
+        walker.settle(dt);
+    }
+
+    /// W until the walker is past `end`, for at most twice the time that takes. Where they are then.
+    fn walk_past(&mut self, mut walker: Walker, end: Vec3, rate: u16) -> Vec3 {
+        let (way, yaw) = ((end - walker.feet).xz(), walker.facing);
+        let heading = way.normalize();
+        let ahead = Steering {
+            forward: 1.,
+            ..default()
+        };
+        let dt = 1. / f32::from(rate);
+        let seconds = 2. * way.length() / self.rules.scale.metres(self.rules.walk_m_s);
+        for _ in 0..(seconds / dt) as u32 {
+            self.step(&mut walker, ahead, yaw, dt);
+            if (walker.feet - end).xz().dot(heading) >= 0. {
+                break;
+            }
+        }
+        walker.feet
+    }
 }
 
 #[test]
-#[ignore = "opens the installed walking cells"]
+#[ignore = "opens the installed walking cells and the surveyor"]
 fn the_surveyor_walks_up_and_down_beside_the_side_railings() {
-    let (app, _file) = loaded(Source::Tidewarden);
-    let surveyor = app.world().resource::<OnFoot>().walker;
-    let rules = WalkRules::trial();
-    let mut stone = Stone::City(installed_ground());
+    let mut stairs = OnTheStairs::open();
     let mut stuck = Vec::new();
     for rail in &RAILS {
+        let end = rail.end_of_the_walk();
         for rate in [20_u16, 60, 144] {
-            let end = rail.end_of_the_walk();
             for (way, from, to) in [("up", end, 1. - end), ("down", 1. - end, end)] {
-                let (start, end) = (rail.place(from, BESIDE), rail.place(to, BESIDE));
                 let heading = rail.along() * (to - from).signum();
-                let start = Walker {
-                    feet: feet_under(with_the_stone_at(&mut stone, start), start, &rules),
-                    facing: yaw_of(heading),
-                    ..surveyor
-                };
-                let last = walk_past(start, &mut stone, end, rate, &rules);
-                let off = last - end;
+                let start = stairs.standing_at(rail.place(from, BESIDE), heading);
+                let end = rail.place(to, BESIDE);
+                let off = stairs.walk_past(start, end, rate) - end;
                 let aside = off.xz().dot(rail.steps).abs();
                 if off.xz().dot(heading) < 0. || off.y.abs() > 0.9 || aside > 0.3 {
+                    let name = rail.name;
                     stuck.push(format!(
-                        "{} {way} at {rate} Hz: ends {off} from its end",
-                        rail.name
+                        "{name} {way} at {rate} Hz: ends {off} from its end"
                     ));
                 }
             }
@@ -165,35 +221,8 @@ fn the_surveyor_walks_up_and_down_beside_the_side_railings() {
     assert!(stuck.is_empty(), "{stuck:#?}");
 }
 
-/// W until the walker is past `end`, for at most twice the time that takes.
-fn walk_past(
-    mut walker: Walker,
-    stone: &mut Stone,
-    end: Vec3,
-    rate: u16,
-    rules: &WalkRules,
-) -> Vec3 {
-    let (start, yaw) = (walker.feet, walker.facing);
-    let heading = (end - start).xz().normalize();
-    let keys = Steering {
-        forward: 1.,
-        ..default()
-    };
-    let dt = 1. / f32::from(rate);
-    let seconds = 2. * (end - start).xz().length() / rules.scale.metres(rules.walk_m_s);
-    for _ in 0..(seconds / dt) as u32 {
-        let stone = with_the_stone_at(stone, walker.feet);
-        walker.follow_keys(keys, yaw, stone, rules);
-        let way = walker.pace(keys, yaw, ANY_VELOCITY, rules, dt);
-        walker.step(stone, way, rules, dt);
-        if (walker.feet - end).xz().dot(heading) >= 0. {
-            break;
-        }
-    }
-    walker.feet
-}
-
 /// How one try to get over the railing went.
+#[derive(Debug)]
 struct Crossing {
     /// The highest the feet came over their start, in real metres.
     rose_m: f32,
@@ -202,96 +231,62 @@ struct Crossing {
     /// The end over the start, in real metres.
     ends_m: f32,
     posture: Posture,
-    hung: bool,
-}
-
-impl std::fmt::Display for Crossing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let posture = match self.posture {
-            Posture::Standing => "stands",
-            Posture::Crouched => "crouches",
-            Posture::Rolling(_) => "rolls",
-            Posture::Lying(_) => "lies",
-            Posture::InTheAir(_) => "in the air",
-            Posture::Climbing(_) => "climbs",
-        };
-        let hung = if self.hung { ", hung by the hands" } else { "" };
-        write!(
-            f,
-            "{:.2} m behind, rose {:.2} m, ends {:+.2} m, {}{hung}",
-            self.behind_m, self.rose_m, self.ends_m, posture
-        )
-    }
 }
 
 #[test]
 #[ignore = "opens the installed walking cells and the surveyor"]
 fn space_takes_the_surveyor_over_the_side_railings_but_where_named() {
-    let (app, _file) = loaded(Source::Tidewarden);
-    let surveyor = app.world().resource::<OnFoot>().walker;
-    assert!(surveyor.has_climb && surveyor.balance.ready);
-    let rules = WalkRules::trial();
-    let mut stone = Stone::City(installed_ground());
-    let mut held = Vec::new();
-    for rail in &RAILS {
-        let mut tries = [Vec::new(), Vec::new()];
-        for share in [0.25, 0.5, 0.75] {
-            for (held, keys, beside) in [(0, Keys::Space, BESIDE), (1, Keys::SpaceAtARun, 3.5)] {
-                let place = rail.place(share, beside);
-                let start = Walker {
-                    feet: feet_under(with_the_stone_at(&mut stone, place), place, &rules),
-                    facing: yaw_of(-rail.steps),
-                    ..surveyor
-                };
-                take_refusals();
-                let crossing = cross(start, keys, rail, &mut stone, &rules);
-                println!("OVER {} {share} {keys:?}: {crossing}", rail.name);
-                let hangs = matches!(crossing.posture, Posture::Climbing(_));
-                assert_eq!(hangs, (rail.name, share) == HANGS, "{} {share}", rail.name);
-                assert!(hangs || crossing.posture == Posture::Standing);
-                if crossing.behind_m < 0. {
-                    println!("     refused: {:?}", counted(take_refusals()));
-                    tries[held].push(share);
-                }
-            }
-        }
-        if tries.iter().any(|shares| !shares.is_empty()) {
-            held.push((rail.name, tries));
-        }
-    }
-    let expected = HELD_BACK.map(|(name, standing, running)| {
-        let tries = [standing.to_vec(), running.to_vec()];
-        (name, tries)
-    });
+    let mut stairs = OnTheStairs::open();
+    let held: Vec<_> = RAILS
+        .iter()
+        .map(|rail| {
+            let standing = shares_held_back(&mut stairs, rail, Keys::Space, BESIDE);
+            let running = shares_held_back(&mut stairs, rail, Keys::SpaceAtARun, RUN_UP);
+            (rail.name, standing, running)
+        })
+        .filter(|(_, standing, running)| !(standing.is_empty() && running.is_empty()))
+        .collect();
+    let expected =
+        HELD_BACK.map(|(name, standing, running)| (name, standing.to_vec(), running.to_vec()));
     assert_eq!(held, expected);
 }
 
-/// Space, and W while the hands hold, until the walker stands or lies again, for at most 9 s.
-fn cross(
-    mut walker: Walker,
-    keys: Keys,
-    rail: &Rail,
-    stone: &mut Stone,
-    rules: &WalkRules,
-) -> Crossing {
-    let (start, yaw) = (walker.feet, walker.facing);
-    let (mut rose, mut hung, mut left) = (0_f32, false, false);
+/// How far up the railing these keys, from `beside` city units before it, do not lead over it.
+fn shares_held_back(stairs: &mut OnTheStairs, rail: &Rail, keys: Keys, beside: f32) -> Vec<f32> {
+    let mut held = Vec::new();
+    for share in [0.25, 0.5, 0.75] {
+        take_refusals();
+        let start = stairs.standing_at(rail.place(share, beside), -rail.steps);
+        let crossing = cross(stairs, start, keys, rail);
+        let name = rail.name;
+        println!("OVER {name} {share} {keys:?}: {crossing:?}");
+        let hangs = matches!(crossing.posture, Posture::Climbing(_));
+        assert_eq!(hangs, (name, share) == HANGS, "{name} {share}");
+        assert!(hangs || crossing.posture == Posture::Standing);
+        if crossing.behind_m < 0. {
+            println!("     refused: {:?}", counted(take_refusals()));
+            held.push(share);
+        }
+    }
+    held
+}
+
+/// These keys, then W while the hands hold, until the walker stands or lies again, for at most 9 s.
+fn cross(stairs: &mut OnTheStairs, start: Walker, keys: Keys, rail: &Rail) -> Crossing {
+    let (mut walker, yaw) = (start, start.facing);
+    let (mut rose, mut left) = (0_f32, false);
     for frame in 0..540 {
         let hangs = matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
-        hung |= hangs;
-        let steering = match (left, hangs) {
-            (false, _) => keys.at(frame),
-            (true, hangs) => Steering {
+        let steering = if left {
+            Steering {
                 forward: f32::from(hangs),
                 ..default()
-            },
+            }
+        } else {
+            keys.at(frame)
         };
-        let stone = with_the_stone_at(stone, walker.feet);
-        walker.follow_keys(steering, yaw, stone, rules);
-        let way = walker.pace(steering, yaw, ANY_VELOCITY, rules, FRAME_S);
-        walker.step(stone, way, rules, FRAME_S);
-        walker.settle(FRAME_S);
-        rose = rose.max(walker.feet.y - start.y);
+        stairs.step(&mut walker, steering, yaw, FRAME_S);
+        rose = rose.max(walker.feet.y - start.feet.y);
         let busy = matches!(
             walker.posture,
             Posture::InTheAir(_) | Posture::Climbing(_) | Posture::Rolling(_)
@@ -302,88 +297,11 @@ fn cross(
         }
     }
     let from_rail = (walker.feet - rail.place(0., 0.)).xz().dot(rail.steps);
+    let scale = &stairs.rules.scale;
     Crossing {
-        rose_m: rules.scale.real(rose),
-        behind_m: rules.scale.real(-from_rail),
-        ends_m: rules.scale.real(walker.feet.y - start.y),
+        rose_m: scale.real(rose),
+        behind_m: scale.real(-from_rail),
+        ends_m: scale.real(walker.feet.y - start.feet.y),
         posture: walker.posture,
-        hung,
-    }
-}
-
-/// Where the two railings outward from the lowest lanterns stood until R26, at south 272.65.
-const BY_THE_LANTERNS: [f32; 8] = [-16.5, -15.2, -13.6, -12.2, 16.2, 18.6, 20.7, 22.5];
-
-/// The surveyor on the ground at `south` of a place by the lanterns, facing up or down the map.
-fn by_the_lanterns(
-    surveyor: Walker,
-    stone: &mut Stone,
-    [east, south]: [f32; 2],
-    heading: Vec2,
-    rules: &WalkRules,
-) -> Walker {
-    let place = Vec3::new(east, ROOT + 2., south);
-    Walker {
-        feet: feet_under(with_the_stone_at(stone, place), place, rules),
-        facing: yaw_of(heading),
-        ..surveyor
-    }
-}
-
-#[test]
-#[ignore = "opens the private R26 cells and the surveyor"]
-fn the_surveyor_walks_through_where_the_lantern_railings_stood() {
-    let (app, _file) = loaded(Source::Tidewarden);
-    let surveyor = app.world().resource::<OnFoot>().walker;
-    let rules = WalkRules::trial();
-    let mut stone = Stone::City(installed_ground());
-    for east in BY_THE_LANTERNS {
-        for rate in [20_u16, 60, 144] {
-            for (from, to) in [(276., 262.), (262., 276.)] {
-                let heading = Vec2::Y * f32::signum(to - from);
-                let start = by_the_lanterns(surveyor, &mut stone, [east, from], heading, &rules);
-                let end = start.feet.with_z(to);
-                let last = walk_past(start, &mut stone, end, rate, &rules);
-                assert!(
-                    (last - end).z * heading.y >= 0.,
-                    "{east} at {rate} Hz: {last}"
-                );
-                assert!((last - end).y.abs() < 0.3, "{east} at {rate} Hz: {last}");
-            }
-        }
-    }
-}
-
-/// Where the hands catch the edge over the bed and do not pull up from a walk. A run gets over.
-const HANGS_AT_THE_BED: [f32; 2] = [-16.5, 22.5];
-
-/// 4.4 real metres north of the lanterns the paving ends over a planted bed.
-#[test]
-#[ignore = "opens the private R26 cells and the surveyor"]
-fn space_takes_the_surveyor_back_up_from_the_bed_by_the_lanterns() {
-    let (app, _file) = loaded(Source::Tidewarden);
-    let surveyor = app.world().resource::<OnFoot>().walker;
-    let rules = WalkRules::trial();
-    let mut stone = Stone::City(installed_ground());
-    for east in BY_THE_LANTERNS {
-        for (keys, from) in [(Keys::SpaceWhileWalking, 257.8), (Keys::SpaceAtARun, 256.6)] {
-            let start = by_the_lanterns(surveyor, &mut stone, [east, from], Vec2::Y, &rules);
-            let mut walker = start;
-            for frame in 0..240 {
-                let steering = keys.at(frame);
-                let stone = with_the_stone_at(&mut stone, walker.feet);
-                walker.follow_keys(steering, start.facing, stone, &rules);
-                let way = walker.pace(steering, start.facing, ANY_VELOCITY, &rules, FRAME_S);
-                walker.step(stone, way, &rules, FRAME_S);
-                walker.settle(FRAME_S);
-            }
-            let place = format!("{east} {keys:?}: {:?} at {}", walker.posture, walker.feet);
-            if HANGS_AT_THE_BED.contains(&east) && matches!(keys, Keys::SpaceWhileWalking) {
-                assert!(matches!(walker.posture, Posture::Climbing(_)), "{place}");
-            } else {
-                assert_eq!(walker.posture, Posture::Standing, "{place}");
-                assert!(walker.feet.z > 262., "{place}");
-            }
-        }
     }
 }
