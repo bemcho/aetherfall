@@ -223,7 +223,7 @@ impl HomeSim {
             data_hash: self.data.hash(),
             setup: self.setup.clone(),
             state: self.state.clone(),
-            day_book: self.day_book.clone(),
+            day_book: DayBook::default(),
         }
     }
 
