@@ -12,6 +12,23 @@
 param([string]$Archive, [string]$BaseArchive, [switch]$Target, [switch]$Updates, [switch]$Base)
 $ErrorActionPreference = 'Stop'
 
+# As in install.ps1: colours for a person at a console, the same words plain for a log and NO_COLOR.
+function Write-InColour([string]$Text, [string]$Colour) {
+    if ($env:NO_COLOR -or [Console]::IsOutputRedirected) { Write-Host $Text -NoNewline }
+    else { Write-Host $Text -NoNewline -ForegroundColor $Colour }
+}
+
+function Say([string]$Text) {
+    Write-InColour 'install-city:' Cyan
+    Write-Host " $Text"
+}
+
+function Say-Done([string]$Text, [string]$Folder) {
+    Write-InColour 'install-city:' Cyan
+    Write-InColour " $Text" Green
+    Write-Host " $Folder"
+}
+
 # Without these the player has no figure to walk with.
 $walkerFiles = 'walk/figures/Tidewarden-Bevy.glb', 'walk/figures/m04-moves.glb'
 
@@ -213,17 +230,17 @@ function Test-Listed([string]$Path, $File) {
 }
 
 function Assert-ListedUpdate([string]$Path, $Update) {
-    Write-Host "install-city: checking $Path"
+    Say "checking $Path"
     if (-not (Test-Listed $Path $Update)) {
         throw "$Path is not the update that tools\city_updates.txt lists. Download it again."
     }
 }
 
 function Expand-FromUpdate([string]$Path, [string]$Earlier, [string]$Folder, [string]$Release, [string]$Take) {
-    Write-Host 'install-city: unpacking the update'
+    Say 'unpacking the update'
     $shipped = @{}
     foreach ($name in Expand-Release $Path $Folder $Release 'update') { $shipped[$name] = $true }
-    Write-Host 'install-city: adding what did not change and checking every file'
+    Say 'adding what did not change and checking every file'
     $city = Join-Path $Folder $Release
     $sums = Read-CitySums $city
     Assert-UpdateContents $city $sums $shipped
@@ -242,11 +259,11 @@ function Expand-FromInstalled([string]$Path, $Update, [string]$Data, [string]$Fo
 
 function Expand-FromBase([string]$Path, [string]$BasePath, $Listed, [string]$Folder, [string]$Release) {
     Assert-ListedUpdate $Path $Listed.Update
-    Write-Host "install-city: checking $BasePath"
+    Say "checking $BasePath"
     if (-not (Test-Listed $BasePath $Listed)) {
         throw "$BasePath is not the archive of $($Listed.Release) that tools\city_archive.txt lists. Download it again."
     }
-    Write-Host "install-city: unpacking $($Listed.Release)"
+    Say "unpacking $($Listed.Release)"
     Expand-Release $BasePath $Folder $Listed.Release 'base archive' | Out-Null
     Expand-FromUpdate $Path (Join-Path $Folder $Listed.Release) $Folder $Release 'Move-Item'
 }
@@ -254,13 +271,13 @@ function Expand-FromBase([string]$Path, [string]$BasePath, $Listed, [string]$Fol
 # ---- A whole city ----
 
 function Expand-Whole([string]$Path, [string]$Folder, [string]$Release) {
-    Write-Host "install-city: unpacking $Path"
+    Say "unpacking $Path"
     Expand-Archive -LiteralPath $Path -DestinationPath $Folder
     $folders = @(Get-ChildItem -LiteralPath $Folder -Force)
     if ($folders.Count -ne 1 -or $folders[0].Name -ne $Release) {
         throw "$Path does not hold $Release, the city that this version of the game needs"
     }
-    Write-Host 'install-city: checking every file'
+    Say 'checking every file'
     if (-not (Test-Sums (Join-Path $Folder $Release))) {
         throw 'the archive is damaged: download it again'
     }
@@ -296,7 +313,7 @@ if (Test-Path -LiteralPath $cityFolder) {
     if (-not (Test-Sums $cityFolder)) {
         throw "$cityFolder is incomplete or changed. Move it away and run this again."
     }
-    Write-Host "install-city: already installed and complete: $cityFolder"
+    Say-Done 'already installed and complete:' $cityFolder
     exit 0
 }
 if (-not (Test-Path -LiteralPath $Archive)) { throw "no archive at $Archive" }
@@ -329,4 +346,4 @@ try {
 finally {
     if (Test-Path -LiteralPath $unpacked) { Remove-Item -LiteralPath $unpacked -Recurse -Force }
 }
-Write-Host "install-city: installed in $cityFolder"
+Say-Done 'installed in' $cityFolder
