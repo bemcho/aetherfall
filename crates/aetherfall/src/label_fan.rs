@@ -239,7 +239,7 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 
 #[cfg(test)]
 mod tests {
-    //! The fixture is the installed city at `f9e6b62`'s name modules: roof middles from
+    //! The fixture uses R25's name modules. The roof middles come from
     //! `threshold/placement.json` bounds, Plot court middles from `table_city.ron`, the camera
     //! focus at the Table start (0, 200) on the measured floor. The window rectangles follow the
     //! 1280x720 walk pictures of live Home and the Rock City preview. Chip widths take 7 px a
@@ -256,14 +256,14 @@ mod tests {
 
     /// Name, east, up, south in metres.
     const NAMES: [(&str, f32, f32, f32); 13] = [
-        ("Weigh House", 8.7, 1741.9, -108.8),
-        ("The Cradle", 270.8, 1640.5, 72.2),
+        ("Weigh House", 8.7, 1741.9, -109.1),
+        ("The Cradle", 271.0, 1640.5, 72.2),
         ("Tally Wall", -62.0, 1636.0, 141.0),
         ("Library", -62.0, 1716.0, 141.0),
         ("Vault", 202.9, 1646.5, -176.2),
         ("Bench 1 hall", -141.0, 1627.2, 279.2),
         ("Bench 2 hall", -263.5, 1629.2, 234.8),
-        ("Tree wall", 283.0, 1634.5, 222.3),
+        ("Tree wall", 283.0, 1634.5, 224.1),
         ("Covenant lamp", -36.0, 1643.8, 250.0),
         ("Watch Stair", 420.5, 1644.8, -240.5),
         ("Plot 1", -309.0, 1601.6, -241.0),
