@@ -29,8 +29,8 @@ use af_sim::{
 use std::{collections::BTreeMap, fmt, ops::Range};
 
 /// So many Months are searched with the other tests, and so many by `--ignored`.
-const FEW_MONTHS: Range<u64> = 0..120;
-const MANY_MONTHS: Range<u64> = 0..4_000;
+const FEW_MONTHS: Range<u64> = 0..600;
+const MANY_MONTHS: Range<u64> = 0..12_000;
 
 /// One dawn or dusk of so many is looked at, and the last dawn always.
 const MOMENTS_FOR_A_LOOK: usize = 12;
