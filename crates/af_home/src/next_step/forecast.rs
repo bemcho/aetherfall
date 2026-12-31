@@ -59,7 +59,7 @@ impl Outlook {
     }
 
     /// Whether the use loses the Aim, or leaves it further off than it is.
-    pub(super) fn is_harmed(&self) -> bool {
+    fn is_harmed(&self) -> bool {
         self.with < self.target && self.with < self.without
     }
 
@@ -71,13 +71,20 @@ impl Outlook {
         }
     }
 
-    pub(super) fn harmed_aim(&self) -> HarmedAim {
+    fn harmed_aim(&self) -> HarmedAim {
         HarmedAim {
             aim: self.aim,
             from: self.without,
             to: self.with,
         }
     }
+}
+
+/// The Aims that a use puts further off, once it is `built` in the home as it is `now`.
+pub(super) fn harmed_aims(now: &HomeState, built: &HomeState, data: &HomeData) -> Vec<HarmedAim> {
+    let outlooks = outlooks(now, built, data);
+    let harmed = outlooks.iter().filter(|outlook| outlook.is_harmed());
+    harmed.map(Outlook::harmed_aim).collect()
 }
 
 fn measures_with_an_aim(data: &HomeData) -> [(Aim, Measure, i32); 2] {
@@ -308,8 +315,9 @@ mod tests {
         measures::Cause,
         next_step::{
             fixtures::{
-                build, choose_trial, covenant_month_at, lamp_out_with, run_until_the_trial,
-                shelf_on_the_first_plot, the_season_board, trial_beside_the_call,
+                build, build_that_harms, choose_trial, covenant_month_at, lamp_out_with,
+                run_until_the_trial, shelf_on_the_first_plot, the_season_board,
+                trial_beside_the_call,
             },
             next_step,
             player::BENCH_2,
@@ -386,7 +394,12 @@ mod tests {
     fn a_fall_that_is_still_to_come_counts_against_an_aim() {
         // The Season Board gives 1 Hearth and takes 1 Guard. With 61 it would lose the Guard Aim,
         // with 60 the fall loses it anyway.
-        let board = build("PLA-2c.People", Aim::Hearth, 1);
+        let guard_falls = HarmedAim {
+            aim: Aim::Guard,
+            from: 59,
+            to: 58,
+        };
+        let board = build_that_harms("PLA-2c.People", Aim::Hearth, 1, guard_falls);
         let shelf = run_until_the_trial(shelf_on_the_first_plot(PurseAim::Kept));
         for (guard, expected) in [(60, board), (61, shelf)] {
             let mut sim = lamp_out_with(57, guard, aether(800));

@@ -14,13 +14,16 @@ use super::{
     forecast::{Outlook, outlooks},
     next_step,
     player::{
-        BENCH_1, BENCH_2, after, answers_to, copy_of, every_order, give, home_with_the_pack, obey,
+        BENCH_1, BENCH_2, after, answers_to, assign, build_use, copy_of, every_order, give,
+        home_with_the_pack, obey, research,
     },
     state_of, work_on,
 };
 use crate::{
     command::{HomeAction, Prompt},
     data::JobKind,
+    ids::PlotId,
+    jobs::JobChoice,
     sim::HomeSim,
     summary::{Aim, AimResult},
     testkit::{carried, close, report_b, weighing_report},
@@ -50,7 +53,7 @@ const CEILINGS: [(Kind, usize); 6] = [
     (Kind::Finding, 30),
     (Kind::Readying, 12),
     (Kind::Nets, 0),
-    (Kind::LuckyWork, 15),
+    (Kind::LateByForecast, 15),
     (Kind::Shelf, 308),
 ];
 
@@ -236,6 +239,7 @@ fn aims_of_obeying(mut sim: HomeSim, answers: &Answers) -> Aims {
     Aims(sim.summary().expect("the Month is closed").aims)
 }
 
+#[derive(Clone)]
 struct Aims(Vec<AimResult>);
 
 impl Aims {
@@ -286,8 +290,8 @@ enum Kind {
     Readying,
     /// The nets, while they could still end in the Month.
     Nets,
-    /// Work that ends after the Month by all that is known. An event ended it sooner.
-    LuckyWork,
+    /// Work that by the forecast ends after the Month.
+    LateByForecast,
     /// Known, and not the hint's to recommend.
     Shelf,
 }
@@ -308,7 +312,7 @@ impl Kind {
 
     fn of_work(work: &Work) -> Self {
         if work.end == WorkEnd::AfterTheMonth {
-            return Self::LuckyWork;
+            return Self::LateByForecast;
         }
         match work.job.kind() {
             JobKind::Research => Self::Finding,
@@ -381,6 +385,37 @@ impl fmt::Display for Case {
     }
 }
 
+/// The orders that are looked at apart, so that the best of one group hides no case of another.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Group {
+    /// The hint never names one.
+    Shelves,
+    /// The hint has a rule against a case of these, and of the questions.
+    Uses,
+    Questions,
+    OtherWork,
+}
+
+impl Group {
+    fn of(order: &HomeAction) -> Self {
+        match order {
+            HomeAction::PlaceShelf { .. } => Self::Shelves,
+            HomeAction::BuildUse { .. } => Self::Uses,
+            HomeAction::Assign { job, .. } if job.kind() == JobKind::AskQuestion => Self::Questions,
+            HomeAction::Assign { .. } => Self::OtherWork,
+            other => unreachable!("{other:?} is no open order"),
+        }
+    }
+}
+
+fn in_groups(orders: Vec<HomeAction>) -> BTreeMap<Group, Vec<HomeAction>> {
+    let mut groups = BTreeMap::<Group, Vec<HomeAction>>::new();
+    for order in orders {
+        groups.entry(Group::of(&order)).or_default().push(order);
+    }
+    groups
+}
+
 /// What a search has seen.
 #[derive(Default)]
 struct Found {
@@ -419,15 +454,14 @@ impl Found {
         }
     }
 
-    /// A shelf is looked at apart, so that it hides no order that the hint could name.
     fn look_at(&mut self, sim: &HomeSim, month: &Month) {
-        let (shelves, others): (Vec<_>, Vec<_>) = open_orders(sim)
-            .into_iter()
-            .partition(|order| matches!(order, HomeAction::PlaceShelf { .. }));
+        let orders = open_orders(sim);
         self.states += 1;
-        self.orders += shelves.len() + others.len();
-        self.cases.extend(better_order(sim, month, shelves));
-        self.cases.extend(better_order(sim, month, others));
+        self.orders += orders.len();
+        let obeyed = aims_of_obeying(copy_of(sim), &month.answers);
+        for group in in_groups(orders).into_values() {
+            self.cases.extend(better_order(sim, month, group, &obeyed));
+        }
     }
 
     fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Case> {
@@ -508,17 +542,25 @@ impl Found {
     }
 }
 
-/// The best of `orders`, where it ends with more met Aims than the hint.
-fn better_order(sim: &HomeSim, month: &Month, orders: Vec<HomeAction>) -> Option<Case> {
+/// The best of `orders`, where it ends with more met Aims than the hint, which ends with those of
+/// `obeyed`.
+fn better_order(
+    sim: &HomeSim,
+    month: &Month,
+    orders: Vec<HomeAction>,
+    obeyed: &Aims,
+) -> Option<Case> {
     let tried = orders.into_iter().map(|order| {
         let aims = aims_of_obeying(after(sim, order.clone()), &month.answers);
         (order, aims)
     });
     let (better, after_the_better) = tried.max_by_key(|(_, aims)| aims.met())?;
-    let obeyed = aims_of_obeying(copy_of(sim), &month.answers);
+    if after_the_better.met() <= obeyed.met() {
+        return None;
+    }
     let hint = next_step(sim);
-    (after_the_better.met() > obeyed.met()).then(|| Case {
-        kind: Kind::of(sim, &better, &after_the_better.gained_over(&obeyed)),
+    Some(Case {
+        kind: Kind::of(sim, &better, &after_the_better.gained_over(obeyed)),
         pair: pair_of(sim, &hint, &better),
         seed: month.random.seed,
         day: sim.ledger().day,
@@ -526,7 +568,7 @@ fn better_order(sim: &HomeSim, month: &Month, orders: Vec<HomeAction>) -> Option
         purse: sim.ledger().aether,
         hint,
         better,
-        obeyed,
+        obeyed: obeyed.clone(),
         after_the_better,
     })
 }
@@ -540,6 +582,34 @@ fn search(months: Range<u64>) -> Found {
 
 /// One search for all the tests that read it.
 static IN_FEW_MONTHS: LazyLock<Found> = LazyLock::new(|| search(FEW_MONTHS));
+
+#[test]
+fn questions_and_uses_are_looked_at_apart_from_work_that_could_do_as_well() {
+    let ask = assign(
+        BENCH_1,
+        JobChoice::AskQuestion {
+            tag: "weather".into(),
+        },
+    );
+    let nets = assign(BENCH_2, JobChoice::MendingNets);
+    let study = assign(BENCH_1, research("PLA-2d"));
+    let board = build_use("PLA-2c.People");
+    let shelf = HomeAction::PlaceShelf { plot: PlotId(0) };
+    let groups = in_groups(vec![
+        ask.clone(),
+        nets.clone(),
+        board.clone(),
+        study.clone(),
+        shelf.clone(),
+    ]);
+    let expected = [
+        (Group::Shelves, vec![shelf]),
+        (Group::Uses, vec![board]),
+        (Group::Questions, vec![ask]),
+        (Group::OtherWork, vec![nets, study]),
+    ];
+    assert_eq!(groups, BTreeMap::from(expected));
+}
 
 #[test]
 fn no_use_is_refused_that_would_bring_its_aim() {

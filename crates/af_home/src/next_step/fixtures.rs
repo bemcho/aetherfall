@@ -1,7 +1,7 @@
 //! The homes and the hints that the tests of more than one file use.
 
 use super::{
-    NextStep, OpenOrder, PurseAim, ShortAim, next_step,
+    HarmedAim, NextStep, OpenOrder, PurseAim, ShortAim, next_step,
     player::{BENCH_1, BENCH_2, assign, research},
 };
 use crate::{
@@ -74,6 +74,15 @@ pub(super) fn lamp_out_with(hearth: i32, guard: i32, purse: Aether60) -> HomeSim
 
 /// The use, for an Aim that lacks `lacks` and gains 1.
 pub(super) fn build(use_id: &str, aim: Aim, lacks: i32) -> NextStep {
+    build_with(use_id, aim, lacks, vec![])
+}
+
+/// `build`, for a use that puts another Aim, missed anyway, further off.
+pub(super) fn build_that_harms(use_id: &str, aim: Aim, lacks: i32, harm: HarmedAim) -> NextStep {
+    build_with(use_id, aim, lacks, vec![harm])
+}
+
+fn build_with(use_id: &str, aim: Aim, lacks: i32, harms: Vec<HarmedAim>) -> NextStep {
     NextStep::BuildUse {
         use_id: use_id.into(),
         price: aether(100),
@@ -82,6 +91,7 @@ pub(super) fn build(use_id: &str, aim: Aim, lacks: i32) -> NextStep {
             lacks,
             gains: 1,
         },
+        harms,
     }
 }
 

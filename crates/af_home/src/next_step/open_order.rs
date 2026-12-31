@@ -2,7 +2,7 @@
 
 use super::{
     Work, WorkEnd,
-    forecast::{HarmedAim, Outlook, PurseAim, outlooks, purse_aim},
+    forecast::{HarmedAim, PurseAim, harmed_aims, purse_aim},
     home_after, home_after_building, state_of,
 };
 use crate::{command::HomeAction, ids::PlotId, ledger::HomeState, shelf, sim::HomeSim};
@@ -77,13 +77,11 @@ fn open_uses(sim: &HomeSim) -> impl Iterator<Item = OpenOrder> {
     let now = state_of(sim);
     sim.buttons().into_iter().filter_map(move |button| {
         let built = home_after_building(sim, &button)?;
-        let outlooks = outlooks(&now, &built, sim.data());
-        let harmed = outlooks.iter().filter(|outlook| outlook.is_harmed());
         Some(OpenOrder::BuildUse {
             use_id: button.use_id,
             price: button.price,
             purse_aim: purse_aim(&built, sim.data()),
-            harms: harmed.map(Outlook::harmed_aim).collect(),
+            harms: harmed_aims(&now, &built, sim.data()),
         })
     })
 }

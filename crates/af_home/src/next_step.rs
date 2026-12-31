@@ -21,7 +21,9 @@ use crate::{
     time::{Day, dusk_of},
 };
 use af_sim::fixed::{Aether60, aether};
-use forecast::{loses_an_aim, most_points_for_short_aims, purse_aim, short_aim_helped};
+use forecast::{
+    harmed_aims, loses_an_aim, most_points_for_short_aims, purse_aim, short_aim_helped,
+};
 use open_order::open_order;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -44,6 +46,8 @@ pub enum NextStep {
         use_id: String,
         price: Aether60,
         reason: ShortAim,
+        /// The Aims, missed with the use and without it, that it puts further off.
+        harms: Vec<HarmedAim>,
     },
     /// No rule names a thing to do, though an order may be `open`. An event can come before
     /// `until`.
@@ -340,6 +344,7 @@ fn use_worth_building(sim: &HomeSim) -> Option<NextStep> {
         }
         Some(NextStep::BuildUse {
             reason: short_aim_helped(&now, &built, sim.data())?,
+            harms: harmed_aims(&now, &built, sim.data()),
             use_id: button.use_id,
             price: button.price,
         })
@@ -656,6 +661,16 @@ mod tests {
         assert!(!matches!(hint, NextStep::PutToWork { .. }), "{hint:?}");
     }
 
+    #[test]
+    fn work_on_the_other_bench_shuts_no_question_out() {
+        // The nets on Bench 2 end on day 38 too late for a question behind them, but Bench 1 is
+        // free for it. 9 dusks of 10, 6 of 15 and the nets bring 240, so research costs the Aim.
+        let sim = with_purse(&question_beside_storm_salt_at(31), aether(560));
+        let question = work_on(&sim, BENCH_1, ask_about_weather()).unwrap();
+        assert_eq!(question.end, WorkEnd::OnDay(38));
+        assert_eq!(next_step(&sim), mend_the_nets(38, PurseAim::Kept));
+    }
+
     fn is_sent_to_ask(sim: &HomeSim) -> bool {
         match next_step(sim) {
             NextStep::PutToWork { work, .. } => work.job.kind() == JobKind::AskQuestion,
@@ -861,15 +876,25 @@ mod tests {
     }
 
     #[test]
-    fn a_measure_that_is_short_anyway_refuses_no_use() {
+    fn a_measure_that_is_short_anyway_refuses_no_use_and_its_fall_is_named() {
         // The Season Board takes 1 Guard, Fallow Trim 1 Hearth.
         let guard_short = lamp_out_with(57, 59, aether(800));
-        let expected = build("PLA-2c.People", Aim::Hearth, 1);
+        let guard_falls = HarmedAim {
+            aim: Aim::Guard,
+            from: 59,
+            to: 58,
+        };
+        let expected = build_that_harms("PLA-2c.People", Aim::Hearth, 1, guard_falls);
         assert_eq!(next_step(&guard_short), expected);
         // With the Season Board built, only Fallow Trim is left.
         let board = build_use("PLA-2c.People");
         let hearth_short = after(&lamp_out_with(55, 60, aether(900)), board);
-        let expected = build("PLA-2c.Planet", Aim::Guard, 1);
+        let hearth_falls = HarmedAim {
+            aim: Aim::Hearth,
+            from: 56,
+            to: 55,
+        };
+        let expected = build_that_harms("PLA-2c.Planet", Aim::Guard, 1, hearth_falls);
         assert_eq!(next_step(&hearth_short), expected);
     }
 
@@ -1118,8 +1143,14 @@ mod tests {
                 assert_ne!(work.end, WorkEnd::AfterTheMonth);
                 assert_work_holds(sim, work);
             }
-            NextStep::BuildUse { use_id, price, .. } => {
+            NextStep::BuildUse {
+                use_id,
+                price,
+                harms,
+                ..
+            } => {
                 let built = after(sim, build_use(use_id));
+                assert_harms(sim, &built, harms);
                 assert_eq!(sim.ledger().aether - built.ledger().aether, *price);
                 assert_keeps_what_is_in_reach(sim, &built);
             }
