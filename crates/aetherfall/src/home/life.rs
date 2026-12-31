@@ -22,6 +22,9 @@ mod tests_bench;
 #[path = "life/tests_give_way.rs"]
 mod tests_give_way;
 #[cfg(test)]
+#[path = "life/tests_places.rs"]
+pub(in crate::home) mod tests_places;
+#[cfg(test)]
 #[path = "life/tests_steps.rs"]
 mod tests_steps;
 #[path = "life/track.rs"]

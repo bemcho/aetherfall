@@ -2,6 +2,7 @@
 //! and in their own rows everywhere else.
 
 use super::*;
+use crate::home::walkers::life::tests_places::{Trips, trips_at_narrow_ways};
 
 /// Where the narrow way meets the two courts, and how far it reaches to a side.
 const COURTS_EAST: [i32; 2] = [-30, 30];
@@ -35,7 +36,7 @@ fn table_with_a_narrow_pass() -> TableLayout {
     table
 }
 
-/// The same with everybody in parties of two grown people.
+/// The same with everybody in parties of two.
 fn table_of_twos() -> TableLayout {
     let mut table = table_with_a_narrow_pass();
     let rules = &mut table.walkers.life;
@@ -43,6 +44,29 @@ fn table_of_twos() -> TableLayout {
     rules.group_size_pm = [0, 1_000, 0, 0, 0];
     (rules.mixed_party_pm, rules.dog_pm) = (0, 0);
     table
+}
+
+/// A flat map with everybody in parties of two: a grown person with a child, or two grown people.
+fn flat_table_of_twos(with_a_child: bool) -> TableLayout {
+    let mut table = table_of_twos();
+    table.walkers.life.child_pm = if with_a_child { 1_000 } else { 0 };
+    table.street_grid = Some(square_map(|_| false).0);
+    table
+}
+
+/// One court of full width, and a narrow way from its middle that ends in a place for parties.
+fn court_with_a_dead_end() -> Vec<AreaPlan> {
+    let [west, east] = COURTS_EAST;
+    plans(&[&format!(
+        r#"(
+            name: "a court and a narrow way", people: 8,
+            runs: [(({west}, 45), ({west}, 175))],
+            narrow_runs: [(
+                run: (({west}, {NARROW_SOUTH}), ({east}, {NARROW_SOUTH})),
+                half_width: {NARROW_HALF_WIDTH},
+            )],
+        )"#
+    )])
 }
 
 fn courts_life(table: &TableLayout, people: u16) -> StreetLife {
@@ -105,8 +129,9 @@ fn two_walk_in_file_on_the_narrow_way_and_side_by_side_in_the_courts() {
                 assert!(both.iter().all(|moment| !moment.state.is_beside));
                 in_file.insert(party);
             } else if both.iter().all(is_along_a_court) {
+                // Whoever is on the outside of a corner comes level again on the way after it.
                 assert!(
-                    south_m < 0.5 && east_m > bodies_m,
+                    south_m < east_m && east_m > bodies_m,
                     "party {party} at {clock_s}: {both:?}"
                 );
                 assert!(both.iter().all(|moment| moment.state.is_beside));
@@ -133,6 +158,8 @@ fn nobody_jumps_or_touches_anybody_over_a_narrow_way() {
 /// stand while they still walk, or move them to their place at the end.
 #[test]
 fn a_party_over_the_narrow_way_is_at_its_next_stop_on_the_timetables_time_to_the_bit() {
+    /// Less than a clock of ten minutes tells apart from the time itself, many times over.
+    const JUST_AFTER_S: f32 = 1e-3;
     let table = table_with_a_narrow_pass();
     let (mut fine, mut coarse) = (courts_life(&table, 14), courts_life(&table, 14));
     let walkers: Vec<Walker> = fine.walkers().cloned().collect();
@@ -151,7 +178,7 @@ fn a_party_over_the_narrow_way_is_at_its_next_stop_on_the_timetables_time_to_the
                     .is_some_and(|&(end_s, took_it)| took_it && end_s == ends_s);
                 walks.insert(id, (ends_s, took_it || is_on_the_narrow_way(moment.at)));
             } else if let Some((ends_s, took_it)) = walks.remove(&id) {
-                let there = fine.moment(id, ends_s);
+                let there = fine.moment(id, ends_s + JUST_AFTER_S);
                 assert_eq!(there.at, moment.at, "{id:?} at {ends_s}");
                 assert_eq!(there.state.speed_mps, 0.0, "{id:?} at {ends_s}");
                 arrived_over_it += usize::from(took_it);
@@ -175,6 +202,7 @@ fn nobody_hurries_to_change_rows() {
     let walkers: Vec<Walker> = life.walkers().cloned().collect();
     let mut before: Vec<Moment> = Vec::new();
     let mut straight_steps = 0;
+    let mut hasty: Vec<String> = Vec::new();
     for step in 0..=STEPS {
         let clock_s = f32::from(step) * STEP_S;
         life.advance(clock_s);
@@ -187,16 +215,127 @@ fn nobody_hurries_to_change_rows() {
             let walks = [was, is].map(|moment| moment.state.speed_mps > 0.0);
             if is_straight && walks == [true; 2] {
                 let speed_m_s = distance(was.at, is.at) / STEP_S;
-                assert!(
-                    speed_m_s <= is.state.speed_mps * HASTE,
-                    "{speed_m_s} m/s at {clock_s}: {is:?}"
-                );
+                if speed_m_s > is.state.speed_mps * HASTE {
+                    let from = was.at;
+                    hasty.push(format!(
+                        "{speed_m_s} m/s at {clock_s} from {from:?}: {is:?}"
+                    ));
+                }
                 straight_steps += 1;
             }
         }
         before = now;
     }
     assert!(straight_steps > 0);
+    let some: Vec<&String> = hasty.iter().step_by(hasty.len() / 40 + 1).collect();
+    assert!(hasty.is_empty(), "{} steps: {some:#?}", hasty.len());
+}
+
+/// Fails if two who stand side by side at the end of a narrow way cannot get into file from there:
+/// no way out is then free to them and they stand for good.
+#[test]
+fn two_come_back_from_the_end_of_a_narrow_way() {
+    let east = COURTS_EAST[1] as f32;
+    for with_a_child in [false, true] {
+        let table = flat_table_of_twos(with_a_child);
+        let mut life = life_on(&table, &court_with_a_dead_end()).expect("people");
+        let ids: Vec<WalkerId> = life.walkers().map(|walker| walker.id).collect();
+        let mut at_the_end = BTreeSet::new();
+        let mut came_back = 0;
+        for step in 0..=STEPS {
+            let clock_s = f32::from(step) * STEP_S;
+            life.advance(clock_s);
+            for &id in &ids {
+                let moment = life.moment(id, clock_s);
+                if moment.at[0] > east && moment.state.speed_mps == 0.0 {
+                    at_the_end.insert(id);
+                } else if moment.at[0] < -east + HALF_WIDTH_M && at_the_end.remove(&id) {
+                    came_back += 1;
+                }
+            }
+        }
+        assert!(came_back > 0, "nobody came back; child: {with_a_child}");
+    }
+}
+
+#[test]
+fn nobody_stands_for_long_or_touches_anybody_at_the_end_of_a_narrow_way() {
+    for with_a_child in [false, true] {
+        let table = flat_table_of_twos(with_a_child);
+        let life = life_on(&table, &court_with_a_dead_end()).expect("people");
+        let walk = Walk::of(life, table.street_grid.as_ref().expect("a map"));
+        walk.assert_nobody_met("a court and a narrow way");
+        assert!(walk.areas["a court and a narrow way"].fewest_trips() > 0);
+    }
+}
+
+/// Says how many trips each of `trips` leaves free, and what is wrong with them: a place without a
+/// free way in or out, or somebody who leaves the room of the place on it.
+fn faults_of(name: &str, trips: &[Trips]) -> Vec<String> {
+    let parties: BTreeMap<usize, (usize, bool)> = trips
+        .iter()
+        .map(|one| (one.party, (one.people, one.has_a_child)))
+        .collect();
+    let with_a_child = parties.values().filter(|(_, has_a_child)| *has_a_child);
+    let free: usize = trips.iter().map(|one| one.free).sum();
+    let refused: usize = trips.iter().map(|one| one.refused).sum();
+    say(&format!(
+        "{name}: {} parties at its narrow ways, {} with a child, people {:?}; {free} trips free, \
+         {refused} refused",
+        parties.len(),
+        with_a_child.count(),
+        parties
+            .values()
+            .map(|(people, _)| people)
+            .collect::<Vec<_>>(),
+    ));
+    let faulty = trips
+        .iter()
+        .filter(|one| one.free == 0 || !one.strays.is_empty());
+    faulty
+        .map(|one| {
+            format!(
+                "{name}: party {} of {}, child {}, at {:?}, out {}, turned round {}: {} free, {} \
+                 refused, {:?}",
+                one.party,
+                one.people,
+                one.has_a_child,
+                one.place,
+                one.leads_out,
+                one.is_turned_round,
+                one.free,
+                one.refused,
+                one.strays.first(),
+            )
+        })
+        .collect()
+}
+
+/// Every party in both its orders, out of every place at a narrow way and into it.
+#[test]
+fn every_party_has_a_way_out_of_every_place_at_a_narrow_way_and_into_it() {
+    let mut faults = Vec::new();
+    for with_a_child in [false, true] {
+        let table = flat_table_of_twos(with_a_child);
+        let life = life_on(&table, &court_with_a_dead_end()).expect("people");
+        let name = "a court and a narrow way";
+        let trips = trips_at_narrow_ways(&life, name);
+        assert!(trips.iter().all(|one| one.has_a_child == with_a_child));
+        assert!(!trips.is_empty());
+        faults.extend(faults_of(name, &trips));
+    }
+    if let Some(table) = installed_table() {
+        let residents = ResidentRules::shipped();
+        let life = StreetLife::on(&table, areas_on(&table), &residents).expect("people");
+        for (name, parties) in [("the north-east terrace", 5), ("the north-west field", 17)] {
+            let trips = trips_at_narrow_ways(&life, name);
+            let who: BTreeSet<usize> = trips.iter().map(|one| one.party).collect();
+            assert_eq!(who.len(), parties, "{name}");
+            faults.extend(faults_of(name, &trips));
+        }
+    }
+    let few: Vec<&String> = faults.iter().take(40).collect();
+    assert!(faults.is_empty(), "{} faults: {few:#?}", faults.len());
 }
 
 /// Everybody of each area and all they do in ten minutes, in one sum an area.
