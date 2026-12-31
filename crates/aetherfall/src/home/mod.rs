@@ -64,6 +64,7 @@ mod art {
 pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 mod bench;
+mod cache_file;
 pub mod cards;
 mod city_scale;
 pub mod covenant_scene;
