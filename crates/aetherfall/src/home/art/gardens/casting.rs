@@ -53,6 +53,9 @@ const SPREAD: f32 = 1.0 / 6.0;
 const NEAREST_LIMIT_M: f32 = REACH_M * (1.0 - SPREAD);
 /// Leave room for rounding when placing a chunk's box and its individual roots in the world.
 const ROOT_MARGIN_M: f32 = 0.02;
+/// Check the whole chunk again after this much motion from its last full scan.
+const RESAMPLE_M: f32 = 2.0;
+const WATCH_M: f32 = RESAMPLE_M + ROOT_MARGIN_M;
 /// How long the sun's shadow maps take to fill, and to empty: the shadow on the ground. It is time
 /// and not way: in a fast zoom ten metres are three pictures.
 const MAP_FADE: Duration = Duration::from_millis(450);
@@ -87,9 +90,24 @@ impl Default for ThrowsNoShadow {
     }
 }
 
-/// On a chunk that could have plants within reach when it was last looked into.
+/// A fixed plant's distance to the nearest camera can change by at most the
+/// largest camera displacement. Keep both sides of the cutoff for reversals.
 #[derive(Component)]
-pub(super) struct NearTheCamera;
+pub(super) struct NearTheCamera {
+    eyes: Vec<Vec3>,
+    boundary: Vec<Entity>,
+}
+
+impl NearTheCamera {
+    fn covers(&self, eyes: &[Vec3]) -> bool {
+        self.eyes.len() == eyes.len()
+            && self
+                .eyes
+                .iter()
+                .zip(eyes)
+                .all(|(from, &now)| from.distance_squared(now) < RESAMPLE_M * RESAMPLE_M)
+    }
+}
 
 /// On a plant whose shadow is on its way in or out.
 #[derive(Component)]
@@ -373,7 +391,7 @@ type ChunkSeen = (
     Entity,
     Ref<'static, GlobalTransform>,
     Ref<'static, Children>,
-    Has<NearTheCamera>,
+    Option<&'static NearTheCamera>,
     Ref<'static, GardenChunk>,
 );
 
@@ -391,29 +409,36 @@ pub(super) fn cast_only_near_the_camera(
     let (eyes, previous) = sight.cameras.sample();
     // A camera that has only just opened has shown nothing that a shadow could pop against.
     let first_look = !sight.opened.is_empty();
-    let same_eyes = !first_look && previous == eyes;
-    for (chunk, middle, chunk_plants, was_near, planted) in &chunks {
+    for (chunk, middle, chunk_plants, nearby, planted) in &chunks {
         // Plants are fixed in their chunk. Fades still advance in the second loop.
-        if same_eyes && !middle.is_changed() && !chunk_plants.is_changed() && !planted.is_added() {
+        let unchanged = !first_look
+            && !middle.is_changed()
+            && !chunk_plants.is_changed()
+            && !planted.is_added();
+        if unchanged && previous == eyes {
             continue;
         }
         let is_near = chunk_is_near(&planted, &middle, eyes);
-        if !(is_near || was_near) {
+        if !is_near && nearby.is_none() {
             continue;
         }
-        if is_near && !was_near {
-            dresser.commands.entity(chunk).insert(NearTheCamera);
-        } else if !is_near {
-            dresser.commands.entity(chunk).remove::<NearTheCamera>();
-        }
-        for &plant in &*chunk_plants {
+        let cached = nearby.filter(|sample| is_near && unchanged && sample.covers(eyes));
+        let candidates: &[Entity] = cached.map_or(&chunk_plants, |sample| &sample.boundary);
+        let mut boundary = Vec::new();
+        for &plant in candidates {
             let Ok(plant) = plants.get(plant) else {
                 continue;
             };
+            // A fade can finish before the next full scan. Remember that plant
+            // too, so another crossing can start a new fade immediately.
+            let gap = shadow_gap_m(plant.stands.translation(), eyes);
+            if cached.is_none() && is_near && gap.abs() <= WATCH_M {
+                boundary.push(plant.entity);
+            }
             if plant.fade.is_some() {
                 continue;
             }
-            let wanted = shadow_wanted(plant.stands.translation(), eyes);
+            let wanted = shadow_wanted(gap);
             if wanted == plant.done() {
                 continue;
             }
@@ -423,9 +448,17 @@ pub(super) fn cast_only_near_the_camera(
                 take_a_step(&plant, wanted, time.delta(), &mut twins, &mut dresser);
             }
         }
+        if !is_near {
+            dresser.commands.entity(chunk).remove::<NearTheCamera>();
+        } else if cached.is_none() {
+            dresser.commands.entity(chunk).insert(NearTheCamera {
+                eyes: eyes.to_vec(),
+                boundary,
+            });
+        }
     }
     for plant in fading.iter().filter_map(|plant| plants.get(plant).ok()) {
-        let wanted = shadow_wanted(plant.stands.translation(), eyes);
+        let wanted = shadow_wanted(shadow_gap_m(plant.stands.translation(), eyes));
         if first_look {
             dresser.settle(&plant, wanted);
         } else {
@@ -502,23 +535,24 @@ fn chunk_is_near(chunk: &GardenChunk, middle: &GlobalTransform, eyes: &[Vec3]) -
     })
 }
 
-/// The way in that the shadow of a plant at `at` is to have: all of it or none.
-fn shadow_wanted(at: Vec3, eyes: &[Vec3]) -> Duration {
-    if casts_a_shadow(at, eyes) {
-        FADE
-    } else {
-        Duration::ZERO
-    }
+fn shadow_wanted(gap_m: f32) -> Duration {
+    if gap_m <= 0.0 { FADE } else { Duration::ZERO }
 }
 
-fn casts_a_shadow(at: Vec3, eyes: &[Vec3]) -> bool {
-    // Only the last ten metres need the position-dependent sine and remainder. Keep
-    // the same rounded distance and inclusive comparison at each plant's boundary.
+/// Signed distance beyond the shadow cutoff. Outside the watched band a
+/// conservative bound suffices and avoids the position-dependent sine.
+fn shadow_gap_m(at: Vec3, eyes: &[Vec3]) -> f32 {
     let nearest = eyes
         .iter()
         .map(|eye| eye.distance(at))
         .fold(f32::INFINITY, f32::min);
-    nearest <= NEAREST_LIMIT_M || (nearest <= REACH_M && nearest <= limit_m(at))
+    if nearest < NEAREST_LIMIT_M - WATCH_M {
+        nearest - NEAREST_LIMIT_M
+    } else if nearest > REACH_M + WATCH_M {
+        nearest - REACH_M
+    } else {
+        nearest - limit_m(at)
+    }
 }
 
 /// How near the camera must be to a plant that stands at `at`. It hangs on the place alone, so all
@@ -794,7 +828,97 @@ mod tests {
     }
 
     #[test]
+    fn small_steps_and_reversals_match_every_plants_exact_limit() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        let places: Vec<_> = (0..1024)
+            .map(|i| {
+                Vec3::new(
+                    (i % 32) as f32 * 2.0 - 31.0,
+                    (i % 7) as f32,
+                    (i / 32) as f32 * 2.0 - 31.0,
+                )
+            })
+            .collect();
+        let plants = chunk_of(&mut scene.world, Vec3::ZERO, &places);
+        let chunk = scene.world.get::<ChildOf>(plants[0]).unwrap().parent();
+        let mut checked = 0;
+        let mut all = 0;
+        for step in (0..160).chain((0..160).rev()) {
+            let eye = Vec3::new(37.0 + step as f32 * 0.125, 3.0, 7.0);
+            scene.look_from(eye);
+            scene.frame(Duration::from_millis(32));
+            let sample = scene.world.get::<NearTheCamera>(chunk).unwrap();
+            checked += if sample.eyes == [eye] {
+                plants.len()
+            } else {
+                sample.boundary.len()
+            };
+            all += plants.len();
+            for (&plant, &at) in plants.iter().zip(&places) {
+                let casts = scene.world.get::<NotShadowCaster>(plant).is_none();
+                assert_eq!(casts, eye.distance(at) <= limit_m(at), "{at} from {eye}");
+            }
+        }
+        assert!(checked < all / 4, "checked {checked} out of {all}");
+    }
+
+    #[test]
+    fn a_new_child_and_another_camera_invalidate_a_nearby_sample() {
+        let mut scene = Scene::seen_from(Vec3::ZERO);
+        let root = Vec3::X * 62.0;
+        let plants = chunk_of(&mut scene.world, Vec3::ZERO, &[Vec3::ZERO, root]);
+        let chunk = scene.world.get::<ChildOf>(plants[0]).unwrap().parent();
+        scene.frame(FADE);
+        let new = scene
+            .world
+            .spawn((
+                ChildOf(chunk),
+                Mesh3d::default(),
+                ThrowsNoShadow::default(),
+                GlobalTransform::IDENTITY,
+            ))
+            .id();
+        scene.frame(FADE);
+        assert!(scene.world.get::<NotShadowCaster>(new).is_none());
+        let second = camera_at(&mut scene.world, root);
+        scene.frame(FADE);
+        assert!(scene.world.get::<NotShadowCaster>(plants[1]).is_none());
+        move_to(&mut scene.world, second, FAR_AWAY);
+        scene.frame(FADE);
+        assert!(scene.world.get::<NotShadowCaster>(plants[1]).is_some());
+        scene.world.despawn(second);
+        scene.frame(FADE);
+        assert_eq!(
+            scene.world.get::<NearTheCamera>(chunk).unwrap().eyes,
+            [Vec3::ZERO]
+        );
+    }
+
+    #[test]
+    fn a_fade_that_finishes_after_a_full_scan_can_immediately_reverse() {
+        let mut scene = Scene::seen_from(Vec3::X * (REACH_M - 0.25));
+        let chunk = scene.world.get::<ChildOf>(scene.tree).unwrap().parent();
+        // Keep the chunk near on both sides of this tree's cutoff.
+        scene.world.get_mut::<GardenChunk>(chunk).unwrap().roots =
+            Aabb::from_min_max(Vec3::ZERO, Vec3::X * 5.0);
+        scene.look_from(Vec3::X * (REACH_M + 0.25));
+        scene.frame(HALF_THE_PAINT);
+        assert!(scene.world.get::<ShadowFade>(scene.tree).is_some());
+        scene
+            .world
+            .get_mut::<GlobalTransform>(chunk)
+            .unwrap()
+            .set_changed();
+        scene.frame(FADE);
+        assert_eq!(scene.shows(scene.tree), NO_SHADOW);
+        scene.look_from(Vec3::X * REACH_M);
+        scene.frame(HALF_THE_MAP);
+        assert_eq!(scene.shows(scene.tree), on_its_way(24));
+    }
+
+    #[test]
     fn shadow_shortcuts_agree_with_the_exact_cutoff_at_each_boundary() {
+        let casts_a_shadow = |at, eyes: &[Vec3]| shadow_wanted(shadow_gap_m(at, eyes)) == FADE;
         for i in -512..512 {
             let at = Vec3::new(i as f32 * 0.37, 0.0, i as f32 * 0.91);
             let limit = limit_m(at);
