@@ -965,6 +965,41 @@ offer_clean_up() {
     offer_build_leftovers
 }
 
+# ---- The menu of applications ----
+
+# A text in a .desktop file, where \ begins an escape.
+desktop_text() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g'
+}
+
+# One word of a command in a .desktop file: in quotes, and there % begins a code.
+desktop_word() {
+    desktop_text "\"$(printf '%s' "$1" | sed 's/["`$\\]/\\&/g; s/%/%%/g')\""
+}
+
+app_menu_entry() {
+    cat << EOF
+[Desktop Entry]
+Type=Application
+Name=Aetherfall
+Exec=sh $(desktop_word "$checkout/aether.sh")
+Icon=$(desktop_text "$checkout/assets/icon/aetherfall.svg")
+StartupWMClass=aetherfall
+Categories=Game;StrategyGame;
+EOF
+}
+
+# A taskbar on Wayland also takes the icon from here: it looks for a file named like the window.
+add_to_the_app_menu() {
+    [ "$system" = Linux ] || return 0
+    menu=${data%/*}/applications
+    if mkdir -p "$menu" && app_menu_entry > "$menu/aetherfall.desktop"; then
+        say_done 'Aetherfall is in the menu of applications.'
+    else
+        warn "$menu/aetherfall.desktop could not be written, so the taskbar may show the game without its icon."
+    fi
+}
+
 # ---- Starting ----
 
 quoted() {
@@ -991,6 +1026,7 @@ install_in_checkout() {
     require_the_same_city
     build_game
     require_the_same_city
+    add_to_the_app_menu
     offer_clean_up
     offer_to_start
 }

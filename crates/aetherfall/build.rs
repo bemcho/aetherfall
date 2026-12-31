@@ -7,12 +7,13 @@ use std::process::Command;
 
 /// What the program is compiled from, seen from the workspace. An edit elsewhere, such as in a
 /// model that is read at start, leaves the program as it is and does not mark it.
-const INPUTS: [&str; 10] = [
+const INPUTS: [&str; 11] = [
     ".cargo",
     "Cargo.lock",
     "Cargo.toml",
     "assets/audio",
     "assets/fonts",
+    "assets/icon",
     "assets/shaders",
     "crates",
     "data",

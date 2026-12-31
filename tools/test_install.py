@@ -1483,6 +1483,53 @@ class Colours(Installation):
         self.assert_plain(self.install_without_terminal().output)
 
 
+class TheMenuOfApplications(Installation):
+    """On Linux the game gets a .desktop file, which also gives its window an icon."""
+
+    def setUp(self):
+        super().setUp()
+        self.entry = self.data.parent / "applications/aetherfall.desktop"
+
+    def lines(self):
+        return dict(line.split("=", 1) for line in self.entry.read_text().splitlines()[1:])
+
+    def test_the_entry_starts_this_copy_and_names_its_icon(self):
+        self.assert_done(self.install())
+        lines = self.lines()
+        self.assertEqual(lines["Exec"], f'sh "{self.checkout}/aether.sh"')
+        self.assertEqual(lines["Icon"], f"{self.checkout}/assets/icon/aetherfall.svg")
+
+    def test_the_entry_is_named_like_the_games_window(self):
+        source = (ROOT / "crates/aetherfall/src/lib.rs").read_text()
+        self.assertIn(f'pub const GAME_ID: &str = "{self.entry.stem}";', source)
+
+    def test_signs_with_a_meaning_in_the_entry_are_escaped(self):
+        checkout = self.checkout.rename(self.scratch / 'the "$5" 100% game')
+        self.environment["TEMPLATE"] = str(checkout)
+        self.assert_done(self.install(script=checkout / "install.sh"))
+        self.assertEqual(self.lines()["Exec"],
+                         rf'sh "{self.scratch}/the \\"\\$5\\" 100%% game/aether.sh"')
+
+    @unittest.skipUnless(shutil.which("desktop-file-validate"), "needs desktop-file-validate")
+    def test_the_desktops_own_checker_accepts_the_entry(self):
+        self.assert_done(self.install())
+        check = subprocess.run(["desktop-file-validate", self.entry], capture_output=True, text=True)
+        self.assertEqual((check.returncode, check.stdout), (0, ""))
+
+    def test_an_entry_that_cannot_be_written_does_not_stop_the_installation(self):
+        self.entry.parent.parent.mkdir(parents=True, exist_ok=True)
+        self.entry.parent.write_text("a file in the way")
+        run = self.install()
+        self.assert_done(run)
+        self.assertIn("aetherfall.desktop could not be written", run.output)
+        self.assertIn("Aetherfall is ready", run.output)
+
+    def test_a_mac_gets_no_entry(self):
+        self.environment |= {"FAKE_SYSTEM": "Darwin", "FAKE_MACHINE": "arm64"}
+        self.assert_done(self.install())
+        self.assertFalse(list(self.home.rglob("*.desktop")))
+
+
 class TheRepositorysList(unittest.TestCase):
     """The list that ships, against the release that the game pins."""
 
