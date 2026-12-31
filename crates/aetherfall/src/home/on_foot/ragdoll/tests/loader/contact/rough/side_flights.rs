@@ -6,7 +6,7 @@ use crate::home::on_foot::walker::yaw_of;
 mod by_the_lanterns;
 
 /// One sloping stretch of the railing, along the top of its kerb, in city units over the root.
-struct Rail {
+pub(super) struct Rail {
     name: &'static str,
     low: Vec3,
     high: Vec3,
@@ -24,7 +24,7 @@ const fn rail(name: &'static str, low: [f32; 3], high: [f32; 3], steps: Vec2) ->
 }
 
 #[rustfmt::skip]
-const RAILS: [Rail; 34] = [
+pub(super) const RAILS: [Rail; 34] = [
     rail("1-1", [-106., 17.96, 66.3], [-90., 22.91, 66.3], Vec2::Y),
     rail("3-1", [-70., 31.48, 66.3], [-54., 36.43, 66.3], Vec2::Y),
     rail("4-0", [-106., 17.96, 71.5], [-90., 22.91, 71.5], Vec2::NEG_Y),
@@ -63,7 +63,7 @@ const RAILS: [Rail; 34] = [
 
 /// From the middle of the railing to the middle of who walks beside it. The body and half a post
 /// are 1.12 wide together.
-const BESIDE: f32 = 1.25;
+pub(super) const BESIDE: f32 = 1.25;
 
 /// The same where a run begins.
 const RUN_UP: f32 = 3.5;
@@ -115,7 +115,7 @@ const HANGS: [Shares<'static>; 1] = [("31-0", &[0.25], &[])];
 
 impl Rail {
     /// A place `share` of the way up, `beside` city units from the railing, over the steps.
-    fn place(&self, share: f32, beside: f32) -> Vec3 {
+    pub(super) fn place(&self, share: f32, beside: f32) -> Vec3 {
         self.low.lerp(self.high, share) + self.steps.extend(0.).xzy() * beside + Vec3::Y * ROOT
     }
 

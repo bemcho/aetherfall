@@ -1,14 +1,17 @@
 //! Owner, 31/12/2026: over an obstacle below the chest the surveyor goes in one movement and never
 //! hangs from it by the hands. Every such rail and low wall that a walk through the installed city
 //! can reach, from standing, walking and running.
-use super::{side_flights::OnTheStairs, *};
+use super::{
+    side_flights::{BESIDE, OnTheStairs, RAILS},
+    *,
+};
 use crate::home::on_foot::walker::yaw_of;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Places to stand are tried this far apart, in city units.
-const APART: f32 = 3.;
+const APART: f32 = 2.;
 /// One of them is walked to in this many strides.
-const STRIDES: u16 = 6;
+const STRIDES: u16 = 5;
 /// An obstacle is tried once in a stretch this long, in city units.
 const STRETCH: f32 = 9.;
 /// A tile of the walk through the city, so that it reads each cell of stone only a few times.
@@ -63,14 +66,23 @@ fn tile_of(feet: Vec3) -> (i32, i32) {
     (east, south)
 }
 
-/// Everywhere a walk from the side stairs leads to, a tile of the city at a time.
+/// The compass square, over its paving.
+const SQUARE: Vec3 = Vec3::new(0., ROOT + 37., 60.);
+
+/// Everywhere a walk from these places leads to, a tile of the city at a time.
 fn walked_places(city: &mut OnTheStairs, visit: &mut impl FnMut(&Stone, Vec3)) -> usize {
-    let start = city
-        .standing_at(Vec3::new(-99.6, ROOT + 18., 74.), Vec2::X)
-        .feet;
-    let mut seen = BTreeSet::from([spot_of(start)]);
-    let mut waiting = BTreeMap::from([(tile_of(start), vec![start])]);
-    let mut last = tile_of(start);
+    let starts: Vec<Vec3> = RAILS
+        .iter()
+        .map(|rail| rail.place(0.5, BESIDE))
+        .chain([ROCK, RAIL, COURT, SQUARE])
+        .map(|place| city.standing_at(place, Vec2::X).feet)
+        .collect();
+    let mut seen: BTreeSet<Spot> = starts.iter().copied().map(spot_of).collect();
+    let mut last = tile_of(starts[0]);
+    let mut waiting: BTreeMap<_, Vec<Vec3>> = BTreeMap::new();
+    for start in starts {
+        waiting.entry(tile_of(start)).or_default().push(start);
+    }
     // The nearest tile next, so that the stone round it is still held.
     while let Some(tile) = waiting
         .keys()
