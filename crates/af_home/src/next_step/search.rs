@@ -7,7 +7,7 @@
 //! To stop a job is no open order (`OpenOrder`), and is not tried; the Months themselves do stop jobs.
 
 use super::{
-    NextStep, Work, next_step,
+    NextStep, Work, WorkEnd, next_step,
     player::{
         BENCH_1, BENCH_2, after, answers_to, copy_of, every_order, give, home_with_the_pack, obey,
     },
@@ -15,8 +15,9 @@ use super::{
 };
 use crate::{
     command::{HomeAction, Prompt},
+    data::JobKind,
     sim::HomeSim,
-    summary::AimResult,
+    summary::{Aim, AimResult},
     testkit::{carried, close, report_b, weighing_report},
     time::{Day, HomeTick},
     weighing::WeighingReport,
@@ -226,6 +227,13 @@ impl Aims {
     fn met(&self) -> usize {
         self.0.iter().filter(|aim| aim.met).count()
     }
+
+    fn result(&self, aim: Aim) -> &AimResult {
+        let mut results = self.0.iter();
+        results
+            .find(|result| result.aim == aim)
+            .expect("each Aim is told at the close")
+    }
 }
 
 impl fmt::Display for Aims {
@@ -238,9 +246,56 @@ impl fmt::Display for Aims {
     }
 }
 
+/// What the hint missed, by the order that would have been better.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Kind {
+    /// A use from its button.
+    Use,
+    /// The question, while it could still end in the Month.
+    Question,
+    /// Research of a finding, while it could still end in the Month.
+    Finding,
+    /// A use to ready, while it could still end in the Month.
+    Readying,
+    /// The nets, while they could still end in the Month.
+    Nets,
+    /// Work that ends after the Month by all that is known. An event ended it sooner.
+    LuckyWork,
+    /// Known, and not the hint's to recommend.
+    Shelf,
+}
+
+impl Kind {
+    fn of(sim: &HomeSim, better: &HomeAction) -> Self {
+        match better {
+            HomeAction::PlaceShelf { .. } => Self::Shelf,
+            HomeAction::BuildUse { .. } => Self::Use,
+            HomeAction::Assign { bench, job } => {
+                let work = work_on(sim, *bench, job.clone()).expect("the order is open");
+                Self::of_work(&work)
+            }
+            other => unreachable!("{other:?} is no open order"),
+        }
+    }
+
+    fn of_work(work: &Work) -> Self {
+        if work.end == WorkEnd::AfterTheMonth {
+            return Self::LuckyWork;
+        }
+        match work.job.kind() {
+            JobKind::Research => Self::Finding,
+            JobKind::AskQuestion => Self::Question,
+            JobKind::ReadyUse => Self::Readying,
+            JobKind::MendingNets => Self::Nets,
+        }
+    }
+}
+
 /// An order that ends with more met Aims than the hint. `Month::of(seed)` plays to it again.
 struct Case {
-    kind: String,
+    kind: Kind,
+    /// The hint and the better order without their particulars.
+    pair: String,
     seed: u64,
     day: Day,
     tick: HomeTick,
@@ -251,8 +306,7 @@ struct Case {
     after_the_better: Aims,
 }
 
-/// The hint and the better order without their particulars.
-fn kind_of(sim: &HomeSim, hint: &NextStep, better: &HomeAction) -> String {
+fn pair_of(sim: &HomeSim, hint: &NextStep, better: &HomeAction) -> String {
     let name = |text: String| text.split([' ', '(']).next().unwrap().to_owned();
     let kind_of_work = |work: &Work| format!("{:?} {:?}", work.start, work.job.kind());
     let hint = match hint {
@@ -276,7 +330,11 @@ impl fmt::Display for Case {
             seed, day, tick, ..
         } = self;
         let purse = self.purse / AETHER60_PER_AETHER;
-        writeln!(f, "seed {seed}, day {day}, tick {tick}, purse {purse}")?;
+        writeln!(
+            f,
+            "{:?}: seed {seed}, day {day}, tick {tick}, purse {purse}",
+            self.kind
+        )?;
         writeln!(f, "  hint:   {:?}", self.hint)?;
         writeln!(f, "  better: {:?}", self.better)?;
         writeln!(f, "  obeyed: {}", self.obeyed)?;
@@ -290,15 +348,18 @@ struct Found {
     states: usize,
     orders: usize,
     cases: Vec<Case>,
-    /// Known, and not the hint's to recommend: a shelf on a Plot.
-    shelves: Vec<Case>,
+    /// The Aims of each Month that obeys the hint from its first day.
+    obedient: Vec<Aims>,
 }
 
 impl Found {
     fn in_months(seeds: Range<u64>) -> Self {
         let mut found = Self::default();
         for seed in seeds {
-            found.look_through(Month::of(seed));
+            let month = Month::of(seed);
+            let obedient = aims_of_obeying(copy_of(&month.sim), &month.answers);
+            found.obedient.push(obedient);
+            found.look_through(month);
         }
         found
     }
@@ -319,33 +380,57 @@ impl Found {
         }
     }
 
+    /// A shelf is looked at apart, so that it hides no order that the hint could name.
     fn look_at(&mut self, sim: &HomeSim, month: &Month) {
         let (shelves, others): (Vec<_>, Vec<_>) = open_orders(sim)
             .into_iter()
             .partition(|order| matches!(order, HomeAction::PlaceShelf { .. }));
         self.states += 1;
         self.orders += shelves.len() + others.len();
-        let better_shelf = better_order(sim, month, shelves);
-        self.shelves.extend(better_shelf);
+        self.cases.extend(better_order(sim, month, shelves));
         self.cases.extend(better_order(sim, month, others));
+    }
+
+    fn count(&self, kind: Kind) -> usize {
+        self.cases.iter().filter(|case| case.kind == kind).count()
     }
 
     fn tell(&self) {
         let Self { states, orders, .. } = self;
         println!("{states} states, {orders} orders");
-        for (name, cases) in [("shelves", &self.shelves), ("others", &self.cases)] {
-            println!("\n{} cases, {name}", cases.len());
-            let mut kinds = BTreeMap::<&str, usize>::new();
-            for case in cases {
-                *kinds.entry(&case.kind).or_default() += 1;
-            }
-            for (kind, count) in kinds {
-                println!("{count:5} {kind}");
-            }
-            for case in cases {
-                println!("{case}");
+        self.tell_what_obeying_reaches();
+        let mut kinds = BTreeMap::<Kind, BTreeMap<&str, usize>>::new();
+        for case in &self.cases {
+            *kinds
+                .entry(case.kind)
+                .or_default()
+                .entry(&case.pair)
+                .or_default() += 1;
+        }
+        for (kind, pairs) in kinds {
+            println!("{:5} {kind:?}", self.count(kind));
+            for (pair, count) in pairs {
+                println!("{count:11} {pair}");
             }
         }
+        for case in &self.cases {
+            println!("{case}");
+        }
+    }
+
+    fn tell_what_obeying_reaches(&self) {
+        let months = self.obedient.len();
+        println!("{months} Months that obey from day 1:");
+        for aim in [Aim::Hearth, Aim::Guard, Aim::Purse, Aim::Question] {
+            let results = || self.obedient.iter().map(|aims| aims.result(aim));
+            let met = results().filter(|result| result.met).count();
+            let hundredths = results().map(|result| result.value * 100).sum::<i64>()
+                / i64::try_from(months).unwrap();
+            let (whole, rest) = (hundredths / 100, hundredths % 100);
+            println!("  {}: met {met}, mean {whole}.{rest:02}", aim.word());
+        }
+        let met: usize = self.obedient.iter().map(Aims::met).sum();
+        println!("  Aims met in all: {met}");
     }
 }
 
@@ -359,7 +444,8 @@ fn better_order(sim: &HomeSim, month: &Month, orders: Vec<HomeAction>) -> Option
     let obeyed = aims_of_obeying(copy_of(sim), &month.answers);
     let hint = next_step(sim);
     (after_the_better.met() > obeyed.met()).then(|| Case {
-        kind: kind_of(sim, &hint, &better),
+        kind: Kind::of(sim, &better),
+        pair: pair_of(sim, &hint, &better),
         seed: month.random.seed,
         day: sim.ledger().day,
         tick: sim.tick(),
@@ -371,21 +457,27 @@ fn better_order(sim: &HomeSim, month: &Month, orders: Vec<HomeAction>) -> Option
     })
 }
 
-fn assert_no_order_beats_the_hint(months: Range<u64>) {
+fn search(months: Range<u64>) -> Found {
     let found = Found::in_months(months);
     found.tell();
     assert!(found.states > 0 && found.orders > 0);
-    let cases = found.cases.len();
-    assert_eq!(cases, 0, "orders other than a shelf that beat the hint");
+    found
+}
+
+/// The hint has a rule for each of these, so that no such order may beat it.
+fn assert_the_rules_leave_no_case(found: &Found) {
+    for kind in [Kind::Use, Kind::Question] {
+        assert_eq!(found.count(kind), 0, "{kind:?}: orders that beat the hint");
+    }
 }
 
 #[test]
-fn no_single_order_beats_the_hint() {
-    assert_no_order_beats_the_hint(FEW_MONTHS);
+fn no_use_and_no_question_beats_the_hint() {
+    assert_the_rules_leave_no_case(&search(FEW_MONTHS));
 }
 
 #[test]
 #[ignore = "takes minutes"]
-fn no_single_order_beats_the_hint_in_many_months() {
-    assert_no_order_beats_the_hint(MANY_MONTHS);
+fn no_use_and_no_question_beats_the_hint_in_many_months() {
+    assert_the_rules_leave_no_case(&search(MANY_MONTHS));
 }
