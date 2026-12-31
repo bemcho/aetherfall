@@ -370,6 +370,7 @@ mod measured_order {
 
     thread_local! {
         pub(super) static ORDER: Cell<Order> = const { Cell::new(Order::Hall) };
+        pub(super) static QUIET_AS_TENDER: Cell<bool> = const { Cell::new(false) };
     }
 
     pub(super) fn research<'a>(sim: &HomeSim, open: &'a [Work]) -> Option<&'a Work> {

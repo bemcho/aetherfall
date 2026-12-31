@@ -80,13 +80,10 @@ impl Answers {
     fn settle(&self, sim: &HomeSim, card: &Prompt) -> HomeAction {
         let mut answers = answers_to(sim, card, &self.battle);
         let at = match card {
-            Prompt::Tender => {
-                measured::best(sim, &crate::tender::options(&state_of(sim), sim.data()))
+            Prompt::Tender => self.tender % answers.len(),
+            Prompt::QuietSay { .. } if super::measured_order::QUIET_AS_TENDER.get() => {
+                self.tender % answers.len()
             }
-            Prompt::QuietSay { .. } => measured::best(
-                sim,
-                &crate::covenant::quiet_options(&state_of(sim), sim.data()),
-            ),
             // It costs neither Aether nor a Bench, so a fuller purse does not answer differently.
             Prompt::Event { .. } => answers.len() - 1,
             _ => 0,
@@ -516,54 +513,46 @@ fn no_use_and_no_question_beats_the_hint_in_many_months() {
 
 mod measured {
     use super::{super::measured_order::*, *};
-    use crate::{next_step::forecast::measure_at_the_close, tender::TenderOption};
-    use af_cards::use_row::Measure;
 
-    /// The use that meets the most Aims, and of those the one that leaves them least short.
-    pub(super) fn best(sim: &HomeSim, options: &[TenderOption]) -> usize {
-        let score = |option: &TenderOption| {
-            let aims = [
-                (Measure::Hearth, sim.data().aims.hearth),
-                (Measure::Guard, sim.data().aims.guard),
-            ];
-            let left = aims.map(|(measure, target)| {
-                let moves = option.effect.measures.iter();
-                let by: i32 = moves
-                    .filter(|(of, _)| *of == measure)
-                    .map(|(_, by)| by)
-                    .sum();
-                measure_at_the_close(&state_of(sim), sim.data(), measure) + by - target
-            });
-            let met = left.iter().filter(|over| **over >= 0).count();
-            (met, left.iter().map(|over| *over.min(&0)).sum::<i32>())
-        };
-        let scores = options.iter().map(score).enumerate();
-        let best = scores.max_by_key(|(at, score)| (*score, std::cmp::Reverse(*at)));
-        best.unwrap().0
-    }
-
-    fn measure(order: Order) {
+    fn measure(order: Order, quiet_as_tender: bool) {
         ORDER.set(order);
+        QUIET_AS_TENDER.set(quiet_as_tender);
         for months in [FEW_MONTHS, MANY_MONTHS] {
-            println!("MEASURED {order:?}, the best use named");
+            println!("MEASURED {order:?}, quiet as tender {quiet_as_tender}");
             search(months);
         }
     }
 
     #[test]
     fn m1() {
-        measure(Order::Hall);
+        measure(Order::Hall, false);
     }
     #[test]
     fn m2() {
-        measure(Order::HallReversed);
+        measure(Order::HallReversed, false);
     }
     #[test]
     fn m3() {
-        measure(Order::ShortAimToTheQuietSay);
+        measure(Order::Hall, true);
     }
     #[test]
     fn m4() {
-        measure(Order::ShortAimFirst);
+        measure(Order::HallReversed, true);
+    }
+    #[test]
+    fn m5() {
+        measure(Order::ShortAimToTheQuietSay, false);
+    }
+    #[test]
+    fn m6() {
+        measure(Order::ShortAimToTheQuietSay, true);
+    }
+    #[test]
+    fn m7() {
+        measure(Order::ShortAimFirst, false);
+    }
+    #[test]
+    fn m8() {
+        measure(Order::ShortAimFirst, true);
     }
 }
