@@ -1313,10 +1313,7 @@ mod tests {
     fn what_a_built_shelf_gives_is_read_from_the_data() {
         let mut data = HomeData::builtin().unwrap();
         data.shelf.hearth = 3;
-        let setup = HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(1);
 
         let sim = with_a_built_shelf(home_with(data, setup, None), PlotId(0));
 

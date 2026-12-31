@@ -706,7 +706,7 @@ impl SavedGames<'_> {
         let stored = stored.ok_or(Refusal::Unreadable)?;
         let sim = open(stored.file.clone())?;
         let text = &self.look.text;
-        let date = sim.data().calendar.date_of(sim.day());
+        let date = sim.date_of(sim.day());
         let month = text
             .line("saves.month")
             .replace("{month}", &date.month.to_string())
@@ -1166,14 +1166,14 @@ fn show_the_outcome(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use af_cards::pack::builtin_slice;
+    use af_cards::{pack::builtin_slice, use_row::Area};
     use af_home::{
         command::{HomeAction, Prompt},
         data::HomeData,
         rate::HomeSpeed,
         save::write_save,
         sim::HomeSetup,
-        testkit::{act, home_with, run_to_tick, start_day1},
+        testkit::{act, home_with, month_after, play_a_month, run_to_tick, start_day1},
         time::{HomeTick, dawn_of},
     };
     use bevy::{
@@ -1269,10 +1269,7 @@ mod tests {
 
     /// A Month at `tick`, with Long Count on Bench 1 since day 1.
     fn month_at(tick: HomeTick) -> HomeSim {
-        let setup = HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(1);
         let pack = builtin_slice().ok();
         let mut sim = home_with(HomeData::builtin().unwrap(), setup, pack);
         start_day1(&mut sim);
@@ -1432,6 +1429,25 @@ mod tests {
         for written in [Some(in_the_future), None] {
             assert_eq!(age_line(written, now, &text), "time unknown");
         }
+    }
+
+    #[test]
+    fn a_slot_of_a_later_month_shows_the_date_the_clock_had() {
+        let scratch = Scratch::new("slots-save-later-month");
+        let mut app = live_home(&scratch, &[]);
+        let mut first = home_with(
+            HomeData::builtin().unwrap(),
+            HomeSetup::first_month(1),
+            game(&app).sim.pack().cloned(),
+        );
+        play_a_month(&mut first, "PLA-2c", Area::People);
+        stand_at(&mut app, month_after(&first), HomeSpeed::Paused);
+        open(&mut app, SlotList::Save);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(
+            row(&mut app, FIRST).detail,
+            "Month 2, day 16, Dawn, just now"
+        );
     }
 
     #[test]

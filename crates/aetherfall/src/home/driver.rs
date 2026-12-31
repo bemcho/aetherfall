@@ -52,7 +52,7 @@ use super::{
     pick::HomeSelection,
     save_folder,
     save_slot::{
-        NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, new_month, open_home,
+        NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, month_after, open_home,
         written_line,
     },
     text::{HomeText, save_failed_line, set_aside_line},
@@ -401,9 +401,10 @@ fn open_month(
 fn new_setup(flags: &Flags) -> Result<HomeSetup, String> {
     let film_seed = flags.capture.is_some().then_some(FILM_AGE_SEED);
     let chosen_seed = flags.age_seed.or(film_seed);
+    let age_seed = age_seed_for(chosen_seed, unix_nanos()?, std::process::id());
     Ok(HomeSetup {
-        age_seed: age_seed_for(chosen_seed, unix_nanos()?, std::process::id()),
         fast_from_start: flags.home_debug,
+        ..HomeSetup::first_month(age_seed)
     })
 }
 
@@ -432,11 +433,15 @@ fn new_game(
 const NEXT_MONTH_NOT_RECORDED_LINE: &str =
     "Home: --home-record keeps the closed Month's recording; the new Month is not recorded";
 
-/// The Month after the one the player closed. It is new however the game was started: no save is
-/// read, so neither the closed Month nor a staged one opens again, a replay is not played a second
+/// The Month after `closed`, which the player closed. It is new however the game was started: no save
+/// is read, so neither the closed Month nor a staged one opens again, a replay is not played a second
 /// time, and nothing is written over the closed Month's recording.
-fn next_month(flags: &Flags, pack: Option<SlicePack>) -> Result<HomeStart, HomeStartError> {
-    let sim = new_month(home_data(flags)?, &new_setup(flags)?, pack)?;
+fn next_month(
+    flags: &Flags,
+    closed: &HomeSim,
+    pack: Option<SlicePack>,
+) -> Result<HomeStart, HomeStartError> {
+    let sim = month_after(closed, home_data(flags)?, new_setup(flags)?, pack)?;
     if flags.home_record.is_some() {
         info!("{NEXT_MONTH_NOT_RECORDED_LINE}");
     }
@@ -641,10 +646,7 @@ pub(super) fn register_slots(app: &mut App, flags: &Flags) {
         return;
     }
     let data = home_data(flags).unwrap_or_else(|error| refuse_to_start(&error.into()));
-    let setup = HomeSetup {
-        age_seed: 0,
-        fast_from_start: false,
-    };
+    let setup = HomeSetup::first_month(0);
     let sim = HomeSim::new(data, &setup, None)
         .unwrap_or_else(|error| refuse_to_start(&error.to_string().into()));
     app.insert_resource(paused_game(sim, save_path_in_use(flags)));
@@ -694,7 +696,8 @@ fn open_the_month_for_the_table(world: &mut World) {
             Ok(resume_month(flags, *sim, opened, save_path_in_use(flags)))
         }
         Some(ChosenMonth::AfterTheClose) => {
-            next_month(flags, world.resource::<HomePack>().installed())
+            let closed = &world.resource::<HomeGame>().sim;
+            next_month(flags, closed, world.resource::<HomePack>().installed())
         }
         Some(ChosenMonth::AsAtStart) | None => home_data(flags)
             .map_err(HomeStartError::from)
@@ -1419,6 +1422,7 @@ mod tests {
 
     use af_cards::testkit::test_pack;
     use af_home::{
+        carried::CarriedOver,
         command::HomeRefusal,
         ids::{BenchId, PlotId, ProjectId},
         jobs::JobChoice,
@@ -3277,6 +3281,33 @@ mod tests {
         assert!(game(&app).sim.ledger().prompts.contains(&Prompt::StartCard));
         // The closed save stays until the new Month's first save replaces it.
         assert!(closed(&save));
+    }
+
+    /// The Month `app` begins with, after its first step.
+    fn begun(app: &mut App) -> (CarriedOver, u64) {
+        reach_tick(app, 1);
+        let sim = &game(app).sim;
+        (sim.setup().carried.clone(), sim.state_hash())
+    }
+
+    #[test]
+    fn the_summary_button_and_a_start_on_the_closed_save_open_the_same_month() {
+        let scratch = Scratch::new("home-new-month-both-ways");
+        let seed = ["--age-seed", "7"];
+        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &seed);
+        until_the_writer_is_idle(&mut app);
+        press_the_new_month_button(&mut app);
+        let by_the_button = begun(&mut app);
+
+        assert!(closed(&save));
+        let start = ["--home", "--continue", "--age-seed", "7"];
+        let by_the_start = begun(&mut home_app_at(&save, &scratch, &start, &[]));
+
+        assert_eq!(by_the_button, by_the_start);
+        let (carried, _) = by_the_start;
+        assert_eq!(carried, loaded(&save).carried_over().unwrap());
+        assert_eq!(carried.month.get(), 2);
+        assert!(carried.findings.contains("PLA-2c"));
     }
 
     #[test]

@@ -406,6 +406,7 @@ As of 30 December, pre `73e7391a` has the two research topics, the Quiet Say, th
 
 - [ ] **[Home] H1 Find a suitable starter paper.** M. Keep the existing Tier 2 rule and the checks in R035–R040. The free [simulated lightning draft](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/h1-lightning/reading.html) passed the local checker and 13 quotation checks, but came out Tier 4. It has no independent approval. Review the gap between shortlist screening and the draft's prerequisites before asking for another production run. The December 30 permission covered one free draft only.
 - [ ] **[Home] H8 Carry a Month forward.** L. Keep findings, Library entries and built uses in the following Month. Give the next Month varied events. Prove the transition with two consecutive Months, old saves and replay. Keep the completed Month available in Load.
+- [ ] **[Home] New research topics for Month 3 and later.** L. The game has two topics with six uses in all. A Month carries what the last one proved, so once both topics are proved no Weighing comes again, and the start card can only offer nets, a Garden shelf and a science question. The design has Race Soundings and Tide Leaning next. Give each its uses, its Tender areas, its research cost and its place in the city, and check that a third and a fourth Month in a row have a topic to research.
 
 The citywide residents and animal tasks are under M17. Building visits are under R-LIFE, the greenhouse row and upgrade under the new city work, and the Braid bench and keepsakes under M20 and M21.
 

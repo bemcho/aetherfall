@@ -74,11 +74,12 @@ pub fn open_home(
     pack: Option<SlicePack>,
 ) -> Result<(HomeSim, Opened), String> {
     if !want_continue || !save_exists(path)? {
-        return Ok((new_month(data, setup, pack)?, Opened::New));
+        return Ok((first_month(data, setup, pack)?, Opened::New));
     }
     match load(path, data.clone(), pack.clone()) {
         Ok(sim) if sim.ledger().closed => {
-            Ok((new_month(data, setup, pack)?, Opened::NewAfterClosed))
+            let next = month_after(&sim, data, setup.clone(), pack)?;
+            Ok((next, Opened::NewAfterClosed))
         }
         Ok(sim) => {
             let (path, hash) = (path.to_owned(), sim.state_hash());
@@ -87,7 +88,7 @@ pub fn open_home(
         Err(reason) => {
             let bad = set_aside(path, &reason)?;
             Ok((
-                new_month(data, setup, pack)?,
+                first_month(data, setup, pack)?,
                 Opened::SetAside { bad, reason },
             ))
         }
@@ -99,12 +100,30 @@ fn save_exists(path: &Path) -> Result<bool, String> {
         .map_err(|error| format!("could not look for save {}: {error}", path.display()))
 }
 
-pub fn new_month(
+fn first_month(
     data: HomeData,
     setup: &HomeSetup,
     pack: Option<SlicePack>,
 ) -> Result<HomeSim, String> {
     HomeSim::new(data, setup, pack).map_err(|error| error.to_string())
+}
+
+/// The Month that follows `closed`, on `setup`'s seed, with what `closed` hands on. Both ways into it,
+/// the summary's button and a start on a closed save, come through here.
+///
+/// # Errors
+/// When `closed` is not closed, or hands on something that `data` or `pack` does not have.
+pub fn month_after(
+    closed: &HomeSim,
+    data: HomeData,
+    setup: HomeSetup,
+    pack: Option<SlicePack>,
+) -> Result<HomeSim, String> {
+    let carried = closed
+        .carried_over()
+        .ok_or("the Month before the new one is not closed")?;
+    let setup = HomeSetup { carried, ..setup };
+    HomeSim::new(data, &setup, pack).map_err(|error| error.to_string())
 }
 
 fn load(path: &Path, data: HomeData, pack: Option<SlicePack>) -> Result<HomeSim, String> {
@@ -176,7 +195,7 @@ mod tests {
     use af_home::{
         ids::ProjectId,
         save::{SaveFile, save_text, write_save_text},
-        testkit::replay_events,
+        testkit::{self, replay_events},
         time::dusk_of,
         trace::HomeLog,
     };
@@ -194,10 +213,7 @@ mod tests {
     );
 
     fn setup() -> HomeSetup {
-        HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        }
+        HomeSetup::first_month(1)
     }
 
     fn data() -> HomeData {
@@ -376,10 +392,21 @@ mod tests {
         let before = fs::read_to_string(&path).unwrap();
         let (sim, opened) = open_home(&path, true, data(), &setup(), None).unwrap();
         assert_eq!(opened, Opened::NewAfterClosed);
-        assert_eq!((sim.tick(), sim.day()), (0, 1));
+        assert_eq!((sim.tick(), sim.day(), sim.month().get()), (0, 1, 2));
+        assert_eq!(sim.setup().carried, closed_month().carried_over().unwrap());
         assert!(!sim.ledger().closed);
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
         assert!(!scratch.0.join("save.bad.ron").exists());
+    }
+
+    #[test]
+    fn no_month_follows_one_that_is_still_running() {
+        let running = testkit::home();
+        let refused = month_after(&running, data(), setup(), None).err();
+        assert_eq!(
+            refused.as_deref(),
+            Some("the Month before the new one is not closed")
+        );
     }
 
     /// `free_use_close` replayed to its close (M14 Task 8): the Month closed at tick 10,801.

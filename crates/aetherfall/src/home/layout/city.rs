@@ -680,10 +680,7 @@ mod tests {
 
     fn check_saves(legacy: &TableLayout, city: &TableLayout) {
         let text = HomeText::builtin().unwrap();
-        let setup = HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(1);
         let mut sim = HomeSim::new(HomeData::builtin().unwrap(), &setup, None).unwrap();
         sim.step(&[]);
         sim.step(&[HomeCommand {

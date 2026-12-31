@@ -46,8 +46,8 @@ fn check_the_tick_is_of_its_day(state: &HomeState) -> Result<(), String> {
     Ok(())
 }
 
-/// A checked `state` as it goes on under `data`, whose `schedule` its Month has: unchanged, but for the discoveries its own rules
-/// did not have yet, which start as they do in a new Month.
+/// A checked `state` as it goes on under `data`, whose `schedule` its Month has: unchanged, but for
+/// the discoveries its own rules did not have yet, which start as they do in a new Month.
 ///
 /// # Errors
 /// The first thing in `state` that `data` does not fit.

@@ -3,7 +3,10 @@ use std::time::Duration;
 use af_cards::testkit::test_pack;
 use af_home::{
     ledger::TrialManner,
-    testkit::{act_accepted, dismiss_start_card, from_state, home, run_quietly_to_tick, state_of},
+    testkit::{
+        act_accepted, dismiss_start_card, from_state, home, month_after, run_quietly_to_tick,
+        run_to_close, state_of,
+    },
     time::{dawn_of, dusk_of},
 };
 use bevy::{
@@ -50,6 +53,15 @@ fn first_morning() -> HomeSim {
     let mut sim = home();
     dismiss_start_card(&mut sim);
     sim
+}
+
+#[test]
+fn the_window_of_a_later_month_names_its_date() {
+    let mut first = first_morning();
+    run_to_close(&mut first);
+    act_accepted(&mut first, HomeAction::CloseMonth);
+    let second = month_after(&first);
+    assert_eq!(shown_for(&second).date, "Year 340, Month 2, day 16");
 }
 
 #[test]
