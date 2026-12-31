@@ -13,6 +13,7 @@ use crate::home::on_foot::{
 use bevy::tasks::block_on;
 use std::{mem::discriminant, time::Instant};
 
+mod low_obstacles;
 mod side_flights;
 
 const ROOT: f32 = 1600.;

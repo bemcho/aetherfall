@@ -132,14 +132,14 @@ impl Rail {
 }
 
 /// The surveyor in the installed city.
-struct OnTheStairs {
-    surveyor: Walker,
-    rules: WalkRules,
+pub(super) struct OnTheStairs {
+    pub(super) surveyor: Walker,
+    pub(super) rules: WalkRules,
     stone: Stone,
 }
 
 impl OnTheStairs {
-    fn open() -> Self {
+    pub(super) fn open() -> Self {
         let (app, _file) = loaded(Source::Tidewarden);
         let surveyor = app.world().resource::<OnFoot>().walker;
         assert!(surveyor.has_climb && surveyor.balance.ready);
@@ -151,7 +151,7 @@ impl OnTheStairs {
     }
 
     /// The stone with every cell near `feet` read, as the game has it before anybody walks there.
-    fn stone_at(&mut self, feet: Vec3) -> &Stone {
+    pub(super) fn stone_at(&mut self, feet: Vec3) -> &Stone {
         let Stone::City(ground) = &mut self.stone else {
             unreachable!("the city's own ground")
         };
@@ -160,7 +160,7 @@ impl OnTheStairs {
     }
 
     /// The surveyor on the ground at `place`, facing `heading`.
-    fn standing_at(&mut self, place: Vec3, heading: Vec2) -> Walker {
+    pub(super) fn standing_at(&mut self, place: Vec3, heading: Vec2) -> Walker {
         let rules = self.rules;
         Walker {
             feet: feet_under(self.stone_at(place), place, &rules),
@@ -170,7 +170,7 @@ impl OnTheStairs {
     }
 
     /// One frame of `dt` seconds with these keys, the camera looking along `yaw`.
-    fn step(&mut self, walker: &mut Walker, keys: Steering, yaw: f32, dt: f32) {
+    pub(super) fn step(&mut self, walker: &mut Walker, keys: Steering, yaw: f32, dt: f32) {
         let rules = self.rules;
         let stone = self.stone_at(walker.feet);
         walker.follow_keys(keys, yaw, stone, &rules);
