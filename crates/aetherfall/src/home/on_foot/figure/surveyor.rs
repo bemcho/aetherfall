@@ -1,6 +1,10 @@
-//! The R22 surveyor has nearly two million triangles. Reduce the render
-//! primitive once in the glTF loading task, before bounds and GPU upload.
+//! The surveyor has nearly two million triangles. Reduce the render primitive
+//! in the glTF loading task, reusing the index and vertex order on later loads.
 //! Bevy still owns the original scene, joints, animation and materials.
+mod cache;
+
+use std::path::{Path, PathBuf};
+
 use bevy::{
     asset::{AssetPath, LoadContext, RenderAssetUsages},
     gltf::{
@@ -19,15 +23,26 @@ const RELATIVE_ERROR: f32 = 0.0008;
 
 pub(super) fn register(app: &App) {
     if let Some(handlers) = app.world().get_resource::<GltfExtensionHandlers>() {
-        handlers.0.write_blocking().push(Box::new(Surveyor));
+        let cache = app
+            .world()
+            .get_resource::<AssetServer>()
+            .and_then(crate::home::cache_file::folder)
+            .map(|folder| folder.join("surveyor.bin"));
+        handlers
+            .0
+            .write_blocking()
+            .push(Box::new(Surveyor { cache }));
     }
 }
 
-struct Surveyor;
+#[derive(Clone)]
+struct Surveyor {
+    cache: Option<PathBuf>,
+}
 
 impl GltfExtensionHandler for Surveyor {
     fn dyn_clone(&self) -> Box<dyn ErasedGltfExtensionHandler> {
-        Box::new(Self)
+        Box::new(self.clone())
     }
 
     async fn on_gltf_primitive(
@@ -47,14 +62,18 @@ impl GltfExtensionHandler for Surveyor {
             && supplied.is_none()
             && context.path() == &AssetPath::parse(super::TIDEWARDEN)
         {
-            *supplied = player_mesh(primitive, buffers);
+            *supplied = player_mesh(primitive, buffers, self.cache.as_deref());
         }
     }
 }
 
 /// Leave other layouts to Bevy's normal loader. In particular, never
 /// discard a morph target or a vertex stream when replacing a primitive.
-fn player_mesh(primitive: &gltf::Primitive<'_>, buffers: &[Vec<u8>]) -> Option<Mesh> {
+fn player_mesh(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &[Vec<u8>],
+    cache: Option<&Path>,
+) -> Option<Mesh> {
     if primitive.mode() != gltf::mesh::Mode::Triangles
         || primitive.indices()?.count() <= TARGET_TRIANGLES * 3
         || primitive.morph_targets().next().is_some()
@@ -74,7 +93,7 @@ fn player_mesh(primitive: &gltf::Primitive<'_>, buffers: &[Vec<u8>]) -> Option<M
     {
         return None;
     }
-    let (indices, order) = reduce(&positions, &indices, TARGET_TRIANGLES)?;
+    let (indices, order) = cache::reduction(cache, &positions, &indices, TARGET_TRIANGLES)?;
 
     // Every attribute, including the joint/weight pair, comes from the
     // same original vertex. Neither the bind pose nor the skeleton changes.
@@ -123,14 +142,16 @@ fn gather<T: Copy>(values: impl IntoIterator<Item = T>, order: &[u32]) -> Option
         .collect()
 }
 
-/// Preserve seams and open borders. Validate the indices before passing
-/// them to meshoptimizer, which assumes a well-formed triangle list.
+fn valid_geometry(positions: &[[f32; 3]], indices: &[u32]) -> bool {
+    !indices.is_empty()
+        && indices.len().is_multiple_of(3)
+        && indices.iter().all(|&i| (i as usize) < positions.len())
+        && positions.iter().flatten().all(|v| v.is_finite())
+}
+
+/// Preserve seams and open borders. Meshoptimizer assumes a well-formed triangle list.
 fn reduce(positions: &[[f32; 3]], indices: &[u32], target: usize) -> Option<(Vec<u32>, Vec<u32>)> {
-    if indices.is_empty()
-        || !indices.len().is_multiple_of(3)
-        || indices.iter().any(|&i| i as usize >= positions.len())
-        || positions.iter().flatten().any(|v| !v.is_finite())
-    {
+    if !valid_geometry(positions, indices) {
         return None;
     }
     let mut draw = meshopt::simplify_decoder(
@@ -155,8 +176,7 @@ fn reduce(positions: &[[f32; 3]], indices: &[u32], target: usize) -> Option<(Vec
 mod tests {
     use super::*;
 
-    #[test]
-    fn compact_skin_retains_the_border_and_reorders_all_streams_together() {
+    pub(super) fn grid() -> (Vec<[f32; 3]>, Vec<u32>) {
         let mut points = Vec::new();
         let mut indices = Vec::new();
         for row in 0..10_u32 {
@@ -168,6 +188,12 @@ mod tests {
                 }
             }
         }
+        (points, indices)
+    }
+
+    #[test]
+    fn compact_skin_retains_the_border_and_reorders_all_streams_together() {
+        let (points, indices) = grid();
         let (draw, order) = reduce(&points, &indices, 50).unwrap();
         assert!(draw.len() < indices.len());
         assert!(draw.iter().all(|&i| (i as usize) < order.len()));
@@ -190,5 +216,31 @@ mod tests {
         assert!(reduce(&positions, &[0, 1], 0).is_none());
         assert!(reduce(&[[f32::NAN; 3]; 3], &[0, 1, 2], 0).is_none());
         assert!(gather([1, 2], &[2]).is_none());
+    }
+
+    #[test]
+    #[ignore = "uses the installed Tidewarden model"]
+    fn installed_surveyor_cache_preserves_indices_and_every_vertex_stream() {
+        let scratch = crate::tests::Scratch::new("surveyor-real-cache");
+        let path = scratch.0.join("surveyor.bin");
+        let file = super::super::tidewarden_folder()
+            .unwrap()
+            .join("Tidewarden-Bevy.glb");
+        let mut model = gltf::Gltf::open(file).unwrap();
+        let buffers = [model.blob.take().unwrap()];
+        let primitive = model.meshes().next().unwrap().primitives().next().unwrap();
+        let cold = player_mesh(&primitive, &buffers, Some(&path)).unwrap();
+        assert!(path.is_file());
+        let warm = player_mesh(&primitive, &buffers, Some(&path)).unwrap();
+        assert!(cold.indices() == warm.indices());
+        assert_eq!(cold.attributes().count(), 6);
+        assert_eq!(warm.attributes().count(), 6);
+        for (attr, values) in cold.attributes() {
+            assert!(
+                values.get_bytes() == warm.attribute(attr.id).unwrap().get_bytes(),
+                "mismatched {}",
+                attr.name
+            );
+        }
     }
 }

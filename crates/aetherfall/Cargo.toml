@@ -39,6 +39,7 @@ sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # On-foot physics has its own world. Battles never install its plugins.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 avian3d = { workspace = true, optional = true }
+bytemuck = { version = "1", optional = true }
 gt_ragdoll = { workspace = true, optional = true }
 meshopt = { version = "0.6.2", optional = true }
 
@@ -58,4 +59,4 @@ wesl = "0.6.0"
 [features]
 # Keep every game feature on. Only the cargo dev alias adds Bevy's development tools.
 default = ["walk-ragdoll"]
-walk-ragdoll = ["dep:avian3d", "dep:gt_ragdoll", "dep:meshopt"]
+walk-ragdoll = ["dep:avian3d", "dep:gt_ragdoll", "dep:meshopt", "dep:bytemuck"]
