@@ -1,4 +1,4 @@
 # Optional upgrades. Source release, target release, ZIP filename, bytes, SHA-256.
 # Generate a row with tools/make_city_update.py and verify a clean upgrade before publishing.
 release-2c4e6706-r21 release-2c4e6706-r22 aetherfall-city-r21-to-r22.zip 265399109 5cbdc5d2cfeacd3c76e0a7cfa5c40739d7ba65652bd21d92cb021aaa5f1b9604
-release-2c4e6706-r22 release-2c4e6706-r24 aetherfall-city-r22-to-r24.zip 366151620 4749efd57c09239c53facea32417e122ff7c8f8bbcf238a0e37cb7e98b1757ed
+release-2c4e6706-r22 release-2c4e6706-r25 aetherfall-city-r22-to-r25.zip 812044064 649dee4e29c409a710a6045d30f0378ad6c277fa0c3b814aef156ee74d6fcd00
