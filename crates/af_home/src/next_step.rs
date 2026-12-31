@@ -17,7 +17,7 @@ use crate::{
     jobs::{self, JobChoice},
     ledger::HomeState,
     sim::HomeSim,
-    time::Day,
+    time::{BenchDays, Day},
 };
 use af_sim::fixed::{Aether60, aether};
 use forecast::{loses_an_aim, purse_aim, short_aim_helped};
@@ -172,8 +172,9 @@ fn settled_on(card: &Prompt, sim: &HomeSim) -> Option<Day> {
 }
 
 fn work_worth_doing(sim: &HomeSim, open: &[Work]) -> Option<NextStep> {
-    let work = question_at_its_last_chance(sim, open)
-        .or_else(|| work_for_a_free_bench(open))?
+    let first = work_for_a_free_bench(open)?;
+    let work = question_shut_out_by(first, sim, open)
+        .unwrap_or(first)
         .clone();
     Some(NextStep::PutToWork {
         reason: reason_for(sim.data(), &work.job)?,
@@ -181,10 +182,24 @@ fn work_worth_doing(sim: &HomeSim, open: &[Work]) -> Option<NextStep> {
     })
 }
 
-/// The question on the last day on which it still ends in the Month, begun today.
-fn question_at_its_last_chance<'a>(sim: &HomeSim, open: &'a [Work]) -> Option<&'a Work> {
-    let last_day = WorkEnd::OnDay(sim.data().clock.month_days);
-    work_of_kind(open, JobKind::AskQuestion).filter(|question| question.end == last_day)
+/// The question, where it still ends in the Month if it begins now, and no longer once `other` has
+/// held its Bench.
+fn question_shut_out_by<'a>(other: &Work, sim: &HomeSim, open: &'a [Work]) -> Option<&'a Work> {
+    let question = work_of_kind(open, JobKind::AskQuestion)?;
+    let WorkEnd::OnDay(free_from) = other.end else {
+        return None;
+    };
+    let end_behind_it = free_from + bench_days_left(sim, question)?;
+    let waits_in_vain = end_behind_it > sim.data().clock.month_days;
+    (question.bench == other.bench && waits_in_vain).then_some(question)
+}
+
+/// The bench-days that `work` still needs once it is on its Bench.
+fn bench_days_left(sim: &HomeSim, work: &Work) -> Option<BenchDays> {
+    let at_work = home_after_assigning(sim, work.bench, &work.job)?;
+    let project = at_work.ledger.benches[usize::from(work.bench.0)].project?;
+    let project = &at_work.ledger.projects[&project];
+    Some(project.needed.saturating_sub(project.done))
 }
 
 /// Research first, then the question, then the nets. A research that the purse Aim cannot bear
@@ -353,7 +368,7 @@ mod tests {
             quiet_answer, run_quietly_to_tick, run_to_close, start_day1, to_covenant,
             weighing_report, with_purse,
         },
-        time::{BenchDays, dawn_of, dusk_of},
+        time::{dawn_of, dusk_of},
         trace::{HomeLog, replay_steps},
         weighing::WeighingReport,
     };
