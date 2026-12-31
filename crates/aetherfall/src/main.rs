@@ -1,18 +1,22 @@
 use aetherfall::{AetherfallPlugin, GAME_ID, capture, home, mock_ui};
 use bevy::audio::AudioPlugin;
+use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{WgpuFeatures, WgpuSettings};
 use bevy::tasks::{
     AsyncComputeTaskPool, ComputeTaskPool, IoTaskPool, TaskPoolBuilder, available_parallelism,
 };
+use startup::GameIdentityPlugin;
 use std::time::Duration;
+
+mod startup;
 
 /// How long the end of the game may wait, window closed, for background work: a pipeline inside
 /// the driver, or a release check while loading.
 const PIPELINE_BUILDS_LIMIT: Duration = Duration::from_secs(10);
 
-/// The most glTF loads the game can queue at once, with city release `2c4e6706-r22` and the gardens
+/// The most glTF loads the game can queue at once, with city release `2c4e6706-r25` and the gardens
 /// on Ultra: 206 city parts, 13 garden modules, the water, 28 resident models, 60 table models, a
 /// battle's 2 soldiers, 59 files of far shapes, and 212 plants in three tiers, each loaded for its
 /// mesh and again for its material. The parts, modules, far shapes and plants are counted in the
@@ -192,7 +196,11 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     #[cfg(unix)]
     let limit_raise = open_files::raise();
     let pools = prepare_task_pools(available_parallelism());
-    let mut plugins = DefaultPlugins.set(pools).set(render).set(window);
+    let mut plugins = DefaultPlugins
+        .set(pools)
+        .set(render)
+        .set(window)
+        .add_after::<LogPlugin>(GameIdentityPlugin);
     if flags.mock_board.is_some() {
         if let Some(root) = std::env::var_os("AETHERFALL_MOCK_ASSET_DIR") {
             mock_ui::register_assets(&mut app, root.into());

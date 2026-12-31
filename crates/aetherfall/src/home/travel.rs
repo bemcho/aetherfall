@@ -937,8 +937,10 @@ mod tests {
     /// Escape and goes to the battle.
     fn gone_to_the_battle_past_the_trial(scratch: &Scratch) -> App {
         let save = scratch.0.join("save.ron");
-        write_save(&save, &trial_and_call_sim().save()).unwrap();
+        let before = trial_and_call_sim();
+        write_save(&save, &before.save()).unwrap();
         let mut app = continued_app(scratch, &save);
+        assert_eq!(home(&app).sim.state_hash(), before.state_hash());
         assert_eq!(count::<TrialCard>(&mut app), 1);
         tap(&mut app, KeyCode::Escape);
         frames(&mut app, 3);

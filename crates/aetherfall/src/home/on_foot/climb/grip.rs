@@ -6,7 +6,7 @@ use super::super::{
     walker::{Posture, Walker, direction_of},
 };
 use super::{
-    holds::{FIRST_PALM_M, Finish, finish, nearest_face, palm},
+    holds::{FIRST_PALM_M, Finish, Pull, finish, nearest_face, palm},
     *,
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
@@ -55,7 +55,7 @@ pub(super) struct Grip {
     caught: Vec3,
     back_first: bool,
     crouch_m: f32,
-    compact: bool,
+    pull: Pull,
     age: f32,
     pulling: bool,
     wait_for_w: bool,
@@ -296,6 +296,11 @@ impl Climb {
         self.grip.is_some_and(|g| !g.pulling)
     }
 
+    /// What the hands have reached while the feet are still below a sill.
+    pub(in super::super) fn held_lip(&self) -> Option<Vec3> {
+        self.grip.filter(|_| !self.landed()).map(|g| g.edge)
+    }
+
     pub(in super::super) fn catch_lip(
         w: &Walker,
         jump: Jump,
@@ -323,6 +328,23 @@ impl Climb {
         None
     }
 
+    /// Limit held-key retries to a nearby obstruction. The usual vault
+    /// and grip tests still have to prove a complete path past it.
+    pub(in super::super) fn obstacle_ahead(
+        feet: Vec3,
+        direction: Vec2,
+        solid: &impl Footing,
+        rules: &WalkRules,
+    ) -> bool {
+        let Some(stone) = solid.climbing_stone() else {
+            return false;
+        };
+        let body = rules.body();
+        let from = feet + Vec3::Y * (body.height_m * 0.5);
+        let to = from + direction.extend(0.).xzy() * rules.scale.metres(rules.climb.reach_m);
+        stone.ball_way(from, to, body.radius_m) < 1.
+    }
+
     /// A deliberate jump towards a lip can put a little of the takeoff
     /// into forward motion and a stronger push from the toes. Test the
     /// same hands, clearance and exit as a catch, from a possible apex.
@@ -331,6 +353,7 @@ impl Climb {
         w: &Walker,
         aim: Vec2,
         input: Vec2,
+        continuing: bool,
         solid: &impl Footing,
         rules: &WalkRules,
     ) -> Option<(Jump, Vec2)> {
@@ -357,10 +380,10 @@ impl Climb {
         let gap = scale.real((hold.grip?.edge - w.feet).dot(hold.forward));
         let height = scale.real(hold.grip?.edge.y - w.feet.y);
         // Keep ordinary takeoffs, including a stationary sideways grab.
-        if reach
+        let ordinary = reach
             .hanging_height(gap.max(goal_gap))
-            .is_some_and(|h| height <= h + rules.jump.height_m)
-        {
+            .is_some_and(|h| height <= h + rules.jump.height_m);
+        if ordinary && !continuing {
             return refuse(|| Refusal::JumpAlreadyReaches {
                 gap_m: gap,
                 height_m: height,
@@ -379,6 +402,12 @@ impl Climb {
         ) || !hold.can_pull(solid, rules)
         {
             return None;
+        }
+        if ordinary {
+            return Some((
+                Jump::new(w.feet, w.velocity_m_s, input, rules),
+                w.velocity_m_s,
+            ));
         }
         // Clear the rim with the palm. Aiming never adds a second impulse
         // in flight or takes away an existing running start.
@@ -563,14 +592,14 @@ impl Climb {
         let Finish {
             exit,
             landing,
-            compact,
+            pull,
         } = finish(stone, edge, forward, rules)?;
         Some(Self {
             lead_foot: None,
             grip: Some(Grip {
                 edge,
                 palms: [left, right],
-                compact,
+                pull,
                 caught: w.feet,
                 crouch_m,
                 back_first,
@@ -606,7 +635,7 @@ impl Climb {
         let body = rules.body();
         // Sweep up outside the face first. The handhold alone gives no
         // permission to pass a roof, gate, unheld tile or occupied landing.
-        let wide = Self::envelope(rules);
+        let wide = self.crossing_body(rules);
         let may = |part, ok| require(ok, || Refusal::NoPull { part });
         let launch = ClimbCheck::Launch;
         let to_hang = if grip.back_first {
@@ -672,6 +701,7 @@ impl Climb {
     pub(in super::super) fn request_pull(
         &mut self,
         forward: bool,
+        auto_pull: bool,
         solid: &impl Footing,
         rules: &WalkRules,
     ) {
@@ -680,9 +710,11 @@ impl Climb {
         };
         if !forward {
             grip.wait_for_w = false;
-            return;
         }
-        if !grip.wait_for_w && grip.age >= CATCH_S && self.can_pull(solid, rules) {
+        if (auto_pull || (forward && !grip.wait_for_w))
+            && grip.age >= CATCH_S
+            && self.can_pull(solid, rules)
+        {
             self.grip.as_mut().unwrap().pulling = true;
         }
     }
@@ -717,7 +749,7 @@ impl Climb {
             return feet;
         }
         let grip = self.grip.unwrap();
-        if grip.compact {
+        if grip.pull == Pull::Sill {
             // Press up outside the sill before bringing the boots in.
             let t = self.phase();
             let rise = smooth(t / 0.88);
@@ -747,7 +779,7 @@ impl Climb {
         // While blending into the sill stance the trailing toe can still
         // swing forward with the clip. Probe it until the targets own both feet.
         self.grip.is_some_and(|grip| {
-            let until = if grip.compact {
+            let until = if grip.pull == Pull::Sill {
                 JOIN + SILL_BLEND
             } else {
                 0.52
@@ -763,8 +795,12 @@ impl Climb {
             && self.stroke() * TRAVEL_M >= FRONT_M
     }
 
+    pub(super) fn short_pull(&self) -> bool {
+        self.grip.is_some_and(|grip| grip.pull == Pull::Sill)
+    }
+
     pub(in super::super) fn against_panel(&self) -> bool {
-        self.grip.is_some_and(|grip| grip.compact) && self.phase() >= 0.63
+        self.short_pull() && self.phase() >= 0.63
     }
 
     pub(super) fn pull_pose(&self, rules: &WalkRules) -> ClimbPose {
@@ -774,15 +810,16 @@ impl Climb {
         let landing_s = self.landed_s.unwrap_or_default();
         let arrive = smooth(landing_s / FADE_S);
         let mut up = smooth((self.phase() - 0.30) / 0.24) * (1. - arrive);
-        if self.grip.is_some_and(|g| g.compact) {
-            // The authored stride extends through a wall behind the sill.
+        if self.short_pull() {
+            // Only the sill has separate boot targets. Keep the legs of
+            // the crossing clip above a rail even when an arm must fold.
             up *= 1. - smooth((self.phase() - JOIN) / 0.21);
         }
         let falling_s = (self.elapsed_s - self.approach_s - self.rise_s).max(0.);
         // Settling from the crest onto a supported sill is a step.
         // JumpLand would swing the head and hands into the back wall.
         // The fall sweep still owns contact, including on an uneven top.
-        let step = self.against_panel() && self.exit.y - self.landing.y <= rules.limits().down_m;
+        let step = self.short_pull() && self.exit.y - self.landing.y <= rules.limits().down_m;
         let drop = self.drops(rules) && !step;
         let air = if drop { smooth(falling_s / FADE_S) } else { 0. };
         let land = if drop {
@@ -848,8 +885,16 @@ impl Climb {
         let phase = self.phase();
         let weight = smooth(grip.age / REACH_S) * (1. - smooth((phase - 0.50) / 0.13));
         let shown = self.shown(feet, rules);
-        if grip.compact && phase > JOIN {
-            self.plant_on_sill(skin, pose, shown, grip.edge, rules);
+        match grip.pull {
+            Pull::Sill if phase > JOIN => self.plant_on_sill(skin, pose, shown, grip.edge, rules),
+            Pull::Tucked(sides) => {
+                // The palms below still own contact until the release.
+                // The landing clip swings wide too, even over flat ground.
+                let releasing = smooth((phase - 0.50) / 0.06);
+                let settled = smooth((self.landed_s.unwrap_or_default() - FADE_S) / FADE_S);
+                skin.tuck_arms(pose, sides, releasing * (1. - settled));
+            }
+            _ => {}
         }
         if weight <= 0. {
             return None;

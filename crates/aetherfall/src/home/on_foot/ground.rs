@@ -30,7 +30,9 @@ pub(super) mod tests;
 mod water;
 
 use super::{
-    super::art::{city, greenhouse as drawn_greenhouse},
+    super::art::{
+        city, greenhouse as drawn_greenhouse, people_places::pieces::is_of_a_moving_part,
+    },
     indoors::Indoors,
 };
 use greenhouse::{Built, Greenhouse, GreenhouseEntry};
@@ -191,6 +193,8 @@ impl CityPins {
 
 pub(super) struct Ground {
     register: String,
+    /// True only when the bake left the cabin and its moving doors out of the walk cells.
+    pub(super) moving_lift: bool,
     root: f32,
     cell_units: f32,
     border_units: f32,
@@ -261,6 +265,7 @@ impl Ground {
         let water = DeepWater::read(folder, &pins, root);
         Ok(Self {
             register: pins.register,
+            moving_lift: index.moving_lift,
             root,
             cell_units: index.cell_units,
             border_units: index.border_units,
@@ -795,6 +800,8 @@ fn free_off_the_picture(held: Vec<Held>, coming: Option<Coming>) {
 #[derive(Deserialize)]
 struct IndexFile {
     format: String,
+    #[serde(default)]
+    moving_lift: bool,
     register_sha256: String,
     flow_sha256: String,
     cell_units: f32,
@@ -893,6 +900,7 @@ fn read_tile(
     built: Option<&Built>,
 ) -> Result<TileGeometry, GroundError> {
     let mut faces = read_faces(source, register, root)?;
+    faces.retain(|&face| !is_of_a_moving_part(face, root));
     if let Some(built) = built {
         let stone = built.faces(register);
         faces.extend(stone.map_err(|error| GroundError::Greenhouse(Box::new(error)))?);

@@ -11,9 +11,15 @@ use avian3d::{
     prelude::*,
 };
 use bevy::prelude::*;
+use gt_collision::BodySize;
 use gt_ragdoll::Envelope;
 
-use super::super::{gate, people::Post, walker::Posture};
+use super::super::{
+    fixtures::{AmongMoving, MovingBox},
+    gate,
+    people::Post,
+    walker::Posture,
+};
 use super::{Footing, Stone, WalkRules};
 
 // Keep two real metres beyond the next refresh, enough for a stretched body.
@@ -42,9 +48,46 @@ pub(super) struct Street<'a> {
     pub rules: WalkRules,
     pub posts: Vec<Post>,
     pub closed_gate: Option<Vec3>,
+    /// What moves in the city near the body.
+    pub moving: Vec<MovingBox>,
 }
 
 impl Street<'_> {
+    /// The box that carries whatever is over `point`, and the height of its top there.
+    fn carrier(&self, point: Vec3, up: f32, down: f32) -> Option<(f32, &MovingBox)> {
+        self.moving
+            .iter()
+            .filter(|one| one.carries)
+            .filter_map(|one| Some((one.top_at(point.xz())?, one)))
+            .filter(|(top, _)| (point.y - down..=point.y + up).contains(top))
+            .max_by(|(one, _), (other, _)| one.total_cmp(other))
+    }
+
+    /// The floor under `point`, the city's own or one that moves.
+    pub fn floor(&self, point: Vec3, up: f32, down: f32) -> Option<(f32, Vec3)> {
+        let stone = self.stone.floor(point, up, down);
+        match self.carrier(point, up, down) {
+            Some((top, _)) if stone.is_none_or(|(y, _)| y < top) => Some((top, Vec3::Y)),
+            _ => stone,
+        }
+    }
+
+    /// Whether something that moves has the body on it, however deep it takes it.
+    pub fn is_carried(&self, hips: Vec3) -> bool {
+        let unit = self.rules.scale.metres(1.);
+        self.carrier(hips, 0.12 * unit, 1.35 * unit).is_some()
+    }
+
+    /// Sides and roofs of what moves. A floor carries and does not count.
+    fn clear_of_boxes(&self, point: Vec3, radius: f32, height: f32) -> bool {
+        let size = BodySize {
+            radius_m: radius,
+            height_m: height,
+        };
+        let mut hard = self.moving.iter().filter(|one| !one.carries);
+        !hard.any(|one| one.is_beside(point, size, 0.) && one.gap(point.xz()).units < radius)
+    }
+
     pub fn clear_of_people(&self, point: Vec3, radius: f32, height: f32) -> bool {
         self.posts.iter().all(|p| {
             let (at, r, h) = p.cylinder();
@@ -58,11 +101,15 @@ impl Street<'_> {
         let limits = self.rules.limits();
         let size = self.rules.body_in(posture);
         let unit = self.rules.scale.metres(1.);
-        let (y, normal) = self.stone.floor(point, 0.12 * unit, 1.35 * unit)?;
+        let (y, normal) = self.floor(point, 0.12 * unit, 1.35 * unit)?;
         let at = point.with_y(y);
-        if normal.y < limits.steepest_rad.cos()
-            || !self.stone.is_clear(at, size)
-            || self.stone.step(at, Vec2::ZERO, size, limits).blocked
+        let under = self.carrier(at, 0.01 * unit, 0.01 * unit);
+        let ground = AmongMoving::of(self.stone, &self.moving);
+        // Nobody gets up on what is moving: the rise is made for one place.
+        if under.is_some_and(|(_, one)| !one.rests())
+            || normal.y < limits.steepest_rad.cos()
+            || !ground.is_clear(at, size)
+            || ground.step(at, Vec2::ZERO, size, limits).blocked
             || self.stone.is_in_deep_water(at, limits)
             || !self.clear_of_people(at, size.radius_m, size.height_m)
             || self.in_gate(at, size.radius_m)
@@ -80,7 +127,7 @@ impl Street<'_> {
             return Some(at);
         }
         let unit = self.rules.scale.metres(1.);
-        let (floor, _) = self.stone.floor(hips, 0.12 * unit, 1.35 * unit)?;
+        let (floor, _) = self.floor(hips, 0.12 * unit, 1.35 * unit)?;
         let limits = self.rules.limits();
         let heading = intent.xz().try_normalize().unwrap_or(Vec2::X);
         for step in [0.14, 0.28, 0.42] {
@@ -102,8 +149,8 @@ impl Street<'_> {
                         let point = hips.lerp(to, k as f32 / 4.);
                         self.stone.knows(point)
                             && self.clear_of_people(point, 0.04 * unit, 0.15 * unit)
+                            && self.clear_of_boxes(point, 0.04 * unit, 0.15 * unit)
                             && self
-                                .stone
                                 .floor(point, 0.12 * unit, 1.35 * unit)
                                 .is_some_and(|(y, _)| {
                                     (floor - limits.down_m..=floor + limits.up_m).contains(&y)
@@ -126,8 +173,7 @@ impl Street<'_> {
         let delta = point.xz() - stand.xz();
         let span = self.rules.scale.metres(0.20);
         let sample = |at| {
-            self.stone
-                .floor(at, limits.up_m, limits.down_m)
+            self.floor(at, limits.up_m, limits.down_m)
                 .filter(|(_, n)| n.y >= limits.steepest_rad.cos())
                 .map(|(y, _)| y)
         };
@@ -373,6 +419,7 @@ impl Terrain {
         for at in [a, a.midpoint(b), b] {
             if street.in_gate(at, radius)
                 || !street.clear_of_people(at - Vec3::Y * radius, radius, 2. * radius)
+                || !street.clear_of_boxes(at - Vec3::Y * radius, radius, 2. * radius)
             {
                 return false;
             }
@@ -410,5 +457,52 @@ impl Terrain {
             }
             clear
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::solid::Square;
+    use super::*;
+
+    /// The floor of a lift 5 m over the paving, and its side.
+    fn lift(speed: f32) -> Vec<MovingBox> {
+        let floor = MovingBox {
+            placed: Transform::from_xyz(0., 4.9, 0.),
+            half: Vec3::new(1.5, 0.1, 1.5),
+            velocity: Vec3::Y * speed,
+            spin_rad_s: 0.,
+            carries: true,
+        };
+        let side = MovingBox {
+            placed: Transform::from_xyz(1.6, 6., 0.),
+            half: Vec3::new(0.1, 1., 1.5),
+            carries: false,
+            ..floor
+        };
+        vec![floor, side]
+    }
+
+    #[test]
+    fn whoever_fell_in_a_lift_gets_up_on_its_floor_once_it_stands() {
+        let stone = Stone::Square(Square::flat(Vec3::ZERO));
+        let in_a_lift = |speed| Street {
+            stone: &stone,
+            rules: WalkRules::in_metres(),
+            posts: vec![],
+            closed_gate: None,
+            moving: lift(speed),
+        };
+        let hips = Vec3::Y * 5.2;
+        let stands = in_a_lift(0.);
+        let up = stands.supported(hips, Posture::Crouched);
+        assert_eq!(up, Some(Vec3::Y * 5.));
+        assert_eq!(stands.tread(Vec3::Y * 5., Vec3::new(0.3, 5., 0.)), Some(5.));
+        assert!(stands.is_carried(hips) && !stands.is_carried(Vec3::Y));
+
+        let at_the_side = stands.rise_at(Vec3::new(1.4, 5.2, 0.), Vec3::X).unwrap();
+        assert!(at_the_side.x < 1.27 && at_the_side.y == 5., "{at_the_side}");
+
+        assert_eq!(in_a_lift(-2.).supported(hips, Posture::Crouched), None);
     }
 }

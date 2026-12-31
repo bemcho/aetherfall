@@ -1,12 +1,14 @@
-# The city archive that this version of the game needs, read by install.sh and install.ps1.
-# It belongs to the release named in crates/aetherfall/src/home/art/city.rs.
+# The complete R22 base is reusable. The matching update is in city_updates.txt.
+# unpacked-bytes describes the final city selected by the game.
 #
 # First one line for the whole archive: NAME SIZE SHA256
 # If the release holds it in pieces, one such line follows for each piece, in order. The pieces are
 # plain cuts of the archive: joined end to end they are the archive again.
 #
 # Free space is needed for the download, for the unpacked city and for a margin, all in bytes.
-unpacked-bytes 8411567991
+unpacked-bytes 8443302960
+base-release release-2c4e6706-r22
+base-unpacked-bytes 8411567991
 margin-bytes 500000000
 aetherfall-city-r22.zip 5530685112 63bc92db0f7ae8cf72a660b652a52c1627ce51bbf60dd02fbed42827ab36399c
 aetherfall-city-r22.zip.1 1900000000 3ff7da6658663466717f32ee664938c06a9340aea1b5313026b5c96da6121d9c

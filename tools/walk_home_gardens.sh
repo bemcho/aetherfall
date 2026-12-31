@@ -936,18 +936,26 @@ R15_SELECTIONS = {
 
 # The seven plants in the R22 courtyard pot are outside the far groups.
 R22_LAYOUT = "65c2582d142f4fd7aa7a1a79a20eebcc3f8291d07ba29cf903ea04b0a8b818db"
+# R23 changes the register recorded by the layout. All plant IDs stay the same.
+R23_LAYOUT = "0050c3505eed7950d71853e14e0670f7176dc5ae96869cad40074239ffaaaee7"
+R24_LAYOUT = "cb2a765be3244ca87506b8d998a1f1a0ce17ffce523203b6a38c6a73e4b9e56d"
+R25_LAYOUT = "8bb44fefdf882039ad66eb0b9779481ede22fe86814d61bd0e86d6dc40d15d80"
 R22_SELECTIONS = {
     "Minimum": (19557, 101, 0, 0),
     "Compact": (26077, 212, 29, 343),
     "Balanced": (65192, 212, 120, 554),
     "High": (104308, 212, 120, 927),
 }
+# The 29 relocated plants in R25 leave one fewer complete distant group
+# at Compact. The other three budgets retain their previous counts.
+R25_SELECTIONS = {**R22_SELECTIONS, "Compact": (26077, 212, 29, 342)}
 
 
 def check_measured_selection(run, profile, digest, actual):
-    if digest == R22_LAYOUT:
-        if actual != R22_SELECTIONS[profile]:
-            fail(f"run {run} does not match the measured R22 selection for {profile}")
+    if digest in (R22_LAYOUT, R23_LAYOUT, R24_LAYOUT, R25_LAYOUT):
+        selections = R25_SELECTIONS if digest == R25_LAYOUT else R22_SELECTIONS
+        if actual != selections[profile]:
+            fail(f"run {run} does not match the measured R22 through R25 selection for {profile}")
         return
     if digest != R13_LAYOUT and digest not in R15_GARDEN_LAYOUTS:
         print(f"home-gardens: no measured Auto selection for layout {digest} on {profile}")

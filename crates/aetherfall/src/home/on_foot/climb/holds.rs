@@ -25,6 +25,10 @@ const HEEL_M: f32 = 0.10;
 const TOE_AHEAD_M: f32 = 0.21;
 /// Standing places are tried this far apart, from the clip's own inward.
 const PLACE_STEP_M: f32 = 0.05;
+/// During the long pull the outside glove reaches 46 cm off centre
+/// on the fitted skins. The walking capsule is narrower.
+const HAND_ASIDE_M: f32 = 0.41;
+const HAND_RADIUS_M: f32 = 0.06;
 
 /// The point of one column's face nearest the body: the stone it must hang in
 /// front of. `column` is at the feet; nothing is looked at above `high_y` nor
@@ -117,12 +121,22 @@ pub(super) fn palm(
     Some(deeper.unwrap_or(first))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pull {
+    Stride,
+    /// Plant directly on a supported sill, without the last stride.
+    Sill,
+    /// Full crossing, with the obstructed arms tucked in. Same order as
+    /// the palms, positive lateral first.
+    Tucked([bool; 2]),
+}
+
 /// Where the walker goes once the arms have it: `exit` is over the standing
 /// place at the height the body crosses at, `landing` where it stands.
 pub(super) struct Finish {
     pub(super) exit: Vec3,
     pub(super) landing: Vec3,
-    pub(super) compact: bool,
+    pub(super) pull: Pull,
 }
 
 /// The standing place past the lip at `edge`, found on the real surface: the
@@ -144,13 +158,45 @@ pub(super) fn finish(
     } else {
         (clip_spot, deepest_drop_m(rules))
     };
-    standing_place(stone, edge, forward, (past, down), rules)
-        .or_else(|| close_finish(stone, edge, forward, rules))
+    let Some(mut long) = standing_place(stone, edge, forward, (past, down), rules) else {
+        return close_finish(stone, edge, forward, clip_spot, rules);
+    };
+    // A jamb can snag the last swing even though the body fits. Start
+    // before the lip, in case the facing projects beyond the stone.
+    let m = |v| rules.scale.metres(v);
+    let side = Vec3::Y.cross(forward);
+    let back = rules.body().radius_m;
+    let clearance = [HAND_ASIDE_M, -HAND_ASIDE_M].map(|aside| {
+        let hand = edge + side * m(aside) + Vec3::Y * m(0.9);
+        let from = hand - forward * back;
+        let to = hand + forward * m(past);
+        let way = stone.ball_way(from, to, m(HAND_RADIUS_M));
+        if way >= 1. {
+            return past;
+        }
+        rules.scale.real((m(past) + back) * way - back) - HAND_RADIUS_M
+    });
+    let room = clearance[0].min(clearance[1]);
+    if room < past {
+        // The hand sweep only chooses how to pull. Even a flush side wall
+        // can leave room to plant both boots. A rail may have no such top.
+        if let Some(short) = close_finish(stone, edge, forward, room.max(PLACE_STEP_M), rules) {
+            return Some(short);
+        }
+        long.pull = Pull::Tucked(clearance.map(|space| space < past));
+    }
+    Some(long)
 }
 
 /// When the last stride runs into a wall, try a short pull. The heels
 /// can project over the near lip, but both ankles and toes must be on rock.
-fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> Option<Finish> {
+fn close_finish(
+    stone: &Stone,
+    edge: Vec3,
+    forward: Vec3,
+    room_m: f32,
+    rules: &WalkRules,
+) -> Option<Finish> {
     let m = |v| rules.scale.metres(v);
     let body = rules.body();
     let stand = rules.limits();
@@ -166,7 +212,7 @@ fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> 
         }
         let mut finish = standing_place(stone, edge, forward, (past, DIP_M), rules)?;
         let at = finish.landing;
-        finish.compact = true;
+        finish.pull = Pull::Sill;
         (stone.is_clear(at, body)
             && !stone.step(at, Vec2::ZERO, body, stand).blocked
             && !stone.is_in_deep_water(at, stand))
@@ -177,6 +223,7 @@ fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> 
         .rev()
         .map(|n| f32::from(n) * PLACE_STEP_M)
         .chain([0.04, 0.03, 0.02])
+        .filter(|&past| past <= room_m)
         .find_map(fits)
 }
 
@@ -298,7 +345,7 @@ fn standing_place(
     Some(Finish {
         exit,
         landing,
-        compact: false,
+        pull: Pull::Stride,
     })
 }
 

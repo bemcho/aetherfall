@@ -418,14 +418,15 @@ fn area_streets(
     room: &BerthRoom,
     benches: &Benches,
 ) -> Result<Streets, WaysError> {
+    let half_width_m = plan.half_width_m();
     let stair_side_m = MAIN_STAIR_WIDTH_M as f32 * 0.5;
-    let climbs_the_drawn_stair = plan.comes_within(HALF_WIDTH_M + stair_side_m, MAIN_STAIR);
+    let climbs_the_drawn_stair = plan.comes_within(half_width_m + stair_side_m, MAIN_STAIR);
     if climbs_the_drawn_stair && !has_the_main_stair(table) {
         return Err(WaysError::AnotherStair);
     }
-    let lanes = proven_lanes(grid, CITY_NORTH_WEST, &plan.runs)?;
+    let lanes = proven_lanes(grid, CITY_NORTH_WEST, &plan.runs, half_width_m)?;
     if climbs_the_drawn_stair
-        && let Some(at) = stair::first_disagreement(grid, &plan.runs, HALF_WIDTH_M)
+        && let Some(at) = stair::first_disagreement(grid, &plan.runs, half_width_m)
     {
         return Err(WaysError::StairSteps(at));
     }
@@ -451,14 +452,19 @@ fn proven_ways(
     runs: &[Run],
     room: &BerthRoom,
 ) -> Result<Streets, WaysError> {
-    let lanes = proven_lanes(grid, origin, runs)?;
+    let lanes = proven_lanes(grid, origin, runs, HALF_WIDTH_M)?;
     with_places(grid, origin, lanes, room, &Benches::none())
 }
 
 /// The lanes of `runs`, only if the map carries every run and join of them.
-fn proven_lanes(grid: &StreetGrid, origin: Cell, runs: &[Run]) -> Result<Streets, WaysError> {
-    let Some(streets) = lanes(grid, origin, runs, HALF_WIDTH_M).filter(is_joined) else {
-        let is_missing = |run: &Run| split_crossings(grid, origin, &[*run], HALF_WIDTH_M).is_none();
+fn proven_lanes(
+    grid: &StreetGrid,
+    origin: Cell,
+    runs: &[Run],
+    half_width_m: f32,
+) -> Result<Streets, WaysError> {
+    let Some(streets) = lanes(grid, origin, runs, half_width_m).filter(is_joined) else {
+        let is_missing = |run: &Run| split_crossings(grid, origin, &[*run], half_width_m).is_none();
         let missing = runs.iter().copied().find(is_missing);
         return Err(missing.map_or(WaysError::Joins, WaysError::Run));
     };
@@ -809,7 +815,7 @@ mod tests {
     /// The ways with the shipped benches over a flat square but for the cells `is_missing` picks.
     fn ways_with_benches(is_missing: impl Fn(Cell) -> bool) -> Streets {
         let (grid, origin) = square_map(is_missing);
-        let lanes = proven_lanes(&grid, origin, &square_runs()).unwrap();
+        let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
         with_places(&grid, origin, lanes, &room(), &Benches::shipped()).unwrap()
     }
 
@@ -900,7 +906,7 @@ mod tests {
                 _ => 0.0,
             })
         });
-        let lanes = proven_lanes(&grid, origin, &square_runs()).unwrap();
+        let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
 
         let places = berths::places(&grid, origin, &lanes, &room(), &shipped).unwrap();
 
@@ -954,7 +960,7 @@ mod tests {
         let past = [3.0, 295.0 + room().row_m];
         benches.all[0].at =
             [0, 1].map(|axis| benches.all[0].at[axis] + past[axis] - to_the_place[axis]);
-        let lanes = proven_lanes(&grid, origin, &square_runs()).unwrap();
+        let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
         let with_the_bench = berths::places(&grid, origin, &lanes, &room(), &benches);
         assert_eq!(with_the_bench.err(), Some([3.0, 295.0]));
 
@@ -1052,7 +1058,7 @@ mod tests {
     fn nobody_waits_at_a_thing_beside_the_ways_or_passes_it_on_the_way_in() {
         let (grid, origin) = square_map(|_| false);
         let places_beside = |in_the_way: Vec<Circle>| {
-            let lanes = proven_lanes(&grid, origin, &square_runs()).unwrap();
+            let lanes = proven_lanes(&grid, origin, &square_runs(), HALF_WIDTH_M).unwrap();
             let streets = Streets {
                 in_the_way,
                 ..lanes

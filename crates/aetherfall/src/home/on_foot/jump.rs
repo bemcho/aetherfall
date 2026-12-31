@@ -105,6 +105,13 @@ impl Jump {
         }
     }
 
+    /// The closed room around it, as the car of a lift, has gone by `way`. Its start and its height
+    /// are places in that room, so the way of the room is no part of the jump.
+    pub(super) fn goes_along(&mut self, way: Vec3) {
+        self.from += way;
+        self.peak_y += way.y;
+    }
+
     /// The level velocity after `seconds` of keys that mean `heading`, and the way of that time, in
     /// real metres. Without keys it stays `velocity_m_s`.
     pub(super) fn steer(

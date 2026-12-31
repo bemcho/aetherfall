@@ -441,6 +441,33 @@ fn independent_reach_needs_real_room_on_a_sill() {
     assert_eq!(w.posture, Posture::Standing);
 }
 
+/// An open door admits the walking capsule, but one hand would catch
+/// the projecting stone frame on a full stride. Either jamb can be near.
+#[test]
+fn a_pull_beside_an_open_door_finishes_on_the_sill() {
+    for sign in [-1., 1.] {
+        let mut faces = floor(0., -5., FRONT).to_vec();
+        faces.extend(extruded(&[(0., 0.), (0., 1.94), (BACK, 1.94)], -4., 4.));
+        let front = -FRONT - 0.16;
+        faces.extend(upright((sign * 0.40, front), (sign * 2., front), 1.94, 5.));
+        let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+        assert!((w.feet.y - 1.94).abs() < 0.01);
+        assert!((0.0..0.16).contains(&(-w.feet.z - FRONT)), "{w:?}");
+    }
+}
+
+#[test]
+fn a_side_wall_flush_with_the_lip_leaves_room_to_pull_up() {
+    for sign in [-1., 1.] {
+        let mut faces = floor(0., -5., FRONT).to_vec();
+        faces.extend(extruded(&[(0., 0.), (0., 1.94), (BACK, 1.94)], -4., 4.));
+        let x = sign * 0.42;
+        faces.extend(upright((x, -FRONT), (x, -FRONT - BACK), 1.94, 5.));
+        let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+        assert!((w.feet.y - 1.94).abs() < 0.01, "{w:?}");
+    }
+}
+
 /// Both walls meet in front of the walker, who faces the corner of a block
 /// that fills x and z below the front plane.
 #[test]
@@ -511,6 +538,18 @@ fn a_thin_bar_is_held_and_climbed_over_to_the_floor_behind() {
     faces.extend(bar((0., 0.04), (1.52, 1.55)));
     let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
     assert!(w.feet.y.abs() < 0.01 && w.feet.z < -1.4, "{w:?}");
+}
+
+#[test]
+fn a_post_beside_a_thin_bar_still_leaves_a_way_to_the_far_floor() {
+    for sign in [-1., 1.] {
+        let mut faces = floor(0., -5., 6.).to_vec();
+        faces.extend(bar((0., 0.04), (1.52, 1.55)));
+        let front = -FRONT - 0.5;
+        faces.extend(upright((sign * 0.40, front), (sign * 2., front), 0., 5.));
+        let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+        assert!(w.feet.y.abs() < 0.01 && w.feet.z < -1.4, "{w:?}");
+    }
 }
 
 /// A railing on a wall, with a floor behind it higher than the one in front.

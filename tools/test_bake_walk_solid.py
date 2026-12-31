@@ -46,6 +46,37 @@ def quantized_triangle():
 
 
 class WalkSolid(unittest.TestCase):
+    def test_only_the_moving_leaf_is_missing_from_static_stone(self):
+        fixed = baker.Obstacles(with_rooms=True)
+        for side in ("left", "right"):
+            for level in ("near", "middle", "far"):
+                self.assertFalse(fixed.node(f"door-{side}-{level}-076"))
+                self.assertTrue(fixed.node(f"great-door-{level}-076"))
+                self.assertTrue(fixed.node(f"door-{side}-{level}-076-wall"))
+        self.assertTrue(fixed.node("entrance-room-076"))
+        self.assertEqual(fixed.hidden_nodes, 0)
+
+    def test_old_lift_remains_solid_and_a_moving_lift_requires_every_panel(self):
+        old = baker.Obstacles(with_rooms=True)
+        service = baker.Obstacles(with_rooms=True, moving_lift=True)
+        for name in ("shaft-and-landing-stops", "instrument-lock", "upperwest-jamb",
+                     "lift-leaf-near-009", "cabin-trim", "concourse-and-lower-passage"):
+            self.assertTrue(service.node(name), name)
+        for name in ("cabin", "carupperwest", "caruppereast", "carlowerwest", "carlowereast",
+                     "upperwest", "uppereast", "lowerwest", "lowereast",
+                     "laboratory-lock-west-leaf", "laboratory-lock-east-leaf"):
+            self.assertTrue(old.node(name))
+            self.assertFalse(service.node(name))
+        old.check_lift()
+        with self.assertRaisesRegex(baker.BakeError, "lift-leaf"):
+            service.check_lift()
+        for number in range(1, 9):
+            for level in ("near", "middle", "far"):
+                panel = f"lift-leaf-{level}-{number:03}"
+                self.assertTrue(old.node(panel))
+                self.assertFalse(service.node(panel))
+        service.check_lift()
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

@@ -1,5 +1,23 @@
 # Open issues
 
+## The rock survey can report a new hole when a high landing crosses an existing sky ray
+
+On 31/12/2026, the R25 entrance check classified ten detail rays and nine
+distance rays beside the west belvedere as new views through the ground.
+The R24 and R25 rays have identical eyes and directions. Neither version
+hits a surface before the sky. All 475 lower-deck probes still hit the
+same travertine. Paving at door 074 and the bronze above it changed the
+highest surface in the depth grid, which moved the reported entry point.
+Changing only those grid cells back reproduced the earlier result.
+
+The scanner is at
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/torn-rock/src/depth.py`.
+Keep the original flags. For a new deep group on a multilevel street, compare
+the first drawn and solid contacts on the same rays in both cities. Test a
+real removed slab and the unchanged deck below the belvedere as controls.
+The captured geometry, ray positions and comparison are in
+[/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-access-r25/ring-causes/final-5f1b531d/RESULT.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/city-access-r25/ring-causes/final-5f1b531d/RESULT.md).
+
 ## Compare all paths before accepting a pocket behind furniture
 
 On 29/12/2026 the west pond bench change exposed a gap in

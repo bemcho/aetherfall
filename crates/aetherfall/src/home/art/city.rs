@@ -140,23 +140,40 @@ struct FilePin<'a> {
 /// R22 adds the stair to door 021 and repairs the Orchard Court planter and rock strips.
 /// RC31's lower edge now meets the stair. Its picking bounds follow the new stone.
 /// Street heights, water, maps and quays still match R21.
+/// R23 fits the west lodge bank to the paving and closes the opening beyond door 021.
+/// Only RC69's north picking bound moves. Water, heights, plants and the surveyor stay the same.
+/// R24 backs the flowers by door 021 and seals the pond joint and the return at the lodge.
+/// The layout, water, heights, plants and surveyor are unchanged from the lodge build.
+/// R25 pairs the opening house doors with the new rooms, restores the arcade paths and
+/// widens the two sides of the central stair. New walking cells enable the moving lift.
+/// Playground hinges, garden placements and the picking table follow the new geometry.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r22/city",
+    folder_in_data: "release-2c4e6706-r25/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "5bd49d16bbe8a54a0f3c3c89bfc736a5cf819949065c11908dafa84c9edb7256",
-        register_pin: "2cb0d013003c26a3116dee3942c12c01c61bb5b6e401553dec6db9fa08e5d1c4",
+        placement_pin: "5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5",
+        register_pin: "0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "486995b8a0c71f65a785959658bb5c1cc6db53bd6f027c18b7819c79d1a3d21b",
+    table_pin: "370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
     heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 
 /// The release the game checks and shows.
 const INSTALLED_ART: &ArtPins<'static> = &INSTALLED.art;
+
+impl CityRelease<'_> {
+    /// The release alone, such as `release-2c4e6706-r22`.
+    fn name(&self) -> &str {
+        self.folder_in_data
+            .split_once('/')
+            .map_or(self.folder_in_data, |(name, _)| name)
+    }
+}
+
 /// The asset source the city's files load from.
 pub(super) const SOURCE: &str = "city";
 /// The asset source the gardens release's files load from, rooted at its folder.
@@ -407,6 +424,8 @@ pub(crate) struct NewCity {
     phase: Phase,
     failure: Option<String>,
     reported_totals: Option<(u64, u64, u64)>,
+    /// Whether the log says that this release loaded. A return to Home warms it up again.
+    reported_loaded: bool,
     parts: Vec<Part>,
     /// The SHA-256 of each checked part's file, by the part's name.
     digests: BTreeMap<String, String>,
@@ -538,6 +557,7 @@ impl NewCity {
             phase: Phase::Idle,
             failure: None,
             reported_totals: None,
+            reported_loaded: false,
             parts: Vec::new(),
             digests: BTreeMap::new(),
             shared_maps: Vec::new(),
@@ -651,6 +671,7 @@ impl NewCity {
         let message = format!(
             "Rock City unavailable\n\n{folder}\n{problem}\n\n{advice}\n\nPress F12 to quit."
         );
+        info!("City release {}: not loaded", INSTALLED.name());
         warn!("Home: city unavailable reason={reason}");
         warn!("{message}");
         self.failure = Some(message);
@@ -825,6 +846,10 @@ impl NewCity {
         warm_up.step(progress.delta_s, !progress.quiet(), rules);
         if warm_up.settled() < rules.settle_s {
             return;
+        }
+        if !self.reported_loaded {
+            info!("City release {}: loaded", INSTALLED.name());
+            self.reported_loaded = true;
         }
         if progress.held {
             self.hold();

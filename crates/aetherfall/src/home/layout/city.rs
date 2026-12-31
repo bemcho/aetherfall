@@ -139,7 +139,7 @@ pub(super) mod paired {
         table_error,
     };
 
-    /// R15 through R22 share the floor of the RC-09 refit's main stair and the mended gardens.
+    /// R15 through R25 share the floor of the RC-09 refit's main stair and the mended gardens.
     /// Neither pond has street cells on the open water.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
         street_cells: 225_628,
@@ -162,7 +162,7 @@ pub(super) mod paired {
     };
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
-        table_pin: "486995b8a0c71f65a785959658bb5c1cc6db53bd6f027c18b7819c79d1a3d21b",
+        table_pin: "370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
         heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
         floor: &RC09_FLOOR,
     };
@@ -1040,7 +1040,7 @@ mod release_tests {
         assert_eq!(
             RC09_PINS.heights_pin,
             "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
-            "the heights of R15 through R22, never R14's a8aae30a, R7's 2f2b9d76, R5a's fb6d055c or R2's ff129580"
+            "the heights of R15 through R25, never R14's a8aae30a, R7's 2f2b9d76, R5a's fb6d055c or R2's ff129580"
         );
         // The offline control names its own digests and does not follow INSTALLED.
         assert_eq!(
@@ -1122,7 +1122,7 @@ mod release_tests {
     // or private files belong in a checkout, and this test never writes to the given folders.
     // The live loader on the installed release folder, and its refusal of the control's files.
     #[test]
-    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r22/city folder> and --skip city-dir=<51e4bd78 folder>"]
+    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r25/city folder> and --skip city-dir=<51e4bd78 folder>"]
     fn private_installed_layout_loads_through_the_live_loader_and_the_control_does_not() {
         let rc09_dir = private_dir("rc09-dir");
         let (_, heights) = private_pair(&rc09_dir, &rc09_dir);

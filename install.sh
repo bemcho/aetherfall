@@ -633,6 +633,41 @@ EOF
     printf '%s\n' "$choice"
 }
 
+# For an update-only release, the full ZIP is still hosted on the base
+# release. An installed base avoids downloading and extracting it.
+install_from_base() {
+    read -r previous update_name update_size update_sum base_bytes <<EOF
+$1
+EOF
+    [ "$archive_name" = "aetherfall-city-${previous##*-}.zip" ] || refuse_damaged_list
+    archive_name=$update_name
+    archive_size=$update_size
+    archive_sum=$update_sum
+    pieces=
+    find_archive
+    patch=$archive
+    read_list
+    if [ -d "$data/$previous" ] && [ ! -L "$data/$previous" ]; then
+        result=0
+        run_city_installer "$patch" || result=$?
+        case $result in
+            0) return ;;
+            3) say "The local copy of $previous is incomplete. Getting a clean base archive." ;;
+            *) give_up "$result" 'the city update could not be installed' ;;
+        esac
+    fi
+    address=${AETHERFALL_CITY_URL:-https://github.com/bemcho/aetherfall/releases/download/city-${previous##*-}}
+    # The two extractions share one temporary folder. Unchanged files move into place.
+    patch_bytes=$(LC_ALL=C /usr/bin/env unzip -Z -t "$patch" 2>/dev/null |
+        awk '$4 == "bytes" && $5 == "uncompressed," { print $3 }')
+    is_number "$patch_bytes" || patch_bytes=$unpacked_bytes
+    staged=$((base_bytes + patch_bytes))
+    if [ "$staged" -gt "$unpacked_bytes" ]; then unpacked_bytes=$staged; fi
+    find_archive
+    run_city_installer "$patch" --base-archive "$archive" ||
+        give_up $? 'the base and city update could not be installed'
+}
+
 # tools/install_city.sh owns the city: it unpacks, checks every file and leaves a good city alone.
 install_city() {
     if [ -e "$target" ]; then
@@ -643,6 +678,12 @@ install_city() {
     mkdir -p "$data"
     try_lock ||
         stop "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it, and any folder $data/.install-city.* too, and run this again."
+    base_update=$(run_city_installer --base) || give_up $? 'cannot read the base city release'
+    if [ -n "$base_update" ]; then
+        install_from_base "$base_update"
+        release_lock
+        return
+    fi
     # Prefer a complete local ZIP. Otherwise a matching previous city can
     # supply unchanged files while the standard downloader fetches one update.
     update=

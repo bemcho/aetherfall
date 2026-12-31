@@ -4,8 +4,8 @@
 --version 2c4e6706-r11-ktx2, --version 2c4e6706-r12-ktx2,
 --version 2c4e6706-r13-ktx2, --version 2c4e6706-r14-ktx2, --version 2c4e6706-r15-ktx2,
 --version 2c4e6706-r16-ktx2 (R17's city too), --version 2c4e6706-r18-ktx2,
---version 2c4e6706-r19-ktx2, --version 2c4e6706-r20-ktx2, --version 2c4e6706-r21-ktx2
-or --version 2c4e6706-r22-ktx2.
+--version 2c4e6706-r19-ktx2, --version 2c4e6706-r20-ktx2, --version 2c4e6706-r21-ktx2,
+--version 2c4e6706-r22-ktx2 --version 2c4e6706-r23-ktx2 --version 2c4e6706-r24-ktx2 or --version 2c4e6706-r25-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -83,7 +83,7 @@ RC09 = {
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8,
-# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21 and the installed R22. R7 differs from R6 in its placement, maps, register,
+# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23, R24 and the installed R25. R7 differs from R6 in its placement, maps, register,
 # island, street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
 # maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
@@ -1488,6 +1488,8 @@ STEP_COUNTS_TO_R12 = {"walked": 15}
 DOOR_COUNTS = {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}
 DOOR_COUNTS_TO_R12 = {"great-door": 76, "city-lamp-wall": 76}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
+# The two side passages lose four posts and three spans each.
+OPEN_RAIL_COUNTS = {"post": 116, "bars": 103, "rail": 103}
 # A bay is the bars and the rail with the post before them, an end the last post of a run. Where
 # runs meet, one post serves both. R13 has them on the 14 landings and in the 4 bays of the
 # forecourt: the flights keep the old bars.
@@ -1497,7 +1499,8 @@ ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
 # A small door's lamp is as much smaller as the door. A leaf fits the lift's opening.
 DOOR_SIZES = MappingProxyType({
-    "great-door": (0.68, 0.74, 0.88, 1), "city-lamp-wall": (2.18 * 0.74, 2.18),
+    **dict.fromkeys(("great-door", "door-left", "door-right"), (0.68, 0.74, 0.88, 1)),
+    "city-lamp-wall": (2.18 * 0.74, 2.18),
     "lift-leaf": (2.36 / 5.88,)})
 STONE_LEVELS = MappingProxyType({"detail": DISTANCES, "distance": ("middle", "far")})
 
@@ -1533,7 +1536,7 @@ LEVELLED_KINDS = MappingProxyType({
     # The wall lamps are named as the city's lamps, so that the game lights the ground under them.
     DOOR_PART: LevelledKind(
         "piece of the doors",
-        re.compile(rf"(?P<kind>great-door|city-lamp-wall|lift-leaf)-(?P<distance>"
+        re.compile(rf"(?P<kind>great-door|door-left|door-right|city-lamp-wall|lift-leaf)-(?P<distance>"
                    rf"{'|'.join(DISTANCES)})-(?P<place>[0-9]{{3}})"),
         DOOR_COUNTS, DOOR_SIZES,
         dict.fromkeys(DOOR_SIZES, "stair-lantern-"), {"detail": DISTANCES, "distance": DISTANCES},
@@ -1555,10 +1558,33 @@ def levelled_stand(node, shape, kind, label):
     return tuple(node["translation"]), turn_upright(rotation, label)
 
 
+def require_hinges(stands, sizes):
+    """Every movable door has two panels, each on the pivot of its own stone frame."""
+    def places(shape):
+        return {place for name, place in stands if name == shape}
+
+    left, right = places("door-left"), places("door-right")
+    if not left and not right:
+        return  # The earlier cities have a single rigid mesh for the frame and leaves.
+    require(left == right == places("great-door"), "the frames do not all have paired leaves")
+    for place in sorted(left):
+        frame = "great-door", place
+        (east, up, south), angle = stands[frame]
+        scale = sizes[frame]
+        c, s = math.cos(angle), math.sin(angle)
+        for side, x in (("door-left", -2.23), ("door-right", 2.23)):
+            leaf = side, place
+            pivot, turn = stands[leaf]
+            expected = (east + scale * (x * c + .16 * s), up + scale * .79,
+                        south + scale * (.16 * c - x * s))
+            require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
+                    and sizes[leaf] == scale, f"{side}-{place}: hinge off its frame")
+
+
 def levelled_pieces(doc, kind):
     """Each piece by its kind and place, with the distances it has a level for, and the one stand
     of them all: their place and turn."""
-    distances, stands = defaultdict(list), {}
+    distances, stands, sizes = defaultdict(list), {}, {}
     for node in doc["nodes"]:
         label = f"{kind.noun} {node.get('name')}"
         found = kind.name.fullmatch(node.get("name", ""))
@@ -1573,7 +1599,11 @@ def levelled_pieces(doc, kind):
         stand = levelled_stand(node, found["kind"], kind, label)
         require(stands.setdefault(piece, stand) == stand,
                 f"{label}: stands apart from the rest of its piece")
+        require(sizes.setdefault(piece, node["scale"][0]) == node["scale"][0],
+                f"{label}: size changes between levels")
         distances[piece].append(found["distance"])
+    if "door-left" in kind.sizes:
+        require_hinges(stands, sizes)
     return distances, stands
 
 
@@ -1588,6 +1618,8 @@ def require_own_places(stands, kind):
 
 def require_counts(found, kind, name):
     """As many pieces of each kind as the newest city has, or as the cities before had."""
+    if kind.counts == RAIL_COUNTS and dict(found) == OPEN_RAIL_COUNTS:
+        return
     for shape in kind.counts:
         counts = kind.counts_of(shape)
         require(found[shape] in counts, f"{found[shape]} times {kind.noun} {shape}, "
@@ -3096,13 +3128,59 @@ R22_KTX2 = R21_KTX2._replace(
     register_size=170814,
     distance_bounds="93aadd9c7c82ece02de85e7bcb08c242512f987d17868f658e03d5dfeb0792f6",
     sums="34a0ecbef92ba1e5a0262740461d35c4cadf85d04e8ed9436d9eff3ed99fc539")
+# R23 closes the west lodge and staircase joints. No flow or quay model changes.
+R23_KTX2 = R22_KTX2._replace(
+    name="2c4e6706-r23-ktx2",
+    pins=MappingProxyType({
+        **R22_KTX2.pins,
+        PLACEMENT: "4cb18374120809ead153cbb8b9c7d8590d0650f11de57facd80376795a94c4a6",
+    }),
+    register="d0162e4269efbd52615d12c037cbb053f43d9a460e82ee0536490f757aecaefb",
+    table="b17fd01695219f5f2a306d5052dfd7d2e43697237f00d4fedf395853e7aa91ee",
+    distance_bounds="434da08737c82fe5e5ef4c96bebdb433972870697037f60e4d1b2c29346295a5",
+    canal=MappingProxyType({
+        **R22_KTX2.canal,
+        "island": "702e62919adb6ad90fedaf03236377a78e6157cdcff6129d2487db05a3d80725",
+    }),
+    sums="a1f4cf151a6320cce17e2f7f258133e07f0c158c09263e9acbed39f2f0a9cea5")
+# R24 keeps the lodge map, closes the pond joint and backs the stair-side planter.
+R24_KTX2 = R23_KTX2._replace(
+    name="2c4e6706-r24-ktx2",
+    pins=MappingProxyType({
+        **R23_KTX2.pins,
+        PLACEMENT: "3cd2a73670d721d4d12231923270c370d296cf4d727c42db685d9c4432ca5b30",
+    }),
+    register="1bcf7b9d3f3f05c160990f17606d44a28b660323e8daa5d5dfaff08b560dd5fc",
+    register_size=170816,
+    distance_bounds="9e993570c02d2b4ca868bbb6b4ecee665c8052374c16531b8e3be15de4531296",
+    canal=MappingProxyType({
+        **R23_KTX2.canal,
+        "island": "b4bf906a793dee4a61a65e981f11ba9b4fa4d88ee867a9bc831f6f272174ce4a",
+    }),
+    sums="1accc526ca3790a558d49a34856873588a07e1c35c3bcadbf1ce591661df53c4")
+# R25 pairs 75 sets of leaves with their rooms, walking ground and working lift.
+R25_KTX2 = R24_KTX2._replace(
+    name="2c4e6706-r25-ktx2",
+    pins=MappingProxyType({
+        **R24_KTX2.pins,
+        PLACEMENT: "5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5",
+    }),
+    register="0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6",
+    register_size=170818,
+    table="370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
+    distance_bounds="bcec2b518db22c4ced87287647ad3e7bde44a581a6abbdcb2e48a2a33f254d44",
+    canal=MappingProxyType({
+        **R24_KTX2.canal,
+        "island": "a12ee5a70fcd122d18aa8415b71347b2a3411144295ef533133bfe497ff35b78",
+    }),
+    sums="3554a6e0d5d90f1ff7dce4699083c8dd1580b56c11505dfb4691e57e090a863f")
 # The release the game reads, for the tools that look at the installed city alone.
-INSTALLED = R22_KTX2
+INSTALLED = R25_KTX2
 COMPRESSED = MappingProxyType(
     {version.name: version
      for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2,
                      R12_KTX2, R13_KTX2, R14_KTX2, R15_KTX2, R16_KTX2,
-                     R18_KTX2, R19_KTX2, R20_KTX2, R21_KTX2, R22_KTX2)})
+                     R18_KTX2, R19_KTX2, R20_KTX2, R21_KTX2, R22_KTX2, R23_KTX2, R24_KTX2, R25_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

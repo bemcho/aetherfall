@@ -1660,6 +1660,8 @@ mod tests {
 
     #[test]
     fn a_loaded_month_is_not_recorded() {
+        use crate::home::trial_card::TrialCard;
+
         let scratch = Scratch::new("slots-load-record");
         let record = scratch.0.join("record.log");
         let mut app = live_home(&scratch, &["--home-record", record.to_str().unwrap()]);
@@ -1668,6 +1670,12 @@ mod tests {
         let recorded = fs::read(&record).unwrap();
         write_save(&slot_path(&scratch, FIRST), &evening_of_day_5().save()).unwrap();
 
+        // Long Count's Trial still owns Escape before the next dawn step.
+        // Put it aside so the next Escape opens Pause and the load window.
+        assert_eq!(count::<TrialCard>(&mut app), 1);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(count::<TrialCard>(&mut app), 0);
+        assert_eq!(phase(&app), MatchPhase::Running);
         load(&mut app, FIRST);
         set_speed(&mut app, HomeSpeed::One);
         reach_tick(&mut app, dawn_of(6) + 1);

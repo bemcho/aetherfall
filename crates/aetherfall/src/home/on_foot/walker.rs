@@ -33,7 +33,7 @@ pub(super) const CROUCH_TOO: KeyCode = KeyCode::AltLeft;
 pub(super) const CROUCH_TOO_NAME: &str = "Left Alt";
 const AHEAD: KeyCode = KeyCode::KeyW;
 const LEFT: KeyCode = KeyCode::KeyA;
-const BACK: KeyCode = KeyCode::KeyS;
+pub(super) const BACK: KeyCode = KeyCode::KeyS;
 const RIGHT: KeyCode = KeyCode::KeyD;
 const RUN_KEYS: [KeyCode; 2] = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
 /// Every key that is the same for all players.
@@ -324,15 +324,22 @@ impl Walker {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         {
             self.balance.forward_held = steering.forward > 0.;
+            let catching = matches!(self.posture, Posture::InTheAir(jump) if jump.may_grab)
+                || matches!(self.posture, Posture::Climbing(climb) if climb.hanging());
+            let auto_pull =
+                self.balance
+                    .climbing
+                    .pull(catching, steering.jumps, self.balance.forward_held);
             if let Posture::Climbing(climb) = &mut self.posture
                 && climb.hanging()
             {
-                if steering.jumps || steering.forward < 0. {
-                    let (flight, velocity) = climb.let_go(self.feet, steering.jumps, rules);
+                let kick = steering.jumps && !self.balance.climbing.automatic();
+                if kick || steering.forward < 0. {
+                    let (flight, velocity) = climb.let_go(self.feet, kick, rules);
                     self.posture = Posture::InTheAir(flight);
                     self.velocity_m_s = velocity;
                 } else {
-                    climb.request_pull(self.balance.forward_held, solid, rules);
+                    climb.request_pull(self.balance.forward_held, auto_pull, solid, rules);
                 }
                 return;
             }
@@ -344,6 +351,11 @@ impl Walker {
             && heading(steering, view_yaw) != Vec2::ZERO
         {
             self.posture = Posture::Standing;
+            // A tap during the last frame of the pull belongs to this ledge.
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            if self.balance.climbing.automatic() && steering.jumps {
+                return;
+            }
         }
         let ended = match &mut self.posture {
             Posture::Climbing(_) => return,
@@ -361,20 +373,29 @@ impl Walker {
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
         }
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        if self.has_climb
+        let continuing = if self.has_climb
             && self.balance.ready
             && self.posture == Posture::Standing
             && !steering.jumps
             && steering.rolls.is_none()
             && !steering.crawls
             && !steering.crouches
-            && let Some(step) = Climb::walk_up(self, heading(steering, view_yaw), solid, rules)
         {
-            self.facing = yaw_of(step.forward.xz());
-            self.posture = Posture::Climbing(step);
-            return;
-        }
-        if steering.jumps && self.posture == Posture::Standing {
+            let direction = heading(steering, view_yaw);
+            if let Some(step) = Climb::walk_up(self, direction, solid, rules) {
+                self.facing = yaw_of(step.forward.xz());
+                self.posture = Posture::Climbing(step);
+                return;
+            }
+            self.balance.climbing.held()
+                && steering.forward > 0.
+                && Climb::obstacle_ahead(self.feet, direction, solid, rules)
+        } else {
+            false
+        };
+        #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+        let continuing = false;
+        if (steering.jumps || continuing) && self.posture == Posture::Standing {
             if self.has_climb && steering.rolls.is_none() {
                 let direction = heading(steering, view_yaw);
                 let forward = if direction == Vec2::ZERO {
@@ -394,12 +415,16 @@ impl Walker {
                 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
                 if self.balance.ready
                     && let Some((jump, velocity)) =
-                        Climb::reaching_jump(self, forward, direction, solid, rules)
+                        Climb::reaching_jump(self, forward, direction, continuing, solid, rules)
                 {
                     self.velocity_m_s = velocity;
                     self.posture = Posture::InTheAir(jump);
                     return;
                 }
+            }
+            // A held action can cross a real obstacle, never jump again on a miss.
+            if continuing {
+                return;
             }
             let mut jump = Jump::new(
                 self.feet,
