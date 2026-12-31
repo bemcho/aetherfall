@@ -233,6 +233,16 @@ fn independent_reach_from_the_rail_to_the_raised_door() {
 #[test]
 #[ignore = "opens the installed city, door hinges and both fitted skins"]
 fn the_raised_door_opens_during_a_pull_and_allows_the_next_step() {
+    check_raised_door(1.5);
+}
+
+#[test]
+#[ignore = "opens the installed city, door hinges and both fitted skins"]
+fn the_raised_door_waits_while_the_walker_hangs_at_its_sill() {
+    check_raised_door(4.5);
+}
+
+fn check_raised_door(pull_s: f32) {
     use crate::home::on_foot::{city_doors, fixtures::MovingSolids};
     let rules = WalkRules::trial();
     for source in [Source::Tidewarden, Source::Missing] {
@@ -254,19 +264,29 @@ fn the_raised_door_opens_during_a_pull_and_allows_the_next_step() {
             world.insert_resource(walk);
             let dt = 1. / f32::from(rate);
             let tick = |s: f32| (s * f32::from(rate)).round() as u32;
-            let pull = tick(1.5);
+            let pull = tick(pull_s);
+            let step = tick(pull_s + 2.5);
+            let enter = tick(pull_s + 2.75);
             let mut held = 0;
             let mut rest = None;
             take_refusals();
-            for frame in 0..tick(5.25) {
+            for frame in 0..tick(pull_s + 3.75) {
                 city_doors::tests::advance(&mut world, dt);
                 let mut w = world.resource::<OnFoot>().walker;
+                if frame == pull {
+                    assert!(crate::home::on_foot::hanging(world.resource::<OnFoot>()));
+                    assert!(
+                        world.resource::<city_doors::CityDoors>().is_open(16),
+                        "{source:?} at {rate} Hz, door shut at {pull_s} s, feet {:?}",
+                        w.feet
+                    );
+                }
                 // Land beside the right jamb, then turn into the middle of
                 // the doorway before walking between the open leaves.
                 let keys = Steering {
                     jumps: frame == tick(0.27),
-                    forward: f32::from((pull..pull + 2).contains(&frame) || frame >= tick(4.25)),
-                    right: -f32::from((tick(4.)..tick(4.25)).contains(&frame)),
+                    forward: f32::from((pull..pull + 2).contains(&frame) || frame >= enter),
+                    right: -f32::from((step..enter).contains(&frame)),
                     ..default()
                 };
                 let solid = world.resource::<MovingSolids>().around(w.feet, &stone);
@@ -277,7 +297,7 @@ fn the_raised_door_opens_during_a_pull_and_allows_the_next_step() {
                 world.resource_mut::<OnFoot>().walker = w;
                 world.resource_mut::<MovingSolids>().settle();
                 held += u32::from(crate::home::on_foot::hanging(world.resource::<OnFoot>()));
-                if frame == tick(4.) - 1 {
+                if frame == step - 1 {
                     let notes = take_refusals();
                     assert!(
                         held > tick(0.4)
