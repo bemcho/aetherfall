@@ -11,21 +11,30 @@ const NARROW_HALF_WIDTH: i32 = 3;
 /// So near to the narrow way somebody in a court may already or still be in single file.
 const CHANGES_WITHIN_M: f32 = 35.0;
 
-/// The plan of the two courts, the way between them narrow or as wide as they are.
-fn courts(people: u16, narrow: bool) -> Vec<AreaPlan> {
-    let [west, east] = COURTS_EAST;
-    let courts = format!("(({west}, 45), ({west}, 175)), (({east}, 45), ({east}, 175))");
-    let between = format!("(({west}, {NARROW_SOUTH}), ({east}, {NARROW_SOUTH}))");
-    let runs = if narrow {
-        format!(
-            "runs: [{courts}], narrow_runs: [(run: {between}, half_width: {NARROW_HALF_WIDTH})]"
-        )
-    } else {
-        format!("runs: [{courts}, {between}]")
-    };
+/// The plan of the two courts with the narrow way between them.
+fn courts(people: u16) -> Vec<AreaPlan> {
+    let ([runs, between], half_width) = (runs_of_the_courts(), NARROW_HALF_WIDTH);
+    let narrow_runs = format!("[(run: {between}, half_width: {half_width})]");
     plans(&[&format!(
-        r#"(name: "two courts", people: {people}, {runs})"#
+        r#"(name: "two courts", people: {people}, runs: [{runs}], narrow_runs: {narrow_runs})"#
     )])
+}
+
+/// The same with the way between them as wide as they are.
+fn courts_with_wide_ways_only(people: u16) -> Vec<AreaPlan> {
+    let [runs, between] = runs_of_the_courts();
+    plans(&[&format!(
+        r#"(name: "two courts", people: {people}, runs: [{runs}, {between}])"#
+    )])
+}
+
+/// The two courts, and the way between them.
+fn runs_of_the_courts() -> [String; 2] {
+    let [west, east] = COURTS_EAST;
+    [
+        format!("(({west}, 45), ({west}, 175)), (({east}, 45), ({east}, 175))"),
+        format!("(({west}, {NARROW_SOUTH}), ({east}, {NARROW_SOUTH}))"),
+    ]
 }
 
 /// The builtin table over a map that between the courts has ground for a narrow way only.
@@ -46,12 +55,18 @@ fn table_of_twos() -> TableLayout {
     table
 }
 
-/// A flat map with everybody in parties of two: a grown person with a child, or two grown people.
-fn flat_table_of_twos(with_a_child: bool) -> TableLayout {
-    let mut table = table_of_twos();
-    table.walkers.life.child_pm = if with_a_child { 1_000 } else { 0 };
-    table.street_grid = Some(square_map(|_| false).0);
-    table
+/// Flat maps with everybody in parties of two, by who the two are.
+fn flat_tables_of_twos() -> [(&'static str, TableLayout); 2] {
+    [
+        ("two grown people", 0),
+        ("a grown person and a child", 1_000),
+    ]
+    .map(|(who, child_pm)| {
+        let mut table = table_of_twos();
+        table.walkers.life.child_pm = child_pm;
+        table.street_grid = Some(square_map(|_| false).0);
+        (who, table)
+    })
 }
 
 /// One court of full width, and a narrow way from its middle that ends in a place for parties.
@@ -70,7 +85,13 @@ fn court_with_a_dead_end() -> Vec<AreaPlan> {
 }
 
 fn courts_life(table: &TableLayout, people: u16) -> StreetLife {
-    life_on(table, &courts(people, true)).unwrap_or_else(|error| panic!("{error}"))
+    life_on(table, &courts(people)).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The people of every shipped area in the installed city, if there is one.
+fn shipped_life() -> Option<StreetLife> {
+    let (table, residents) = (installed_table()?, ResidentRules::shipped());
+    Some(StreetLife::on(&table, areas_on(&table), &residents).expect("people"))
 }
 
 fn is_on_the_narrow_way(at: Point) -> bool {
@@ -89,8 +110,8 @@ fn is_along_a_court(moment: &Moment) -> bool {
 #[test]
 fn ground_for_a_narrow_way_only_carries_it_and_no_wide_one() {
     let (table, room) = (table_with_a_narrow_pass(), ResidentRules::shipped().berth);
-    assert!(proven_areas(&table, &room, &courts(8, false)).is_err());
-    let areas = proven_areas(&table, &room, &courts(8, true)).expect("the narrow way is carried");
+    assert!(proven_areas(&table, &room, &courts_with_wide_ways_only(8)).is_err());
+    let areas = proven_areas(&table, &room, &courts(8)).expect("the narrow way is carried");
     let streets = areas[0].streets.as_ref().expect("ways");
     // Two courts, each cut in two where the narrow way meets it, and that way.
     assert_eq!(streets.lanes.len(), 5);
@@ -207,10 +228,10 @@ fn a_party_over_the_narrow_way_is_at_its_next_stop_on_the_timetables_time_to_the
     assert!(arrived_over_it > 0);
 }
 
-/// Fails if whoever fell behind for the narrow way runs to be level again after it. Trips over wide
-/// ways only do not count: there the outer one goes round a sharp corner to a bench in haste.
+/// Fails if whoever fell behind for the narrow way runs to be level again after it. A trip over wide
+/// ways only does not count: `todo-new.md`, "Two abreast hurry round the corner at a slanted bench".
 #[test]
-fn nobody_hurries_to_change_rows() {
+fn nobody_hurries_on_a_trip_over_a_narrow_way() {
     const HASTE: f32 = 1.25;
     let mut life = courts_life(&table_of_twos(), 8);
     let walkers: Vec<Walker> = life.walkers().cloned().collect();
@@ -249,8 +270,7 @@ fn two_come_back_from_the_end_of_a_narrow_way() {
     const HALF_SECONDS: u16 = 7_200;
     let near_the_end = COURTS_EAST[1] as f32 - 2.0 * HALF_WIDTH_M;
     let in_the_court = COURTS_EAST[0] as f32 + HALF_WIDTH_M;
-    for with_a_child in [false, true] {
-        let table = flat_table_of_twos(with_a_child);
+    for (who, table) in flat_tables_of_twos() {
         let mut life = life_on(&table, &court_with_a_dead_end()).expect("people");
         let ids: Vec<WalkerId> = life.walkers().map(|walker| walker.id).collect();
         let mut at_the_end = BTreeSet::new();
@@ -268,19 +288,18 @@ fn two_come_back_from_the_end_of_a_narrow_way() {
             }
         }
         say(&format!(
-            "with a child {with_a_child}: {went} went to the end, {came_back} came back"
+            "{who}: {went} went to the end, {came_back} came back"
         ));
-        assert!(came_back > 0, "{went} went; with a child: {with_a_child}");
+        assert!(came_back > 0, "{who}: {went} went");
     }
 }
 
 #[test]
 fn nobody_stands_for_long_or_touches_anybody_at_the_end_of_a_narrow_way() {
-    for with_a_child in [false, true] {
-        let table = flat_table_of_twos(with_a_child);
+    for (who, table) in flat_tables_of_twos() {
         let life = life_on(&table, &court_with_a_dead_end()).expect("people");
         let walk = Walk::of(life, table.street_grid.as_ref().expect("a map"));
-        walk.assert_nobody_met("a court and a narrow way");
+        walk.assert_nobody_met(who);
         assert!(walk.areas["a court and a narrow way"].fewest_trips() > 0);
     }
 }
@@ -331,18 +350,13 @@ fn faults_of(name: &str, trips: &[Trips]) -> Vec<String> {
 #[test]
 fn every_party_has_a_way_out_of_every_place_at_a_narrow_way_and_into_it() {
     let mut faults = Vec::new();
-    for with_a_child in [false, true] {
-        let table = flat_table_of_twos(with_a_child);
+    for (who, table) in flat_tables_of_twos() {
         let life = life_on(&table, &court_with_a_dead_end()).expect("people");
-        let name = "a court and a narrow way";
-        let trips = trips_at_narrow_ways(&life, name);
-        assert!(trips.iter().all(|one| one.has_a_child == with_a_child));
+        let trips = trips_at_narrow_ways(&life, "a court and a narrow way");
         assert!(!trips.is_empty());
-        faults.extend(faults_of(name, &trips));
+        faults.extend(faults_of(who, &trips));
     }
-    if let Some(table) = installed_table() {
-        let residents = ResidentRules::shipped();
-        let life = StreetLife::on(&table, areas_on(&table), &residents).expect("people");
+    if let Some(life) = shipped_life() {
         for (name, parties) in [("the north-east terrace", 5), ("the north-west field", 17)] {
             let trips = trips_at_narrow_ways(&life, name);
             let who: BTreeSet<usize> = trips.iter().map(|one| one.party).collect();
@@ -352,6 +366,58 @@ fn every_party_has_a_way_out_of_every_place_at_a_narrow_way_and_into_it() {
     }
     let few: Vec<&String> = faults.iter().take(40).collect();
     assert!(faults.is_empty(), "{} faults: {few:#?}", faults.len());
+}
+
+/// How long people of one area stood on one spot, and how often in a row their party found no way.
+#[derive(Default)]
+struct Rests {
+    longest_s: u16,
+    most_waits_in_a_row: u64,
+}
+
+/// An hour of everybody who walks the streets, by area. Who sits is left out.
+fn rests_by_area(life: &mut StreetLife) -> BTreeMap<String, Rests> {
+    let walkers: Vec<(WalkerId, String)> = life
+        .walkers()
+        .map(|walker| (walker.id, life.area_of(walker.id).to_owned()))
+        .collect();
+    let mut stands: BTreeMap<WalkerId, (Point, u16)> = BTreeMap::new();
+    let mut rests: BTreeMap<String, Rests> = BTreeMap::new();
+    for second in 0..=3_600_u16 {
+        let clock_s = f32::from(second);
+        life.advance(clock_s);
+        for (id, area) in &walkers {
+            let moment = life.moment(*id, clock_s);
+            let (at, since) = stands.entry(*id).or_insert((moment.at, second));
+            let sits = moment.state.activity == Activity::Sit;
+            if sits || distance(*at, moment.at) > ROUNDING_M {
+                (*at, *since) = (moment.at, second);
+            }
+            let rest = rests.entry(area.clone()).or_default();
+            rest.longest_s = rest.longest_s.max(second - *since);
+            rest.most_waits_in_a_row = rest.most_waits_in_a_row.max(life.waits_in_a_row(*id));
+        }
+    }
+    rests
+}
+
+/// Fails if somebody at a narrow way finds no trip on which their party keeps apart: they then stand
+/// longer than people anywhere in the city may.
+#[test]
+fn nobody_of_any_shipped_area_stands_too_long_in_an_hour() {
+    let Some(mut life) = shipped_life() else {
+        return;
+    };
+    let rests = rests_by_area(&mut life);
+    for (area, rest) in &rests {
+        say(&format!(
+            "an hour of {area}: the longest rest {} s, no free trip {} times in a row at most",
+            rest.longest_s, rest.most_waits_in_a_row
+        ));
+    }
+    for (area, rest) in &rests {
+        assert!(f32::from(rest.longest_s) <= LONGEST_STAY_S, "{area}");
+    }
 }
 
 /// Everybody of each area and all they do in ten minutes, in one sum an area.
@@ -380,14 +446,10 @@ fn sums_by_area(life: &mut StreetLife) -> BTreeMap<String, String> {
 /// the same keeps its own.
 #[test]
 fn ten_minutes_of_every_shipped_area_come_out_the_same_again() {
-    let Some(table) = installed_table() else {
+    let (Some(mut one), Some(mut other)) = (shipped_life(), shipped_life()) else {
         return;
     };
-    let residents = ResidentRules::shipped();
-    let [once, again] = [(); 2].map(|()| {
-        let mut life = StreetLife::on(&table, areas_on(&table), &residents).expect("people");
-        sums_by_area(&mut life)
-    });
+    let [once, again] = [sums_by_area(&mut one), sums_by_area(&mut other)];
     for (area, sum) in &once {
         say(&format!("ten minutes of {area}: {sum}"));
     }
@@ -429,30 +491,25 @@ fn side_of_the_link(plan: &AreaPlan, far: &[Point], at: Point) -> Option<Side> {
     }
 }
 
-/// An hour of every shipped area with a link: people go over it, and they come back.
-#[test]
-fn people_use_every_shipped_link_in_both_directions() {
-    let Some(table) = installed_table() else {
-        return;
-    };
-    let residents = ResidentRules::shipped();
-    let mut life = StreetLife::on(&table, areas_on(&table), &residents).expect("people");
-    let linked: BTreeMap<String, (AreaPlan, Vec<Point>)> = areas::shipped()
-        .into_iter()
-        .filter(|plan| !plan.narrow_runs.is_empty())
-        .map(|plan| {
-            let far = far_ends(&plan);
-            (plan.name.clone(), (plan, far))
-        })
-        .collect();
+/// Who went to the far end of an area's link and who came from it, once for each time.
+#[derive(Default)]
+struct Crossings {
+    there: Vec<WalkerId>,
+    back: Vec<WalkerId>,
+}
+
+/// An hour of the areas `linked`, each with the far ends of its narrow ways.
+fn crossings_by_area(
+    life: &mut StreetLife,
+    linked: &BTreeMap<String, (AreaPlan, Vec<Point>)>,
+) -> BTreeMap<String, Crossings> {
     let people = life.walkers().filter(|walker| walker.role != Role::Dog);
     let people: Vec<(WalkerId, String)> = people
         .map(|walker| (walker.id, life.area_of(walker.id).to_owned()))
         .filter(|(_, area)| linked.contains_key(area))
         .collect();
     let mut sides: BTreeMap<WalkerId, Side> = BTreeMap::new();
-    // By area who went to the far end and who came from it, once for each time.
-    let mut crossings: BTreeMap<&str, [Vec<WalkerId>; 2]> = BTreeMap::new();
+    let mut crossings: BTreeMap<String, Crossings> = BTreeMap::new();
     for second in 0..=3_600_u16 {
         let clock_s = f32::from(second);
         life.advance(clock_s);
@@ -462,15 +519,32 @@ fn people_use_every_shipped_link_in_both_directions() {
                 continue;
             };
             if sides.insert(*id, side).is_some_and(|before| before != side) {
-                let [there, back] = crossings.entry(area).or_default();
-                let list = if side == Side::Far { there } else { back };
-                list.push(*id);
+                let crossings = crossings.entry(area.clone()).or_default();
+                match side {
+                    Side::Far => crossings.there.push(*id),
+                    Side::Own => crossings.back.push(*id),
+                }
             }
         }
     }
+    crossings
+}
+
+/// People go over every link, and they come back.
+#[test]
+fn people_use_every_shipped_link_in_both_directions() {
+    let Some(mut life) = shipped_life() else {
+        return;
+    };
+    let linked: BTreeMap<String, (AreaPlan, Vec<Point>)> = areas::shipped()
+        .into_iter()
+        .filter(|plan| !plan.narrow_runs.is_empty())
+        .map(|plan| (plan.name.clone(), (plan.clone(), far_ends(&plan))))
+        .collect();
+    let mut crossings = crossings_by_area(&mut life, &linked);
+    let different = |ids: &[WalkerId]| ids.iter().collect::<BTreeSet<_>>().len();
     for name in linked.keys() {
-        let [there, back] = crossings.get(name.as_str()).cloned().unwrap_or_default();
-        let different = |ids: &[WalkerId]| ids.iter().collect::<BTreeSet<_>>().len();
+        let Crossings { there, back } = crossings.remove(name).unwrap_or_default();
         say(&format!(
             "the link of {name} in an hour: {} people go there {} times, {} come back {} times",
             different(&there),

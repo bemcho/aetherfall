@@ -2684,12 +2684,6 @@ impl StreetLife {
         }
     }
 
-    /// Whether the trip of `walker`'s party leads over a narrow way.
-    #[cfg(test)]
-    pub(in crate::home) fn takes_a_narrow_way(&self, walker: WalkerId) -> bool {
-        self.place_of(walker).1.trip.single_file.is_some()
-    }
-
     /// The number of the party `walker` travels with. Someone alone is a party.
     pub(in crate::home) fn party_of(&self, walker: WalkerId) -> usize {
         if let Some((_, (group, _))) = self.play_place_of(walker) {

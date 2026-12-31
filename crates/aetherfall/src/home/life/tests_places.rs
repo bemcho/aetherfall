@@ -30,63 +30,88 @@ pub(in crate::home) fn trips_at_narrow_ways(life: &StreetLife, area: &str) -> Ve
     let area = areas
         .find(|one| one.town.name == area)
         .expect("a carried area");
-    let streets = &area.town.streets;
-    let is_at_a_narrow_way = |stop: &Stop| {
-        let lane = &streets.lanes[stop.berth.expect("a berth").lane];
-        lane.half_width_m < streets.half_width_m
+    let parties = 0..area.parties.len();
+    parties
+        .flat_map(|party| trips_of_a_party(area, party))
+        .collect()
+}
+
+fn trips_of_a_party(area: &AreaLife, party: usize) -> Vec<Trips> {
+    let band = &area.parties[party].band;
+    let planner = Planner {
+        town: &area.town,
+        band,
     };
+    let mut members = area.residents.iter().zip(&area.seats);
+    let has_a_child = members.any(|(walker, seat)| seat.0 == party && walker.role == Role::Child);
     let mut trips = Vec::new();
-    for (number, party) in area.parties.iter().enumerate() {
-        let planner = Planner {
-            town: &area.town,
-            band: &party.band,
-        };
-        for place in (0..streets.stops.len()).filter(|&place| {
-            let stop = streets.stops[place];
-            is_at_a_narrow_way(&stop) && party.band.fits(stop)
-        }) {
-            for (leads_out, is_turned_round) in
-                [(true, false), (true, true), (false, false), (false, true)]
-            {
-                let mut seen = Trips {
-                    party: number,
-                    people: party.band.people,
-                    has_a_child: area
-                        .residents
-                        .iter()
-                        .zip(&area.seats)
-                        .any(|(walker, seat)| seat.0 == number && walker.role == Role::Child),
-                    place: planner.standing_point(place),
-                    leads_out,
-                    is_turned_round,
-                    free: 0,
-                    refused: 0,
-                    touches: Vec::new(),
-                };
-                for other in (0..streets.stops.len()).filter(|&other| other != place) {
-                    let ends = if leads_out {
-                        [place, other]
-                    } else {
-                        [other, place]
-                    };
-                    planner.look_at(ends, is_turned_round, &mut seen);
-                }
-                trips.push(seen);
-            }
+    for place in places_at_narrow_ways(&area.town.streets, band) {
+        for (leads_out, is_turned_round) in
+            [(true, false), (true, true), (false, false), (false, true)]
+        {
+            let mut seen = Trips {
+                party,
+                people: band.people,
+                has_a_child,
+                place: planner.standing_point(place),
+                leads_out,
+                is_turned_round,
+                free: 0,
+                refused: 0,
+                touches: Vec::new(),
+            };
+            planner.look_at_all(place, &mut seen);
+            trips.push(seen);
         }
     }
     trips
 }
 
+fn places_at_narrow_ways(streets: &Streets, band: &Band) -> Vec<usize> {
+    let is_at_a_narrow_way = |stop: Stop| {
+        let lane = &streets.lanes[stop.berth.expect("a berth").lane];
+        lane.half_width_m < streets.half_width_m
+    };
+    let stops = streets.stops.iter().enumerate();
+    stops
+        .filter(|&(_, &stop)| is_at_a_narrow_way(stop) && band.fits(stop))
+        .map(|(place, _)| place)
+        .collect()
+}
+
+impl StreetLife {
+    /// Whether the trip of `walker`'s party leads over a narrow way.
+    pub(in crate::home) fn takes_a_narrow_way(&self, walker: WalkerId) -> bool {
+        self.place_of(walker).1.trip.single_file.is_some()
+    }
+
+    /// How often in a row `walker`'s party has now found no free trip.
+    pub(in crate::home) fn waits_in_a_row(&self, walker: WalkerId) -> u64 {
+        self.place_of(walker).1.waited
+    }
+}
+
 impl Planner<'_> {
+    /// Plans the trips of `seen` between `place` and every other stop.
+    fn look_at_all(&self, place: usize, seen: &mut Trips) {
+        for other in (0..self.town.streets.stops.len()).filter(|&other| other != place) {
+            let ends = if seen.leads_out {
+                [place, other]
+            } else {
+                [other, place]
+            };
+            self.look_at(ends, seen);
+        }
+    }
+
     /// Plans the trip between the stops `from` and `to`, if they are far enough apart for one.
-    fn look_at(&self, [from, to]: [usize; 2], is_turned_round: bool, seen: &mut Trips) {
+    fn look_at(&self, [from, to]: [usize; 2], seen: &mut Trips) {
         if !self.band.fits(self.town.streets.stops[from]) {
             return;
         }
         let all_others = (0..self.town.streets.stops.len()).filter(|&stop| stop != to);
         let taken: BTreeSet<usize> = all_others.collect();
-        let number = u64::from(is_turned_round);
+        let number = u64::from(seen.is_turned_round);
         let Some(trip) = self.plan(number, 0, from, 0.0, &taken, None) else {
             return;
         };

@@ -219,7 +219,10 @@ impl OwnChange {
         straight_m: [f32; 2],
     ) -> Course {
         let last = lanes_m.len() - 1;
-        let mut way = LaidWay::from_a_place(self, lanes_m[0][0], in_file[0]);
+        let mut way = LaidWay::of(self);
+        if in_file[0] {
+            way.starts_in_file(lanes_m[0][0]);
+        }
         for (lane, &[from_m, to_m]) in lanes_m.iter().enumerate() {
             let was_in_file = lane > 0 && in_file[lane - 1];
             if in_file[lane] {
@@ -235,21 +238,13 @@ impl OwnChange {
                 way.goes_into_file(to_m);
             }
         }
-        way.turns_off(lanes_m[last][1], in_file[last]);
-        Course {
-            seats_along_m: [
-                self.behind_m(in_file[0]),
-                length_m + way.waited_m + self.behind_m(in_file[last]),
-            ],
-            passages: way.passages,
-            straight_m,
-            out_of_row_m: way.out_of_row_m,
+        let turns_off_m = lanes_m[last][1];
+        if in_file[last] {
+            way.turns_off_in_file(turns_off_m);
+        } else {
+            way.stays_in_rows(turns_off_m);
         }
-    }
-
-    /// How far they are behind their place in the row.
-    fn behind_m(&self, is_in_file: bool) -> f32 {
-        if is_in_file { self.falls_back_m } else { 0.0 }
+        way.into_course(length_m, straight_m)
     }
 }
 
@@ -262,17 +257,37 @@ struct LaidWay<'a> {
     /// Since which `along_m` they are out of their row, while they are.
     left_row_m: Option<f32>,
     out_of_row_m: Vec<[f32; 2]>,
+    /// How far they are behind their row in their first place and in their last one.
+    behind_m: [f32; 2],
 }
 
 impl<'a> LaidWay<'a> {
-    fn from_a_place(own: &'a OwnChange, lanes_from_m: f32, is_in_file: bool) -> Self {
+    fn of(own: &'a OwnChange) -> Self {
         Self {
             own,
             passages: Vec::new(),
             waited_m: 0.0,
-            left_row_m: is_in_file.then(|| lanes_from_m + own.falls_back_m),
+            left_row_m: None,
             out_of_row_m: Vec::new(),
+            behind_m: [0.0; 2],
         }
+    }
+
+    fn into_course(self, length_m: f32, straight_m: [f32; 2]) -> Course {
+        let [first_m, last_m] = self.behind_m;
+        Course {
+            seats_along_m: [first_m, length_m + self.waited_m + last_m],
+            passages: self.passages,
+            straight_m,
+            out_of_row_m: self.out_of_row_m,
+        }
+    }
+
+    /// Out of the first place and onto the first lane, which begins at `lanes_from_m`.
+    fn starts_in_file(&mut self, lanes_from_m: f32) {
+        let falls_back_m = self.own.falls_back_m;
+        self.behind_m[0] = falls_back_m;
+        self.left_row_m = Some(lanes_from_m + falls_back_m);
     }
 
     /// Leads the way through the point `lies_m` along the route, `later_m` behind the party's
@@ -337,11 +352,8 @@ impl<'a> LaidWay<'a> {
     }
 
     /// Off the last lane, to the place at the end.
-    fn turns_off(&mut self, last_m: f32, is_in_file: bool) {
-        if !is_in_file {
-            self.stays_in_rows(last_m);
-            return;
-        }
+    fn turns_off_in_file(&mut self, last_m: f32) {
+        self.behind_m[1] = self.own.falls_back_m;
         let turns_off_m = self.pass_in_file(last_m);
         if let Some(left_m) = self.left_row_m.take() {
             self.out_of_row_m.push([left_m, turns_off_m]);

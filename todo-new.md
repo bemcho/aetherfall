@@ -292,6 +292,13 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
 
+- [ ] **[agent5]** **Two abreast hurry round the corner at a slanted bench** (`Track` in
+  `crates/aetherfall/src/home/life/track.rs`). The ways to a bench meet the lane at a slant. At such a corner of about
+  113 degrees the outer of two walks 5.9 city units (2 real metres) more than the party's clock counts, on the last
+  stretch and without more time for it: 1.54 times the pace on one trip and 1.34 on another on the test map of two courts. 1.25 is the limit on a trip over
+  a narrow way. To see it: Home, the benches of the square, follow two who come from the lane side by side. To measure it:
+  drop `life.takes_a_narrow_way` from `nobody_hurries_on_a_trip_over_a_narrow_way`. A mend changes trips in every area
+  with benches. S. Found with `task/resident-routes-connected`, 31/12/2026.
 - [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
   while the child stands or plays beside them. The children's clips are in their files (`BenchUp` to `BenchDown`), and
   nothing plays them yet. M.
