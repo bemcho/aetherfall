@@ -11,6 +11,8 @@ mod bench;
 pub(super) mod playground;
 #[path = "life/row.rs"]
 mod row;
+#[path = "life/single_file.rs"]
+mod single_file;
 #[path = "life/steps.rs"]
 mod steps;
 #[cfg(test)]
@@ -19,6 +21,9 @@ mod tests_bench;
 #[cfg(test)]
 #[path = "life/tests_give_way.rs"]
 mod tests_give_way;
+#[cfg(test)]
+#[path = "life/tests_places.rs"]
+pub(in crate::home) mod tests_places;
 #[cfg(test)]
 #[path = "life/tests_steps.rs"]
 mod tests_steps;
@@ -43,6 +48,7 @@ use self::{
     bench::{BeforeSeat, BenchPlace},
     playground::{Equipment, OnPiece, PlayPlan, Playgrounds, Seat},
     row::RowWalk,
+    single_file::SingleFile,
     steps::{Arriving, Itinerary, Stepper},
     track::Track,
 };
@@ -1197,6 +1203,8 @@ struct Trip {
     centre: Point,
     route: Route,
     slots: Vec<Slot>,
+    /// How it goes over the narrow ways, where the trip leads over any.
+    single_file: Option<SingleFile>,
     itineraries: Vec<Itinerary>,
     #[cfg_attr(
         not(test),
@@ -1245,12 +1253,21 @@ impl Trip {
         }
     }
 
-    /// The side of the companion in `seat` during `activity`: on the bench that of their place there,
-    /// for they may have changed sides on the way.
-    fn side_of(&self, seat: usize, activity: Activity) -> Side {
+    /// The place among its companions that the one in `seat` has at `at_s`: in its row, or in the
+    /// file for a narrow way.
+    fn slot_at(&self, seat: usize, at_s: f32) -> &Slot {
+        self.single_file
+            .as_ref()
+            .and_then(|file| file.slot_at(seat, self.itineraries[seat].along_at(at_s)))
+            .unwrap_or(&self.slots[seat])
+    }
+
+    /// The side of the companion in `seat` during `activity`, whose place is `slot`: on the bench
+    /// that of their place there, for they may have changed sides on the way.
+    fn side_of(&self, seat: usize, slot: &Slot, activity: Activity) -> Side {
         self.bench_place(seat)
             .filter(|_| activity == Activity::Sit)
-            .map_or(self.slots[seat].side, |place| place.side)
+            .map_or(slot.side, |place| place.side)
     }
 
     /// Stays `by_s` longer at its stop, standing anew. A greeting is over by then. Who sits stays
@@ -1457,6 +1474,8 @@ impl Band {
 struct Party {
     /// The number of its first person. Its other people's follow.
     first_person: usize,
+    /// How many people of its area are numbered before that one.
+    people_before: usize,
     band: Band,
     trip: Trip,
     /// How often in a row it has waited for a trip on which it meets nobody.
@@ -1524,6 +1543,7 @@ impl Party {
     fn moment(&self, town: &Town, seat: usize, clock_s: f32) -> Moment {
         let trip = &self.trip;
         let pose = self.band.pose(town, trip, seat, clock_s - trip.departs_s);
+        let slot = trip.slot_at(seat, clock_s - trip.departs_s);
         let lasts_s = pose.ends_s - pose.starts_s;
         let passed_s = clock_s - trip.departs_s - pose.starts_s;
         Moment {
@@ -1534,8 +1554,8 @@ impl Party {
                 phase: (passed_s / lasts_s).clamp(0.0, 1.0),
                 speed_mps: pose.speed_m_s,
                 talk: self.talk(town, seat, clock_s),
-                side: trip.side_of(seat, pose.activity),
-                is_beside: trip.slots[seat].is_beside,
+                side: trip.side_of(seat, slot, pose.activity),
+                is_beside: slot.is_beside,
                 started_s: trip.departs_s + pose.starts_s,
                 ends_s: trip.departs_s + pose.ends_s,
                 gait: pose.gait,
@@ -1730,15 +1750,26 @@ impl Planner<'_> {
         let (destination, route, junctions_m) = self.route(draw, from, taken)?;
         let centre = self.standing_point(destination);
 
+        let mut single_file = None;
         let (slots, tracks, on_benches) = if self.town.streets.parties_keep_apart {
             let rows = self.kept_rows(number);
             let mut seats = seats_in_berths(&route, &rows);
             let on_benches = self.places_on_benches(&seats, [from, destination], stood);
             on_benches.bring_to_them(&mut seats);
-            let tracks = tracks_from_rows(&route, &rows, &seats);
+            single_file = self.single_file(number, &rows, &route, &seats);
+            let tracks = match &single_file {
+                Some(file) => file.tracks(&route, &seats),
+                None => tracks_from_rows(&route, &rows, &seats),
+            };
             (rows.walking, tracks, on_benches)
         } else {
-            let slots = self.slots(draw, self.town.spacing.lag_m);
+            let lane_m = self.town.streets.half_width_m;
+            let slots = self.slots(
+                draw,
+                lane_m,
+                self.most_abreast(draw),
+                self.town.spacing.lag_m,
+            );
             let rings = [self.standing_point(from), centre];
             let tracks = self.tracks_from_rings(&route, &slots, rings);
             (slots, tracks, OnBenches::default())
@@ -1763,6 +1794,7 @@ impl Planner<'_> {
             centre,
             route,
             slots,
+            single_file,
             itineraries,
             stages,
             closed_s,
@@ -1791,8 +1823,9 @@ impl Planner<'_> {
     fn kept_rows(&self, number: u64) -> Rows {
         let lane_m = self.town.streets.half_width_m;
         let walking_room_m = self.town.spacing.lag_m + self.town.spacing.turn_m;
-        let walking = self.slots(self.band.draw, walking_room_m);
-        let spots = spots(&self.slots(self.band.draw, 0.0), lane_m);
+        let abreast = self.most_abreast(self.band.draw);
+        let walking = self.slots(self.band.draw, lane_m, abreast, walking_room_m);
+        let spots = spots(&self.slots(self.band.draw, lane_m, abreast, 0.0), lane_m);
         if number.is_multiple_of(2) {
             return Rows { walking, spots };
         }
@@ -1959,9 +1992,14 @@ impl Planner<'_> {
         (along, junctions_m)
     }
 
-    /// Each companion's place in rows drawn from `draw`, `room_m` farther apart than they need to
-    /// be. The people start from the companion it draws, and the dogs come last.
-    fn slots(&self, draw: Draw, room_m: f32) -> Vec<Slot> {
+    fn most_abreast(&self, draw: Draw) -> usize {
+        MAX_ABREAST - draw.on(Topic::Abreast).below(2)
+    }
+
+    /// Each companion's place in rows drawn from `draw`, of at most `abreast` in a lane `lane_m`
+    /// wide and `room_m` farther apart than they need to be. The people start from the companion it
+    /// draws, and the dogs come last.
+    fn slots(&self, draw: Draw, lane_m: f32, abreast: usize, room_m: f32) -> Vec<Slot> {
         let first = draw.on(Topic::Order).below(self.band.people);
         let seats = (first..self.band.people)
             .chain(0..first)
@@ -1971,8 +2009,6 @@ impl Planner<'_> {
             .iter()
             .map(|&seat| self.band.companions[seat].reach_m)
             .collect();
-        let abreast = MAX_ABREAST - draw.on(Topic::Abreast).below(2);
-        let lane_m = self.town.streets.half_width_m;
         let shoulders_m = self.town.spacing.shoulders_m;
         let rows = formation(&reaches_m, lane_m, abreast, room_m, shoulders_m);
         let mut slots: Vec<(usize, Slot)> = in_rows.into_iter().zip(rows).collect();
@@ -2156,8 +2192,9 @@ impl fmt::Display for NoStopLeft {
 impl Error for NoStopLeft {}
 
 /// The people and dogs of one area, whether they find room there or not.
+#[derive(Default)]
 struct Residents {
-    /// In order of their ids, which follow each other.
+    /// In order of their ids.
     walkers: Vec<Walker>,
     parties: Vec<PartyList>,
 }
@@ -2174,13 +2211,31 @@ impl Residents {
         let (walkers, parties) = census.into_town(free, rules);
         Self { walkers, parties }
     }
+
+    /// Takes in those of a later area, who keep their numbers and their parties.
+    fn take_in(&mut self, others: Self) {
+        let here = self.walkers.len();
+        let moved = |members: Vec<usize>| members.into_iter().map(|member| here + member).collect();
+        self.walkers.extend(others.walkers);
+        self.parties
+            .extend(others.parties.into_iter().map(|party| PartyList {
+                people: moved(party.people),
+                dogs: moved(party.dogs),
+            }));
+    }
+
+    /// How many people, without the dogs, are numbered before `member`.
+    fn people_before(&self, member: usize) -> usize {
+        let before = self.walkers[..member].iter();
+        before.filter(|walker| walker.role != Role::Dog).count()
+    }
 }
 
 /// Everyone who lives in one area. They never leave its ways, and nobody else comes there, so its
 /// parties choose, wait and look out for each other among themselves.
 struct AreaLife {
     town: Town,
-    /// In order of their ids, which follow each other.
+    /// In order of their ids. There is a gap before those of an area that lives with this one.
     residents: Vec<Walker>,
     parties: Vec<Party>,
     /// Each resident's party and its place among the companions.
@@ -2199,6 +2254,9 @@ impl AreaLife {
                 seats: Vec::new(),
             });
         }
+        let people_before: Vec<usize> = (residents.parties.iter())
+            .map(|list| residents.people_before(list.people[0]))
+            .collect();
         let Residents {
             walkers: residents,
             parties: lists,
@@ -2233,6 +2291,7 @@ impl AreaLife {
             }
             parties.push(Party {
                 first_person: list.people[0],
+                people_before: people_before[index],
                 band,
                 trip,
                 waited: 0,
@@ -2248,9 +2307,8 @@ impl AreaLife {
 
     /// Which of the residents `walker` is, if they live here.
     fn member(&self, walker: WalkerId) -> Option<usize> {
-        let first = self.residents.first()?.id;
-        let member = usize::from(walker.0.checked_sub(first.0)?);
-        (member < self.residents.len()).then_some(member)
+        let by_id = |resident: &Walker| resident.id;
+        self.residents.binary_search_by_key(&walker, by_id).ok()
     }
 
     /// How many people live here, without their dogs.
@@ -2262,7 +2320,7 @@ impl AreaLife {
     fn parties_among(&self, shown: u16, of: u16) -> impl Iterator<Item = bool> {
         let shown_here = usize::from(shown) * self.people();
         let parties = self.parties.iter();
-        parties.map(move |party| party.first_person * usize::from(of) < shown_here)
+        parties.map(move |party| party.people_before * usize::from(of) < shown_here)
     }
 
     /// Brings every party to the trip it is on at `clock_s`, which never runs back. Trips are
@@ -2367,8 +2425,8 @@ impl AreaLife {
 /// Everyone on the streets for one Home visit, area by area.
 #[derive(Resource)]
 pub struct StreetLife {
-    /// Only those with people. The parties are numbered through all of them in this order, and the
-    /// walkers' ids rise in it, with a gap where an area stayed empty.
+    /// Only those with people. The parties are numbered through all of them in this order. The
+    /// walkers' ids rise in each.
     areas: Vec<AreaLife>,
     /// The children's groups, numbered after all of those.
     playgrounds: Option<Playgrounds>,
@@ -2376,6 +2434,15 @@ pub struct StreetLife {
     counted_of: u16,
     visits: visits::HouseVisits,
     free: FreeNumbers,
+}
+
+/// The number and the name of each area whose people live with another one, and that one's name.
+fn guests_and_hosts(areas: &[Area]) -> Vec<(usize, String, String)> {
+    let guests = areas.iter().enumerate().filter_map(|(index, area)| {
+        let host = &areas[area.lives_with?];
+        Some((index, area.name.clone(), host.name.clone()))
+    });
+    guests.collect()
 }
 
 impl StreetLife {
@@ -2395,12 +2462,18 @@ impl StreetLife {
         residents: &ResidentRules,
     ) -> Result<Self, NoStopLeft> {
         let mut free = FreeNumbers::default();
-        let mut settled: Vec<AreaLife> = Vec::with_capacity(areas.len());
-        let mut without_room = None;
-        for (index, area) in areas.into_iter().enumerate() {
+        let mut homes: Vec<Residents> = Vec::with_capacity(areas.len());
+        for (index, area) in areas.iter().enumerate() {
             let people = area.people.unwrap_or(residents.people);
             let its_own = Residents::numbered_from(free, people, table, residents);
             free = free.after(&its_own.walkers);
+            homes.push(Residents::default());
+            homes[area.lives_with.unwrap_or(index)].take_in(its_own);
+        }
+        let guests = guests_and_hosts(&areas);
+        let mut settled: Vec<AreaLife> = Vec::with_capacity(areas.len());
+        let mut without_room = None;
+        for (index, (area, its_own)) in areas.into_iter().zip(homes).enumerate() {
             let Some(streets) = area.streets else {
                 continue;
             };
@@ -2411,6 +2484,11 @@ impl StreetLife {
                     report_empty(index, &area.name, &error);
                     without_room = Some(error);
                 }
+            }
+        }
+        for (index, guest, host) in guests {
+            if settled.iter().all(|life| life.town.name != host) {
+                report_empty(index, &guest, &format!("they live with {host}"));
             }
         }
         match without_room {
@@ -2491,17 +2569,19 @@ impl StreetLife {
         &self.areas[self.home_of(walker).0].town.name
     }
 
-    /// The walkers in order of their ids: in each area the people, then the dogs, and at last the
-    /// groups beside the playgrounds.
+    /// The walkers area by area, in each in order of their ids, and at last the groups beside the
+    /// playgrounds.
     pub fn walkers(&self) -> impl Iterator<Item = &Walker> {
         let residents = self.areas.iter().flat_map(|area| &area.residents);
         residents.chain(self.playgrounds.iter().flat_map(Playgrounds::walkers))
     }
 
-    /// The numbers after the last walker's, for those who do not walk the streets. How many walkers
-    /// there are does not say: an area that stays empty leaves a gap in their numbers.
+    /// The numbers after the highest of a walker, for those who do not walk the streets. How many
+    /// walkers there are does not say: an area that stays empty leaves a gap in their numbers.
     pub fn free_ids(&self) -> impl Iterator<Item = WalkerId> + use<> {
-        let first = self.walkers().last().map_or(0, |last| last.id.0 + 1);
+        let first = (self.walkers().map(|walker| walker.id.0 + 1))
+            .max()
+            .unwrap_or(0);
         (first..).map(WalkerId)
     }
 
@@ -2751,6 +2831,7 @@ pub(in crate::home) fn check_party_schedule(
         assert!(matches!(trip.activity, Activity::Stand | Activity::Greet));
         let party = Party {
             first_person: list.people[0],
+            people_before: 0,
             band,
             trip,
             waited: 0,
@@ -2871,6 +2952,8 @@ impl Party {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::home::{
         city_scale::CityScale,
@@ -3186,6 +3269,7 @@ mod tests {
             name: name.to_owned(),
             people: Some(people),
             streets: Some(Streets::of(&builtin_table())),
+            lives_with: None,
         };
         vec![area("first", 60), area("second", 10)]
     }
@@ -3228,6 +3312,66 @@ mod tests {
     }
 
     #[test]
+    fn who_lives_with_another_area_stays_who_they_are_and_moves_nobody_of_the_rest() {
+        let (table, residents) = (builtin_table(), ResidentRules::as_written());
+        let third = || Area {
+            name: "third".to_owned(),
+            ..two_areas().remove(1)
+        };
+        let areas_with = |second: Area| vec![two_areas().remove(0), second, third()];
+        let on = |areas| StreetLife::on(&table, areas, &residents).unwrap();
+        let mut apart = on(areas_with(two_areas().remove(1)));
+        let mut together = on(areas_with(Area {
+            streets: None,
+            lives_with: Some(0),
+            ..two_areas().remove(1)
+        }));
+        assert_eq!(everyone(&together), everyone(&apart));
+        assert_eq!(together.headcount().people, 80);
+        let mut guests: BTreeMap<WalkerId, Moment> = BTreeMap::new();
+        let mut walked = BTreeSet::new();
+        for clock_s in five_minutes() {
+            apart.advance(clock_s);
+            together.advance(clock_s);
+            for id in ids(&apart) {
+                let now = together.moment(id, clock_s);
+                match apart.area_of(id) {
+                    "third" => assert_eq!(now, apart.moment(id, clock_s)),
+                    "second" => {
+                        assert_eq!(together.area_of(id), "first");
+                        if guests
+                            .insert(id, now)
+                            .is_some_and(|before| before.at != now.at)
+                        {
+                            walked.insert(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(walked.into_iter().eq(guests.into_keys()));
+    }
+
+    #[test]
+    fn those_who_live_with_an_area_show_after_all_of_its_own() {
+        let (table, residents) = (builtin_table(), ResidentRules::as_written());
+        let mut areas = two_areas();
+        (areas[1].streets, areas[1].lives_with) = (None, Some(0));
+        let life = StreetLife::on(&table, areas, &residents).unwrap();
+        // 70 people of whom 12, 54 or all of every 60 are to show.
+        for (shown, share) in [(0, 0), (12, 14), (54, 63), (60, 70)] {
+            let among = life.parties_among(shown);
+            let shows = among.filter(|&shows| shows).count();
+            let sizes = life.first().parties.iter().map(|party| party.band.people);
+            let people: Vec<usize> = sizes.collect();
+            let shown_people: usize = people[..shows].iter().sum();
+            let last = shows.checked_sub(1).map_or(0, |last| people[last]);
+            assert!(shown_people >= share && shown_people < share + last.max(1));
+        }
+    }
+
+    #[test]
     fn every_area_shows_the_same_share_of_its_people() {
         let (table, residents) = (builtin_table(), ResidentRules::as_written());
         let alone = StreetLife::of(&table, &residents);
@@ -3240,7 +3384,10 @@ mod tests {
                     .parties_among(shown)
                     .eq(among[..first].iter().copied())
             );
-            let of_the_second = both.areas[1].parties.iter().map(|party| party.first_person);
+            let of_the_second = both.areas[1]
+                .parties
+                .iter()
+                .map(|party| party.people_before);
             for (person, &shows) in of_the_second.zip(&among[first..]) {
                 assert_eq!(shows, person < share, "person {person} for {shown}");
             }
@@ -3714,7 +3861,8 @@ mod tests {
                 town: &life.first().town,
                 band: &party.band,
             };
-            let standing = planner.slots(party.band.draw, 0.0);
+            let draw = party.band.draw;
+            let standing = planner.slots(draw, half_width_m, planner.most_abreast(draw), 0.0);
             let spots = spots(&standing, half_width_m);
             let companions = party.band.companions.iter();
             let placed: Vec<Placed> = spots

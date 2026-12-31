@@ -3,9 +3,9 @@
 //! named by how far along the route it stands for, which the party's clock goes by, or by how far
 //! the companion has walked to it, which its feet go by.
 
-use super::heading;
+use super::{heading, single_file::Course};
 use crate::home::crowd::{Point, Route, between, distance};
-use std::ops::RangeInclusive;
+use std::{iter, ops::RangeInclusive};
 
 /// The cosine of 150°. Round a sharper corner the two places a companion looks from and to pass so
 /// close by each other that the way between them would whirl round.
@@ -50,6 +50,15 @@ pub(super) fn share_between([from, to]: [f32; 2], value: f32) -> f32 {
     }
 }
 
+/// A point a way leads through, before the way to it is measured.
+struct Place {
+    along_m: f32,
+    /// How far along the route it lies.
+    lies_m: f32,
+    right_m: f32,
+    at: Point,
+}
+
 #[derive(Debug)]
 pub(super) struct Track {
     knots: Vec<Knot>,
@@ -89,15 +98,53 @@ impl Track {
         [left_m, next_m]: [f32; 2],
         file_m: [f32; 2],
     ) -> Self {
+        let place = |(along_m, at): (f32, Point)| Place {
+            along_m,
+            lies_m: along_m,
+            right_m,
+            at,
+        };
         let on_file = |along_m: f32| (along_m, route.at(along_m, right_m).0);
         let [joins_m, leaves_m] = file_m;
         let places = [(left_m, seat_left), on_file(joins_m)]
             .into_iter()
             .chain(route.corners(right_m, file_m))
             .chain([on_file(leaves_m), (next_m, seat_next)]);
+        Self::through(route, places.map(place).collect())
+    }
 
+    /// From a spot in a berth over `course` to the spot in the next one.
+    pub fn on_a_course(route: &Route, course: &Course, seats: [Point; 2]) -> Self {
+        let ends_m = [0.0, route.length_m()];
+        // `ahead_m` past the place at one end of the route, straight on from it.
+        let from_seat = |end: usize, ahead_m: f32| {
+            let [east, south] = seats[end];
+            let (middle, [to_east, to_south]) = route.at(ends_m[end], 0.0);
+            Place {
+                along_m: course.seats_along_m[end] + ahead_m,
+                lies_m: ends_m[end] + ahead_m,
+                right_m: (south - middle[1]) * to_east - (east - middle[0]) * to_south,
+                at: [east + to_east * ahead_m, south + to_south * ahead_m],
+            }
+        };
+        let [out_m, in_m] = course.straight_m;
+        let over_the_lanes = course.passages.iter().map(|passage| Place {
+            along_m: passage.along_m,
+            lies_m: passage.lies_m,
+            right_m: passage.right_m,
+            at: route.at(passage.lies_m, passage.right_m).0,
+        });
+        let places = iter::once(from_seat(0, 0.0))
+            .chain((out_m > 0.0).then(|| from_seat(0, out_m)))
+            .chain(over_the_lanes)
+            .chain((in_m > 0.0).then(|| from_seat(1, -in_m)))
+            .chain([from_seat(1, 0.0)]);
+        Self::through(route, places.collect())
+    }
+
+    fn through(route: &Route, places: Vec<Place>) -> Self {
         let mut knots: Vec<Knot> = Vec::new();
-        for (along_m, at) in places {
+        for &Place { along_m, at, .. } in &places {
             let walked_m = knots
                 .last()
                 .map_or(0.0, |before| before.walked_m + distance(before.at, at));
@@ -108,12 +155,13 @@ impl Track {
             });
         }
         let last_leg = knots.len() - 2;
-        let legs = knots
+        let legs = places
             .windows(2)
             .enumerate()
             .map(|(leg, ends)| {
-                let (_, way_ahead) = route.at(ends[0].along_m.midpoint(ends[1].along_m), 0.0);
-                if leg == 0 || leg == last_leg {
+                let (_, way_ahead) = route.at(ends[0].lies_m.midpoint(ends[1].lies_m), 0.0);
+                let steps_aside = ends[0].right_m != ends[1].right_m;
+                if leg == 0 || leg == last_leg || steps_aside {
                     heading(ends[0].at, ends[1].at).unwrap_or(way_ahead)
                 } else {
                     way_ahead
@@ -176,6 +224,20 @@ impl Track {
         } else {
             1.0
         }
+    }
+
+    /// The least and the most metres walked on a leg for each metre along the route.
+    #[cfg(test)]
+    pub fn paces(&self) -> [f32; 2] {
+        let paces = || {
+            let legs = self.knots.windows(2);
+            let legs = legs.filter(|leg| leg[1].along_m > leg[0].along_m);
+            legs.map(|leg| (leg[1].walked_m - leg[0].walked_m) / (leg[1].along_m - leg[0].along_m))
+        };
+        [
+            paces().fold(f32::INFINITY, f32::min),
+            paces().fold(0.0, f32::max),
+        ]
     }
 
     /// The way of the leg at `walked_m`.

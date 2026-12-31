@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{
     super::{Circle, off_path_m},
-    Cell, HALF_WIDTH_M, Point, Run,
+    Cell, HALF_WIDTH_M, Point, Run, Way,
     benches::Benches,
     map_point,
 };
@@ -21,6 +21,14 @@ pub(super) const REACHES_M: f32 = 15.0;
 /// there in single file.
 const NARROWEST_HALF_WIDTH: u8 = 2;
 
+/// A way that is narrower than the others of its area.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NarrowRun {
+    pub run: Run,
+    pub half_width: u8,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AreaPlan {
@@ -31,7 +39,15 @@ pub(super) struct AreaPlan {
     /// width. Parties walk a narrow way in single file, one party at a time.
     #[serde(default = "full_half_width")]
     pub half_width: u8,
+    /// An area listed before this one, whose ways these people walk. They have none of their own,
+    /// and keep the numbers that their place in the list gives them.
+    #[serde(default)]
+    pub lives_with: Option<String>,
+    #[serde(default)]
     pub runs: Vec<Run>,
+    /// Ways with less room than the others. A party walks these alone in single file.
+    #[serde(default)]
+    pub narrow_runs: Vec<NarrowRun>,
     /// What stands so near to the ways that somebody who waits could touch it.
     #[serde(default)]
     pub in_the_way: Vec<Circle>,
@@ -46,38 +62,66 @@ impl AreaPlan {
         f32::from(self.half_width)
     }
 
+    /// All its ways, the narrow ones last.
+    pub fn ways(&self) -> impl Iterator<Item = Way> + '_ {
+        let full = self.runs.iter().map(|&run| (run, self.half_width));
+        let narrow = self.narrow_runs.iter();
+        full.chain(narrow.map(|narrow| (narrow.run, narrow.half_width)))
+            .map(|(run, half_width)| Way {
+                run,
+                half_width_m: f32::from(half_width),
+            })
+    }
+
+    /// Whether it is the area called `host`, with ways for others too.
+    fn takes_in(&self, host: &str) -> bool {
+        self.name == host && self.lives_with.is_none()
+    }
+
     /// How far `at` is from the nearest of its ways.
     fn off_ways_m(&self, at: Point) -> f32 {
-        let runs = self.runs.iter();
-        runs.map(|run| off_path_m(&run.map(map_point), at))
+        self.ways()
+            .map(|way| off_way_m(way, at))
             .fold(f32::INFINITY, f32::min)
     }
 
     /// Whether one of its ways, `side_m` wide to each side, touches the strip along `run`.
     pub fn comes_within(&self, side_m: f32, run: Run) -> bool {
-        self.runs.iter().any(|&own| gap_m(own, run) < side_m)
+        self.ways().any(|own| gap_m(own.run, run) < side_m)
     }
 
     /// What is wrong with it by itself.
     fn fault(&self) -> Option<AreaFault> {
-        let is_straight = |&&[from, to]: &&Run| (from[0] == to[0]) != (from[1] == to[1]);
+        let is_straight = |[from, to]: Run| (from[0] == to[0]) != (from[1] == to[1]);
         let blocks = |circle: &&Circle| {
             let is_a_circle = circle.radius_m.is_finite() && circle.radius_m > 0.0;
-            !is_a_circle || self.off_ways_m(circle.at) < self.half_width_m() + circle.radius_m
+            let is_in = |way: Way| off_way_m(way, circle.at) < way.half_width_m + circle.radius_m;
+            !is_a_circle || self.ways().any(is_in)
         };
+        let is_narrow = |width: u8| (NARROWEST_HALF_WIDTH..self.half_width).contains(&width);
+        let mut narrow_widths = self.narrow_runs.iter().map(|narrow| narrow.half_width);
         if self.people == 0 {
             Some(AreaFault::NoPeople)
         } else if !(NARROWEST_HALF_WIDTH..=full_half_width()).contains(&self.half_width) {
             Some(AreaFault::HalfWidth(self.half_width))
+        } else if self.lives_with.is_some() {
+            let has_ways = self.ways().next().is_some();
+            has_ways.then_some(AreaFault::WaysOfItsOwn)
         } else if self.runs.is_empty() {
             Some(AreaFault::NoWays)
-        } else if let Some(&run) = self.runs.iter().find(|run| !is_straight(run)) {
-            Some(AreaFault::NotStraight(run))
+        } else if let Some(width) = narrow_widths.find(|&width| !is_narrow(width)) {
+            Some(AreaFault::NarrowHalfWidth(width))
+        } else if let Some(way) = self.ways().find(|way| !is_straight(way.run)) {
+            Some(AreaFault::NotStraight(way.run))
         } else {
             let circle = self.in_the_way.iter().find(blocks)?;
             Some(AreaFault::BlocksAWay(*circle))
         }
     }
+}
+
+fn off_way_m(way: Way, at: Point) -> f32 {
+    off_path_m(&way.run.map(map_point), at)
 }
 
 /// The room between two runs, each straight east or south.
@@ -98,7 +142,11 @@ fn gap_m(one: Run, other: Run) -> f32 {
 pub(super) enum AreaFault {
     NoPeople,
     NoWays,
+    /// It lives with another area and has ways all the same.
+    WaysOfItsOwn,
     HalfWidth(u8),
+    /// A narrow way is not narrower than the others, or too narrow for anybody.
+    NarrowHalfWidth(u8),
     NotStraight(Run),
     BlocksAWay(Circle),
 }
@@ -108,10 +156,16 @@ impl fmt::Display for AreaFault {
         match self {
             Self::NoPeople => write!(f, "has no people"),
             Self::NoWays => write!(f, "has no ways"),
+            Self::WaysOfItsOwn => write!(f, "lives with another area and has ways of its own"),
             Self::HalfWidth(width) => write!(
                 f,
                 "has ways {width} to a side, not {NARROWEST_HALF_WIDTH} to {}",
                 full_half_width()
+            ),
+            Self::NarrowHalfWidth(width) => write!(
+                f,
+                "has a narrow way {width} to a side, not {NARROWEST_HALF_WIDTH} or more and less \
+                 than its others"
             ),
             Self::NotStraight([from, to]) => write!(
                 f,
@@ -133,6 +187,8 @@ pub(super) enum AreasError {
     NoName(usize),
     NameTwice(String),
     Area(String, AreaFault),
+    /// No area with ways of the second name stands before the first.
+    NobodyToLiveWith([String; 2]),
     /// People of these two could walk into each other.
     TooNear([String; 2]),
 }
@@ -145,6 +201,10 @@ impl fmt::Display for AreasError {
             Self::NoName(index) => write!(f, "area {index} has no name"),
             Self::NameTwice(name) => write!(f, "two areas are called {name}"),
             Self::Area(name, fault) => write!(f, "{name} {fault}"),
+            Self::NobodyToLiveWith([name, host]) => write!(
+                f,
+                "{name} lives with {host}, and no area of that name with ways stands before it"
+            ),
             Self::TooNear([one, other]) => write!(
                 f,
                 "{one} and {other} are nearer to each other than {} m",
@@ -175,12 +235,18 @@ pub(super) fn parse(text: &str) -> Result<Vec<AreaPlan>, AreasError> {
         if let Some(fault) = area.fault() {
             return Err(AreasError::Area(area.name.clone(), fault));
         }
+        if let Some(host) = &area.lives_with
+            && areas[..index].iter().all(|before| !before.takes_in(host))
+        {
+            let names = [&area.name, host].map(String::clone);
+            return Err(AreasError::NobodyToLiveWith(names));
+        }
         for before in &areas[..index] {
             if before.name == area.name {
                 return Err(AreasError::NameTwice(area.name.clone()));
             }
-            let is_near = |&run: &Run| before.comes_within(REACHES_M * 2.0, run);
-            if area.runs.iter().any(is_near) {
+            let is_near = |way: Way| before.comes_within(REACHES_M * 2.0, way.run);
+            if area.ways().any(is_near) {
                 let names = [before, area].map(|area| area.name.clone());
                 return Err(AreasError::TooNear(names));
             }
@@ -247,10 +313,12 @@ mod tests {
             ("the north walk west", 2, 2),
             ("the lane west of the Compass Vault", 2, 2),
             ("the far south-east lane", 2, 2),
-            ("the north-east yard", 2, 2),
+            // They live with the terrace.
+            ("the north-east yard", 2, 5),
             ("the north-west passage", 1, 2),
             ("the far west yard", 2, 2),
-            ("the lane below the north-west field", 1, 2),
+            // They live with the field, and its link has the lane's width.
+            ("the lane below the north-west field", 1, 5),
             ("the walk east of the Compass Vault", 1, 2),
             ("the west approach to the square", 1, 2),
         ];
@@ -263,6 +331,26 @@ mod tests {
     }
 
     #[test]
+    fn people_may_live_with_an_area_that_stands_before_theirs() {
+        let with = |host: &str| {
+            format!(r#"(name: "guests of {host}", people: 1, lives_with: Some("{host}"))"#)
+        };
+        let guests = with("meadow");
+        let areas = parse(&format!("(areas: [{MEADOW}, {guests}])")).expect("guests");
+        assert_eq!(areas[1].lives_with.as_deref(), Some("meadow"));
+        assert_eq!(areas[1].ways().count(), 0);
+        for refused in [
+            vec![guests.as_str(), MEADOW],
+            vec![MEADOW, &with("pasture")],
+            vec![MEADOW, &guests, &with("guests of meadow")],
+        ] {
+            assert!(matches!(refusal(&refused), AreasError::NobodyToLiveWith(_)));
+        }
+        let with_ways = MEADOW.replace("runs:", r#"lives_with: Some("pasture"), runs:"#);
+        assert_eq!(fault(&with_ways), AreaFault::WaysOfItsOwn);
+    }
+
+    #[test]
     fn an_area_is_of_full_width_unless_it_says_how_narrow_it_is() {
         let narrow = |width: u8| MEADOW.replace("runs:", &format!("half_width: {width}, runs:"));
         let widths = |area: &str| parse(&format!("(areas: [{area}])")).unwrap()[0].half_width;
@@ -271,6 +359,39 @@ mod tests {
         for width in [1, 6] {
             assert_eq!(fault(&narrow(width)), AreaFault::HalfWidth(width));
         }
+    }
+
+    /// The meadow with a way of `half_width` that leads south from its middle.
+    fn meadow_with_a_narrow_way(half_width: u8) -> String {
+        let narrow = format!("(run: ((20, 0), (20, 40)), half_width: {half_width})");
+        MEADOW.replace("])", &format!("], narrow_runs: [{narrow}])"))
+    }
+
+    #[test]
+    fn one_way_of_an_area_may_be_narrower_than_the_others() {
+        assert!(parse(&format!("(areas: [{}])", meadow_with_a_narrow_way(3))).is_ok());
+        for width in [1, 5, 6] {
+            let area = meadow_with_a_narrow_way(width);
+            assert_eq!(fault(&area), AreaFault::NarrowHalfWidth(width));
+        }
+    }
+
+    #[test]
+    fn a_narrow_way_counts_like_the_others_for_what_stands_near_it() {
+        let with = |things: &str| meadow_with_a_narrow_way(3).replace("])", things);
+        let beside = with("], in_the_way: [(24.5, 30.0, 1.5)])");
+        assert!(parse(&format!("(areas: [{beside}])")).is_ok());
+        let inside = with("], in_the_way: [(24.0, 30.0, 1.5)])");
+        assert!(matches!(fault(&inside), AreaFault::BlocksAWay(_)));
+        let near = MEADOW
+            .replace("meadow", "pasture")
+            .replace("(0, 0), (40, 0)", "(0, 60), (40, 60)");
+        assert!(matches!(
+            refusal(&[&meadow_with_a_narrow_way(3), &near]),
+            AreasError::TooNear(_)
+        ));
+        let slanting = meadow_with_a_narrow_way(3).replace("(20, 40)", "(24, 40)");
+        assert!(matches!(fault(&slanting), AreaFault::NotStraight(_)));
     }
 
     #[test]
@@ -285,10 +406,13 @@ mod tests {
     fn the_widest_resident_can_walk_off_centre_on_every_shipped_way() {
         let reach = ResidentRules::shipped().berth.alone_reach_m;
         for area in shipped() {
-            let clearance = area.half_width_m() * 0.5 + reach;
-            for circle in &area.in_the_way {
+            for (way, circle) in area
+                .ways()
+                .flat_map(|way| area.in_the_way.iter().map(move |circle| (way, circle)))
+            {
+                let clearance_m = way.half_width_m * 0.5 + reach;
                 assert!(
-                    area.off_ways_m(circle.at) >= clearance + circle.radius_m,
+                    off_way_m(way, circle.at) >= clearance_m + circle.radius_m,
                     "{} has too little room by {circle:?}",
                     area.name
                 );
