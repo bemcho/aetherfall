@@ -43,6 +43,7 @@ use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 use self::files::{Bounds, CityPart, MapFormat, SharedMap};
 pub(super) use self::files::{CityProblem, check_folder, check_payload, read_json};
 pub(in crate::home) use self::hide::LiveLabel;
+pub(in crate::home) use self::maps::city_mesh_format;
 // For the agent playtest's walk systems in `home::input`, outside `art`.
 pub(in crate::home) use super::water::toggle_water_for_timing;
 use super::water::{FlowProgress, FlowReadings, SHADER_PATH as FLOW_SHADER};
