@@ -403,6 +403,9 @@ fn rests_by_area(life: &mut StreetLife) -> BTreeMap<String, Rests> {
 
 /// Fails if somebody at a narrow way finds no trip on which their party keeps apart: they then stand
 /// longer than people anywhere in the city may.
+///
+/// The square is the nearest to the limit of 120 s, with 115 s in R25 on 31/12/2026: parties wait there
+/// for a free way up to 47 times in a row. The two linked areas reach 46 s and 51 s.
 #[test]
 fn nobody_of_any_shipped_area_stands_too_long_in_an_hour() {
     let Some(mut life) = shipped_life() else {
