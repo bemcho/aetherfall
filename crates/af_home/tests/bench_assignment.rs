@@ -185,10 +185,7 @@ fn held_research_commands_replay_through_stop_resume_and_proof() {
 fn new_home() -> HomeSim {
     HomeSim::new(
         HomeData::builtin().unwrap(),
-        &HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        },
+        &HomeSetup::first_month(1),
         None,
     )
     .unwrap()

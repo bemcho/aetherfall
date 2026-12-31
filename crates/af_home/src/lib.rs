@@ -2,6 +2,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod calendar;
+pub mod carried;
 pub mod command;
 pub mod covenant;
 pub mod data;
@@ -21,6 +22,7 @@ pub mod rate;
 pub mod report;
 pub mod save;
 mod save_fit;
+pub mod schedule;
 pub mod shelf;
 pub mod sim;
 pub mod summary;

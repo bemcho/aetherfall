@@ -1,28 +1,94 @@
-// The five scripted events of the home slice: V2 Home 14.2, L1570 to L1576 (Home 7, L1254: no deck).
-// Choice ids are binding (home architecture 4.4). In this file the playtest remedy (V2 L1612) changes only the five `day` values; its other half is home.ron covenant.default_rider.
+// The scripted events of the home slice, and the days they come on.
+// Five are V2 Home 14.2's, L1570 to L1576 (Home 7, L1254: no deck); seven came with the second Month (H8).
+// Choice ids are binding (home architecture 4.4). Every number of days counts from the event's own day.
 // Owner calls: none. H11 (every event has a choice with no Aether cost), H12 (details), H33 (Fever has three choices).
-[
-    ScriptedEvent(id: "proof-hall-failure", day: 19, choices: [                               // V2 L1570
-        EventChoice(id: "pay", needs: Nothing, effects: [PayAether(30)]),
-        EventChoice(id: "lose-days", needs: Nothing, effects: [LoseBenchDaysMostProgress(2)]), // H12: most done, ties to Bench 1
-    ]),
-    ScriptedEvent(id: "fever-on-a-terrace", day: 24, choices: [                               // V2 L1571
-        EventChoice(id: "courier", needs: Nothing, effects: [PayAether(40)]),
-        EventChoice(id: "nurse", needs: Bench, effects: [BenchAway(days: 3, reason: Nursing, pay_on_return_aether: 0)]),
-        EventChoice(id: "nothing", needs: Nothing, effects: [MeasureOn(measure: Hearth, delta: -1, day: 29)]),
-    ]),
-    ScriptedEvent(id: "mist-net-tear", day: 30, choices: [                                    // V2 L1572
-        EventChoice(id: "mend", needs: Bench, effects: [PayAether(20), BenchAway(days: 2, reason: MendingTear, pay_on_return_aether: 0)]),
-        EventChoice(id: "leave", needs: Nothing, effects: [                                    // H12, C6: given back at the dawn of day 40
-            IncomeUntil(aether_per_day: -5, until_day: 40),
-            MeasureUntil(measure: Hearth, delta: -1, until_day: 40),
+(
+    plan: (
+        // The Months whose events and days are fixed. The playtest remedy (V2 L1612) changes only these five days;
+        // its other half is home.ron covenant.default_rider.
+        written: {
+            1: [
+                (id: "proof-hall-failure", day: 19), // V2 L1570
+                (id: "fever-on-a-terrace", day: 24), // V2 L1571
+                (id: "mist-net-tear", day: 30),      // V2 L1572
+                (id: "lantern-bloom", day: 38),      // V2 L1575
+                (id: "old-script-found", day: 42),   // V2 L1576
+            ],
+        },
+        // Every other Month draws one event for each window (H8). An event is drawn for a window only when all it does
+        // is over by the Month's last day, whichever day of the window it falls on.
+        drawn: (
+            // They keep clear of the Call, the Say and the Echo (days 14 to 16 and 35).
+            windows: [
+                (first: 6, last: 9),
+                (first: 17, last: 20),
+                (first: 22, last: 25),
+                (first: 27, last: 30),
+                (first: 32, last: 34),
+                (first: 37, last: 41),
+            ],
+            unseen_last_month: 4, // so many of the six did not come last Month
+        ),
+    ),
+    events: [
+        ScriptedEvent(id: "proof-hall-failure", choices: [                                        // V2 L1570
+            EventChoice(id: "pay", needs: Nothing, effects: [PayAether(30)]),
+            EventChoice(id: "lose-days", needs: Nothing, effects: [LoseBenchDaysMostProgress(2)]), // H12: most done, ties to Bench 1
         ]),
-    ]),
-    ScriptedEvent(id: "lantern-bloom", day: 38, choices: [                                    // V2 L1575
-        EventChoice(id: "nets", needs: Bench, effects: [BenchAway(days: 3, reason: LanternNets, pay_on_return_aether: 45)]),   // H12: paid on return
-        EventChoice(id: "pass", needs: Nothing, effects: [Nothing]),
-    ]),
-    ScriptedEvent(id: "old-script-found", day: 42, choices: [                                 // V2 L1576
-        EventChoice(id: "give", needs: RunningProject, effects: [AddBenchDays(2)]),            // H12: none running, nothing happens
-    ]),
-]
+        ScriptedEvent(id: "fever-on-a-terrace", choices: [                                        // V2 L1571
+            EventChoice(id: "courier", needs: Nothing, effects: [PayAether(40)]),
+            EventChoice(id: "nurse", needs: Bench, effects: [BenchAway(days: 3, reason: Nursing, pay_on_return_aether: 0)]),
+            EventChoice(id: "nothing", needs: Nothing, effects: [MeasureAfter(measure: Hearth, delta: -1, days: 5)]),
+        ]),
+        ScriptedEvent(id: "mist-net-tear", choices: [                                             // V2 L1572
+            EventChoice(id: "mend", needs: Bench, effects: [PayAether(20), BenchAway(days: 2, reason: MendingTear, pay_on_return_aether: 0)]),
+            EventChoice(id: "leave", needs: Nothing, effects: [                                    // H12, C6: given back 10 days later
+                IncomeFor(aether_per_day: -5, days: 10),
+                MeasureFor(measure: Hearth, delta: -1, days: 10),
+            ]),
+        ]),
+        ScriptedEvent(id: "lantern-bloom", choices: [                                             // V2 L1575
+            EventChoice(id: "nets", needs: Bench, effects: [BenchAway(days: 3, reason: LanternNets, pay_on_return_aether: 45)]),   // H12: paid on return
+            EventChoice(id: "pass", needs: Nothing, effects: [Nothing]),
+        ]),
+        ScriptedEvent(id: "old-script-found", choices: [                                          // V2 L1576
+            EventChoice(id: "give", needs: RunningProject, effects: [AddBenchDays(2)]),            // H12: none running, nothing happens
+        ]),
+        ScriptedEvent(id: "cutter-race", choices: [                                               // H8, from here on
+            EventChoice(id: "enter", needs: Bench, effects: [
+                PayAether(5),
+                BenchAway(days: 1, reason: Racing, pay_on_return_aether: 0),
+                MeasureAfter(measure: Hearth, delta: 1, days: 1),
+            ]),
+            EventChoice(id: "watch", needs: Nothing, effects: [Nothing]),
+        ]),
+        ScriptedEvent(id: "high-storm", choices: [
+            EventChoice(id: "shutter", needs: Bench, effects: [
+                BenchAway(days: 1, reason: ShutteringNets, pay_on_return_aether: 0),
+                IncomeFor(aether_per_day: -15, days: 1),
+            ]),
+            EventChoice(id: "wait", needs: Nothing, effects: [IncomeFor(aether_per_day: -15, days: 2)]),
+        ]),
+        ScriptedEvent(id: "crowded-lift", choices: [
+            EventChoice(id: "clear", needs: Bench, effects: [BenchAway(days: 1, reason: ClearingQueue, pay_on_return_aether: 0)]),
+            EventChoice(id: "queue", needs: Nothing, effects: [LoseBenchDaysMostProgress(2)]),
+        ]),
+        ScriptedEvent(id: "chime-adrift", choices: [
+            EventChoice(id: "fetch", needs: Bench, effects: [BenchAway(days: 1, reason: FetchingChime, pay_on_return_aether: 0)]),
+            EventChoice(id: "leave", needs: Nothing, effects: [IncomeFor(aether_per_day: -5, days: 3)]),
+        ]),
+        ScriptedEvent(id: "cracked-arcade", choices: [
+            EventChoice(id: "mend", needs: Bench, effects: [PayAether(60), BenchAway(days: 4, reason: MendingArcade, pay_on_return_aether: 0)]),
+            EventChoice(id: "leave", needs: Nothing, effects: [MeasureAfter(measure: Guard, delta: -1, days: 10)]),
+        ]),
+        ScriptedEvent(id: "bumper-harvest", choices: [
+            EventChoice(id: "share", needs: Nothing, effects: [MeasureAfter(measure: Hearth, delta: 1, days: 1)]),
+            EventChoice(id: "sell", needs: Bench, effects: [BenchAway(days: 1, reason: AtMarket, pay_on_return_aether: 40)]),
+        ]),
+        ScriptedEvent(id: "the-long-night", choices: [
+            EventChoice(id: "oil", needs: Nothing, effects: [PayAether(80)]),
+            EventChoice(id: "lamps", needs: Bench, effects: [BenchAway(days: 4, reason: TendingLamps, pay_on_return_aether: 0)]),
+            EventChoice(id: "wait", needs: Nothing, effects: [MeasureAfter(measure: Hearth, delta: -1, days: 5)]),
+        ]),
+    ],
+)

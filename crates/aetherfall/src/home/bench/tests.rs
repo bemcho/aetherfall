@@ -1,9 +1,12 @@
 use std::time::Duration;
 
-use af_cards::testkit::test_pack;
+use af_cards::{testkit::test_pack, use_row::Area};
 use af_home::{
     ledger::TrialManner,
-    testkit::{act_accepted, dismiss_start_card, from_state, home, run_quietly_to_tick, state_of},
+    testkit::{
+        act_accepted, dismiss_start_card, from_state, home, month_after, research_on_day_one,
+        run_quietly_to_tick, run_to_close, state_of, weigh_the_finding,
+    },
     time::{dawn_of, dusk_of},
 };
 use bevy::{
@@ -50,6 +53,33 @@ fn first_morning() -> HomeSim {
     let mut sim = home();
     dismiss_start_card(&mut sim);
     sim
+}
+
+#[test]
+fn the_window_of_a_later_month_names_its_date() {
+    let mut first = first_morning();
+    run_to_close(&mut first);
+    act_accepted(&mut first, HomeAction::CloseMonth);
+    let second = month_after(&first);
+    assert_eq!(shown_for(&second).date, "Year 340, Month 2, day 16");
+}
+
+#[test]
+fn a_month_that_begins_with_a_finding_says_none_was_proved_in_it_yet() {
+    let mut first = home();
+    research_on_day_one(&mut first, "PLA-2c");
+    weigh_the_finding(&mut first, Area::People);
+    run_to_close(&mut first);
+    act_accepted(&mut first, HomeAction::CloseMonth);
+    let second = month_after(&first);
+    assert_eq!(second.setup().carried.findings.len(), 1);
+
+    let findings = shown_for(&second).findings;
+    let words: Vec<&str> = findings.iter().map(|f| f.words.as_str()).collect();
+    assert_eq!(
+        words,
+        ["No finding this Month yet. What your Benches prove shows here."]
+    );
 }
 
 #[test]

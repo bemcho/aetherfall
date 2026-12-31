@@ -8,7 +8,8 @@ use af_cards::{
     use_row::Area,
 };
 use af_home::{
-    command::{HomeAction, Prompt},
+    carried::CarriedOver,
+    command::{HomeAction, HomeEvent, Prompt},
     data::HomeData,
     events::ScriptedEvent,
     ids::{BenchId, PlotId, ProjectId},
@@ -21,7 +22,10 @@ use af_home::{
     trace::{HomeLog, run_log, run_to_block},
 };
 use af_sim::{ids::Faction, trace::read_fixture};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 /// An empty scratch folder path for `test` under the system's temporary folder. The folder is
 /// removed, not created, so the first write proves that saving creates it.
@@ -257,8 +261,16 @@ fn rules_without_use(use_id: &str) -> HomeData {
     })
 }
 
+/// Moves event `id` of the first Month to `day`.
+fn move_event(rules: &mut HomeData, id: &str, day: Day) {
+    let first_month = rules.event_plan.written.get_mut(&1).unwrap();
+    let mut events = first_month.iter_mut();
+    let event = events.find(|event| event.id == id);
+    event.expect("an event of the first Month").day = day;
+}
+
 fn rules_with_event_on(id: &str, day: Day) -> HomeData {
-    rules_with(|rules| event_of(rules, id).day = day)
+    rules_with(|rules| move_event(rules, id, day))
 }
 
 fn load(rules: HomeData, save: SaveFile) -> HomeSim {
@@ -522,6 +534,34 @@ fn a_save_is_refused_when_its_open_event_has_another_day() {
     }
 }
 
+fn card_of(event: &str) -> Prompt {
+    Prompt::Event { id: event.into() }
+}
+
+#[test]
+fn an_event_off_its_day_is_refused_under_the_saves_own_rules_too() {
+    let builtin = || HomeData::builtin().unwrap();
+    for (event, refused) in [
+        ("lantern-bloom", "holds it on day 38"),
+        ("cutter-race", "does not hold it this Month"),
+    ] {
+        let mut save = proof_hall_answered().save();
+        save.state.ledger.prompts.push(card_of(event));
+        assert_eq!(
+            refusal(builtin(), save),
+            format!("the save has event {event} open on day 20, and this game {refused}")
+        );
+    }
+
+    let mut save = proof_hall_answered().save();
+    let answered = ("lantern-bloom".to_owned(), "pass".to_owned());
+    save.state.ledger.events_done.push(answered);
+    assert_eq!(
+        refusal(builtin(), save),
+        "the save has answered event lantern-bloom, and this game holds it again on day 38"
+    );
+}
+
 #[test]
 fn a_save_is_refused_when_its_day_is_past_the_close() {
     let rules = rules_with(|rules| rules.clock.month_days = 19);
@@ -537,7 +577,7 @@ fn a_month_waiting_at_its_close_still_closes_when_the_rules_moved_its_days() {
     testkit::run_to_close(&mut sim);
     let rules = rules_with(|rules| {
         rules.clock.month_days = 60;
-        event_of(rules, "old-script-found").day = 50;
+        move_event(rules, "old-script-found", 50);
     });
     let mut back = load(rules, sim.save());
     act_accepted(&mut back, HomeAction::CloseMonth);
@@ -621,6 +661,69 @@ fn a_layout_8_save_opens() {
         opened += 1;
     }
     assert_eq!(opened, 9);
+}
+
+/// The days the rest of the Month opens its event cards on, each card answered quietly.
+fn event_days_to_the_close(sim: &mut HomeSim) -> Vec<(Day, String)> {
+    let mut opened = vec![];
+    let close = dawn_of(sim.data().clock.month_days + 1);
+    while sim.tick() <= close {
+        testkit::act_nothing(sim);
+        opened.extend(sim.events().iter().filter_map(|event| match event {
+            HomeEvent::EventOpened { id } => Some((sim.ledger().day, id.clone())),
+            _ => None,
+        }));
+        testkit::answer_quietly(sim);
+    }
+    opened
+}
+
+#[test]
+fn a_save_from_before_the_next_month_opens_as_a_first_month_on_its_old_event_days() {
+    let mut sim = opened_layout_8("events_fever_eve");
+    assert_eq!(sim.setup().carried, CarriedOver::default());
+    assert_eq!(
+        event_days_to_the_close(&mut sim),
+        [
+            (24, "fever-on-a-terrace".to_owned()),
+            (30, "mist-net-tear".to_owned()),
+            (38, "lantern-bloom".to_owned()),
+            (42, "old-script-found".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_save_from_before_the_next_month_opens_with_its_event_card_open() {
+    let name = "events_fever_eve";
+    let mut sim = opened_layout_8(name);
+    while !sim.blocked() {
+        testkit::act_nothing(&mut sim);
+    }
+    let mut sim = reopened_as_layout_8(name, &sim);
+    let fever = "fever-on-a-terrace".to_owned();
+    assert_eq!(sim.ledger().prompts, [Prompt::Event { id: fever }]);
+    testkit::answer_quietly(&mut sim).expect("the fever's card is open");
+    let later = event_days_to_the_close(&mut sim);
+    let later: Vec<Day> = later.into_iter().map(|(day, _)| day).collect();
+    assert_eq!(later, [30, 38, 42]);
+}
+
+#[test]
+fn a_closed_save_from_before_the_next_month_hands_on_what_it_proved_and_built() {
+    let name = "free_use_d46";
+    let mut sim = opened_layout_8(name);
+    act_accepted(&mut sim, HomeAction::CloseMonth);
+    let sim = reopened_as_layout_8(name, &sim);
+    let carried = sim.carried_over().expect("a closed Month");
+    assert_eq!(carried.month.get(), 2);
+    assert_eq!(carried.findings, BTreeSet::from(["PLA-2c".to_owned()]));
+    let built = sim.ledger().built.iter();
+    let built: Vec<_> = built.map(|built| (&built.use_id, built.from)).collect();
+    let uses = carried.uses.iter();
+    let uses: Vec<_> = uses.map(|built| (&built.use_id, built.from)).collect();
+    assert!(!uses.is_empty());
+    assert_eq!(uses, built);
 }
 
 fn layout_8_folder() -> PathBuf {

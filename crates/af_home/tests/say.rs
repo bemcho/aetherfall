@@ -103,14 +103,7 @@ fn a_default_shorten_shortens_a_carried_covenant() {
     // V2 L1612: the T14 remedy, a change of data only (HA 3.9, 4.4)
     let mut data = HomeData::builtin().unwrap();
     data.covenant.default_rider = Some(Rider::Shorten);
-    let mut sim = testkit::home_with(
-        data,
-        HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        },
-        None,
-    );
+    let mut sim = testkit::home_with(data, HomeSetup::first_month(1), None);
     testkit::to_gate(&mut sim, Area::People);
     let ev = testkit::act(&mut sim, HomeAction::RecordWeighing(testkit::report_a()));
     assert_eq!(

@@ -57,9 +57,9 @@ pub struct Ledger {
     // M16. The seed and the installed pack are fixed when the home is created.
     pub age_seed: u64,
     pub pack: Option<PackStamp>,
-    /// One question per save in the slice (HA 3.4).
+    /// One question a Month in the slice (HA 3.4).
     pub question: Option<QuestionJob>,
-    /// Trials drawn in this save by field and tier.
+    /// Trials drawn in this Month and those before it, by field and tier.
     pub draws: BTreeMap<(Field, u8), u32>,
     /// Card ids shown as leads or proved.
     pub cards_met: BTreeSet<String>,
@@ -146,6 +146,13 @@ pub enum AwayReason {
     Nursing,
     MendingTear,
     LanternNets,
+    Racing,
+    ShutteringNets,
+    ClearingQueue,
+    FetchingChime,
+    MendingArcade,
+    AtMarket,
+    TendingLamps,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -348,10 +355,7 @@ mod tests {
     #[test]
     fn a_new_home_records_the_age_seed_and_the_pack_stamp() {
         let pack = af_cards::pack::builtin_slice().unwrap();
-        let setup = HomeSetup {
-            age_seed: 0x0A37_F0E5_D00D_2026,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(0x0A37_F0E5_D00D_2026);
         let sim = HomeSim::new(HomeData::builtin().unwrap(), &setup, Some(pack.clone())).unwrap();
         let ledger = sim.ledger();
         assert_eq!(ledger.age_seed, 0x0A37_F0E5_D00D_2026);
@@ -372,10 +376,7 @@ mod tests {
     fn a_new_home_starts_with_400_aether_two_idle_benches_and_the_held_rows_free() {
         let sim = HomeSim::new(
             HomeData::builtin().unwrap(),
-            &HomeSetup {
-                age_seed: 1,
-                fast_from_start: false,
-            },
+            &HomeSetup::first_month(1),
             None,
         )
         .unwrap();

@@ -6,6 +6,7 @@ pub use city::parse_city_table;
 
 use af_home::{
     data::HomeData,
+    events::ScriptedEvent,
     ids::{BenchId, PlotId},
     time::{Day, HomeTick, dawn_of},
 };
@@ -168,17 +169,16 @@ pub enum CovenantPropLayout {
     Label { over: Place },
 }
 
-/// The built-in table's labels. A city's table that names none for a use takes it from here: a
-/// label stands by its Place, never by coordinates, so it fits any table. Parsed without
+/// The built-in table. A city's table that has no label for a use, or no Place for an event, takes
+/// it from here: both stand by a Place, never by coordinates, so they fit any table. Parsed without
 /// `validate`, which reads this.
-static BUILTIN_LABELS: LazyLock<BTreeMap<String, CovenantPropLayout>> = LazyLock::new(|| {
-    let table: TableLayout = ron::from_str(TABLE_RON).unwrap_or_else(|error| panic!("{error}"));
-    table
-        .covenant_props
-        .into_iter()
-        .filter(|(_, prop)| matches!(prop, CovenantPropLayout::Label { .. }))
-        .collect()
-});
+static BUILTIN_TABLE: LazyLock<TableLayout> =
+    LazyLock::new(|| ron::from_str(TABLE_RON).unwrap_or_else(|error| panic!("{error}")));
+
+fn builtin_label(use_id: &str) -> Option<&'static CovenantPropLayout> {
+    let prop = BUILTIN_TABLE.covenant_props.get(use_id);
+    prop.filter(|prop| matches!(prop, CovenantPropLayout::Label { .. }))
+}
 
 /// The uses a Month can build, from the tree's data, read once for every table check.
 static BUILDABLE_USE_IDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
@@ -556,7 +556,19 @@ impl TableLayout {
     fn covenant_prop_entry(&self, use_id: &str) -> Option<&CovenantPropLayout> {
         self.covenant_props
             .get(use_id)
-            .or_else(|| BUILTIN_LABELS.get(use_id))
+            .or_else(|| builtin_label(use_id))
+    }
+
+    /// Where the card of event `id` stands.
+    pub fn event_place(&self, id: &str) -> Place {
+        self.find_event_place(id)
+            .unwrap_or_else(|| panic!("check_event_places let {id} start with no Place"))
+    }
+
+    /// This table's Place for the event, else the built-in table's.
+    fn find_event_place(&self, id: &str) -> Option<Place> {
+        let own = self.event_places.get(id);
+        own.or_else(|| BUILTIN_TABLE.event_places.get(id)).copied()
     }
 
     /// The Place the use `use_id` stands at: a label's own, else the one `use_props` names.
@@ -724,17 +736,7 @@ impl TableLayout {
         )?;
         self.fallow.validate(self.place_box(Place::WatchStair))?;
         self.validate_use_props()?;
-        self.validate_place_map(
-            "event_places",
-            &self.event_places,
-            &[
-                "proof-hall-failure",
-                "fever-on-a-terrace",
-                "mist-net-tear",
-                "lantern-bloom",
-                "old-script-found",
-            ],
-        )
+        self.validate_known_places("event_places", &self.event_places)
     }
 
     /// Every use that is not a label has its Place here.
@@ -749,7 +751,8 @@ impl TableLayout {
             .map(String::as_str)
             .filter(|id| !is_label(id))
             .collect();
-        self.validate_place_map("use_props", &self.use_props, &required)
+        validate_ids("use_props", &self.use_props, &required)?;
+        self.validate_known_places("use_props", &self.use_props)
     }
 
     fn validate_bench_scene(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
@@ -810,13 +813,20 @@ impl TableLayout {
         }
     }
 
-    fn validate_place_map(
+    /// Refuses the first of the data's `events` that has no Place on the Table.
+    pub fn check_event_places(&self, events: &[ScriptedEvent]) -> Result<(), TableLayoutError> {
+        let mut ids = events.iter().map(|event| event.id.as_str());
+        match ids.find(|id| self.find_event_place(id).is_none()) {
+            Some(id) => Err(table_error("event_places", format!("missing {id}"))),
+            None => Ok(()),
+        }
+    }
+
+    fn validate_known_places(
         &self,
         field: &str,
         anchors: &BTreeMap<String, Place>,
-        required: &[&str],
     ) -> Result<(), TableLayoutError> {
-        validate_ids(field, anchors, required)?;
         for (id, &place) in anchors {
             self.validate_known_place(&format!("{field}[{id}]"), place)?;
         }
@@ -1898,19 +1908,15 @@ mod tests {
                 ("PLA-2c.Science".to_owned(), Place::BenchHall(BenchId(0))),
             ])
         );
-        assert_eq!(
-            table.event_places,
-            BTreeMap::from([
-                (
-                    "proof-hall-failure".to_owned(),
-                    Place::BenchHall(BenchId(0))
-                ),
-                ("fever-on-a-terrace".to_owned(), Place::WeighHouse),
-                ("mist-net-tear".to_owned(), Place::WatchStair),
-                ("lantern-bloom".to_owned(), Place::WatchStair),
-                ("old-script-found".to_owned(), Place::Vault),
-            ])
-        );
+        for (event, place) in [
+            ("proof-hall-failure", Place::BenchHall(BenchId(0))),
+            ("fever-on-a-terrace", Place::WeighHouse),
+            ("mist-net-tear", Place::WatchStair),
+            ("lantern-bloom", Place::WatchStair),
+            ("old-script-found", Place::Vault),
+        ] {
+            assert_eq!(table.event_place(event), place, "{event}");
+        }
         let [min, max] = table.camera.watch_bounds_m;
         for point in table
             .camera
@@ -2021,12 +2027,6 @@ mod tests {
                 "missing PLA-2c.People",
             ),
             (
-                "\"old-script-found\": Vault,",
-                "",
-                "event_places",
-                "missing old-script-found",
-            ),
-            (
                 "\"PLA-2c.Science\": BenchHall(0)",
                 "\"PLA-2c.Science\": BenchHall(2)",
                 "use_props[PLA-2c.Science]",
@@ -2034,9 +2034,9 @@ mod tests {
             ),
             (
                 "\"old-script-found\": Vault,",
-                "\"old-script-found\": Vault, \"unknown-event\": Vault,",
-                "event_places",
-                "unexpected unknown-event",
+                "\"old-script-found\": BenchHall(2),",
+                "event_places[old-script-found]",
+                "unknown place bench_hall_3",
             ),
         ] {
             let error = parse_table(&TABLE_RON.replacen(original, replacement, 1)).unwrap_err();
@@ -2253,6 +2253,40 @@ mod tests {
         let home_plots = af_home::data::HomeData::builtin().unwrap().shelf.plots;
         assert_eq!(home_plots, 2);
         builtin_table().check_plot_count(home_plots).unwrap();
+    }
+
+    fn shipped_events() -> Vec<ScriptedEvent> {
+        HomeData::builtin().unwrap().events
+    }
+
+    #[test]
+    fn the_builtin_table_has_a_place_for_each_shipped_event_and_no_other() {
+        let events = shipped_events();
+        let shipped: BTreeSet<&String> = events.iter().map(|event| &event.id).collect();
+        let table = builtin_table();
+        assert_eq!(table.event_places.keys().collect::<BTreeSet<_>>(), shipped);
+        table.check_event_places(&events).unwrap();
+    }
+
+    #[test]
+    fn an_event_without_a_place_is_refused_by_its_name() {
+        let mut events = shipped_events();
+        events[3].id = "ferry-late".into();
+        let error = builtin_table().check_event_places(&events).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "table.ron: event_places: missing ferry-late"
+        );
+    }
+
+    #[test]
+    fn a_table_older_than_an_event_takes_the_builtin_place_for_it() {
+        let mut table = builtin_table();
+        table.event_places = BTreeMap::from([("mist-net-tear".to_owned(), Place::Cradle)]);
+        table.validate().unwrap();
+        table.check_event_places(&shipped_events()).unwrap();
+        assert_eq!(table.event_place("mist-net-tear"), Place::Cradle);
+        assert_eq!(table.event_place("bumper-harvest"), Place::WeighHouse);
     }
 
     #[test]

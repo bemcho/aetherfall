@@ -265,9 +265,11 @@ pub(super) fn seed_rock_city(mut game: ResMut<HomeGame>, mut events: MessageWrit
         .sim
         .offers(bench)
         .into_iter()
-        .find(|job| matches!(job, JobChoice::Research { .. }))
-        .expect("the research Bench is offered a topic on day 1");
-    preview_action(&mut game, &mut events, HomeAction::Assign { bench, job });
+        .find(|job| matches!(job, JobChoice::Research { .. }));
+    // A later Month may have no topic left.
+    if let Some(job) = job {
+        preview_action(&mut game, &mut events, HomeAction::Assign { bench, job });
+    }
     preview_action(
         &mut game,
         &mut events,
@@ -397,7 +399,7 @@ fn spawn(
                 body.spawn(header_row()).with_children(|details| {
                     details.spawn(widgets::styled_text(
                         theme,
-                        text::date_line(&sim.data().calendar, sim.ledger().day),
+                        text::date_line(sim, sim.ledger().day),
                         TextStyle::Figure,
                     ));
                     label(
@@ -1428,6 +1430,17 @@ mod tests {
         assert_panel(&app, None);
         assert!(app.world().get_entity(bench_root).is_err());
         assert_eq!(app.world().resource::<Match>().sim.tick(), battle_tick);
+    }
+
+    #[test]
+    fn the_preview_of_a_later_month_names_its_date() {
+        let scratch = Scratch::new("rock-city-preview-later-month");
+        let mut app = launch(&scratch);
+        let mut first = testkit::home();
+        testkit::play_a_month(&mut first, "PLA-2c", Area::People);
+        app.world_mut().resource_mut::<HomeGame>().sim = testkit::month_after(&first);
+        tap(&mut app, KeyCode::F7);
+        assert_text(&mut app, &["Year 340, Month 2, day 16"]);
     }
 
     #[test]

@@ -731,7 +731,7 @@ fn show_tally_line(
         .ledger()
         .tally_line
         .as_ref()
-        .map(|line| tally_text(line, game.sim.data(), &look.text));
+        .map(|line| tally_text(line, &game.sim, &look.text));
     if shown
         .iter()
         .any(|(_, line)| Some(&line.0) == wanted.as_ref())
