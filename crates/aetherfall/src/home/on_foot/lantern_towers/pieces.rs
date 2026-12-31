@@ -352,11 +352,11 @@ mod tests {
     #[test]
     fn a_lamp_is_shown_exactly_with_the_wall_it_hangs_on() {
         let fields = [(2, 8), (2, 17), (4, 28)];
-        for turn in 0..36 {
-            for step in [1, 15, 20, 38, 41, 60] {
+        for turn in 0..36_u8 {
+            for step in [1_u8, 15, 20, 38, 41, 60] {
                 let mut sight = on_the_stair();
                 sight.feet.y = f32::from(step) * RISE_M;
-                let back = place(f32::from(turn * 10_u8), 4.8);
+                let back = place(f32::from(turn) * 10., 4.8);
                 sight.eye = sight.feet + Vec3::new(back.x, 3., back.y);
                 for (lamp, (strip, ring)) in fields.into_iter().enumerate() {
                     assert_eq!(
