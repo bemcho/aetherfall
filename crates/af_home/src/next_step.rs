@@ -20,7 +20,7 @@ use crate::{
     time::Day,
 };
 use af_sim::fixed::{Aether60, aether};
-use forecast::{purse_aim, short_aim_helped};
+use forecast::{loses_an_aim, purse_aim, short_aim_helped};
 use open_order::open_order;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -280,13 +280,12 @@ fn reason_for(data: &HomeData, job: &JobChoice) -> Option<WorkReason> {
     }
 }
 
-/// The buttons stand only once the lamp is out. A use that the purse Aim cannot bear is not
-/// offered.
+/// The buttons stand only once the lamp is out. A use that loses an Aim is not offered.
 fn use_worth_building(sim: &HomeSim) -> Option<NextStep> {
     let now = state_of(sim);
     sim.buttons().into_iter().find_map(|button| {
         let built = home_after_building(sim, &button)?;
-        if purse_aim(&built, sim.data()) != PurseAim::Kept {
+        if loses_an_aim(&now, &built, sim.data()) {
             return None;
         }
         Some(NextStep::BuildUse {
@@ -727,10 +726,10 @@ mod tests {
         let guard_short = lamp_out_with(57, 59, aether(800));
         let expected = build("PLA-2c.People", Aim::Hearth, 1);
         assert_eq!(next_step(&guard_short), expected);
-        let mut hearth_short = lamp_out_with(56, 59, aether(800));
+        // With the Season Board built, only Fallow Trim is left.
         let board = build_use("PLA-2c.People");
-        hearth_short = with_purse(&after(&hearth_short, board), aether(800));
-        let expected = build("PLA-2c.Planet", Aim::Guard, 2);
+        let hearth_short = after(&lamp_out_with(55, 60, aether(900)), board);
+        let expected = build("PLA-2c.Planet", Aim::Guard, 1);
         assert_eq!(next_step(&hearth_short), expected);
     }
 

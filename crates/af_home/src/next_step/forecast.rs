@@ -94,21 +94,37 @@ pub(super) fn outlooks(now: &HomeState, built: &HomeState, data: &HomeData) -> [
     })
 }
 
-/// The first Aim that is short in the home as it is `now` and nearer once the use is `built`;
-/// `None` as well where the use harms the other.
+/// The first Aim that is short in the home as it is `now` and nearer once the use is `built`.
 pub(super) fn short_aim_helped(
     now: &HomeState,
     built: &HomeState,
     data: &HomeData,
 ) -> Option<ShortAim> {
     let outlooks = outlooks(now, built, data);
-    if outlooks.iter().any(Outlook::is_harmed) {
-        return None;
-    }
     let mut outlooks = outlooks.iter();
     outlooks
         .find(|outlook| outlook.is_helped())
         .map(Outlook::short_aim)
+}
+
+/// Whether an Aim that is met in the home as it is `now` is missed once the use is `built`. An Aim
+/// that is missed either way is not lost by the use.
+pub(super) fn loses_an_aim(now: &HomeState, built: &HomeState, data: &HomeData) -> bool {
+    let without = aims_met_at_the_close(now, data);
+    let with = aims_met_at_the_close(built, data);
+    without
+        .iter()
+        .zip(with)
+        .any(|(met, still_met)| *met && !still_met)
+}
+
+/// Whether Hearth, Guard and the purse each come to their Aim.
+fn aims_met_at_the_close(state: &HomeState, data: &HomeData) -> [bool; 3] {
+    [
+        measure_at_the_close(state, data, Measure::Hearth) >= data.aims.hearth,
+        measure_at_the_close(state, data, Measure::Guard) >= data.aims.guard,
+        purse_aim(state, data) == PurseAim::Kept,
+    ]
 }
 
 /// What `measure` comes to by the changes that the ledger already holds: those of events, of a
