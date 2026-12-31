@@ -73,14 +73,14 @@ const RUN_UP: f32 = 3.5;
 const FROM_THE_END: f32 = 1.3;
 
 /// A railing, and how far up it something happens with Space from standing and with Space at a run.
-type Shares = (&'static str, &'static [f32], &'static [f32]);
+type Shares<'a> = (&'static str, &'a [f32], &'a [f32]);
 
 /// Where the hands do not take the surveyor over: how far up the railing, with Space from standing
 /// and with Space at a run. Nobody gets over five railings. A wall stands 0.1 real metres behind 3-1
 /// and 10-1 and 0.75 real metres behind east 64-3. Between east 62-4 and 63-3 lies a slot 1.1 real
 /// metres wide and up to 5.8 real metres deep.
 #[rustfmt::skip]
-const HELD_BACK: [Shares; 26] = [
+const HELD_BACK: [Shares<'static>; 26] = [
     ("1-1", &[0.25, 0.5], &[0.25, 0.5]),
     ("3-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
     ("4-0", &[], &[0.5]),
@@ -109,9 +109,9 @@ const HELD_BACK: [Shares; 26] = [
     ("east 64-9", &[], &[0.25]),
 ];
 
-/// Where the surveyor catches the hand rail and keeps hanging from it. Moving the railing by 3 real
-/// millimetres decided whether a run gets over there.
-const HANGS: [Shares; 1] = [("31-0", &[0.25], &[])];
+/// Where the surveyor catches the hand rail and keeps hanging from it. In an earlier run of this test
+/// they hung there at a run too. Why is not known.
+const HANGS: [Shares<'static>; 1] = [("31-0", &[0.25], &[])];
 
 impl Rail {
     /// A place `share` of the way up, `beside` city units from the railing, over the steps.
@@ -269,9 +269,7 @@ fn space_takes_the_surveyor_over_the_side_railings_but_where_named() {
 }
 
 /// The railings of `found` where it happened at all.
-fn where_any<'a>(
-    found: &'a [(&'static str, Vec<f32>, Vec<f32>)],
-) -> Vec<(&'static str, &'a [f32], &'a [f32])> {
+fn where_any<'a>(found: &'a [(&'static str, Vec<f32>, Vec<f32>)]) -> Vec<Shares<'a>> {
     found
         .iter()
         .filter(|(_, standing, running)| !(standing.is_empty() && running.is_empty()))

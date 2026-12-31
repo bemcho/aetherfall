@@ -3199,7 +3199,8 @@ R25_KTX2 = R24_KTX2._replace(
     sums="3554a6e0d5d90f1ff7dce4699083c8dd1580b56c11505dfb4691e57e090a863f")
 # R26 has the railing one real metre over the steps on the side flights and the east flight. At the
 # two turns of the east flight it runs on level, 0.84 m over the step of who stands 0.4 m from it
-# (owner, 31/12/2026: "keep the smooth rail"). The two railings outward from the great stair's lowest lanterns are gone.
+# (owner, 31/12/2026: "keep the smooth rail"). The two railings outward from the great stair's lowest
+# lanterns are gone.
 R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({
