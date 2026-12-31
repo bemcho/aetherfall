@@ -3412,7 +3412,15 @@ mod tests {
     #[test]
     fn a_later_month_is_played_in_the_app_from_its_start_card_to_the_next_month() {
         let scratch = Scratch::new("home-later-month-played");
-        let mut app = start_on(&closed_save(&scratch), &scratch);
+        let save = closed_save(&scratch);
+        let start = [
+            "--home",
+            "--continue",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let mut app = launch_app_with(&scratch, &start, |_| {});
+        frames(&mut app, 2);
         begin_at_the_start_card(&mut app);
         let second = game(&app).sim.setup().clone();
         let drawn = second.event_days.expect("a later Month keeps its days");
