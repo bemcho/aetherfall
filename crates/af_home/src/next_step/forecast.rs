@@ -342,15 +342,15 @@ mod tests {
 
     #[test]
     fn a_fall_that_is_still_to_come_counts_against_an_aim() {
-        for guard in [60, 61] {
+        // The Season Board gives 1 Hearth and takes 1 Guard. With 61 it would lose the Guard Aim,
+        // with 60 the fall loses it anyway.
+        let board = build("PLA-2c.People", Aim::Hearth, 1);
+        let shelf = run_until_the_trial(shelf_on_the_first_plot(PurseAim::Kept));
+        for (guard, expected) in [(60, board), (61, shelf)] {
             let mut sim = lamp_out_with(57, guard, aether(800));
             let falls = measure_moves_on(41, Measure::Guard, -1);
             sim.state_mut().ledger.pending.push(falls);
-            assert_eq!(
-                next_step(&sim),
-                run_until_the_trial(shelf_on_the_first_plot(PurseAim::Kept)),
-                "Guard {guard}"
-            );
+            assert_eq!(next_step(&sim), expected, "Guard {guard}");
         }
     }
 

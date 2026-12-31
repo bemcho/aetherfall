@@ -711,6 +711,30 @@ mod tests {
     }
 
     #[test]
+    fn a_purse_aim_that_is_lost_anyway_refuses_no_use() {
+        // 15 dusks of 15 and the nets bring 285: without the use the purse ends 1 short.
+        let lost_anyway = lamp_out_with(57, 61, aether(515) - 1);
+        let expected = build("PLA-2c.People", Aim::Hearth, 1);
+        assert_eq!(next_step(&lost_anyway), expected);
+        let in_reach = lamp_out_with(57, 61, aether(515));
+        let open = the_season_board(out_of_reach_by(aether(55)));
+        assert_eq!(next_step(&in_reach), run_until_the_trial(open));
+    }
+
+    #[test]
+    fn a_measure_that_is_short_anyway_refuses_no_use() {
+        // The Season Board takes 1 Guard, Fallow Trim 1 Hearth.
+        let guard_short = lamp_out_with(57, 59, aether(800));
+        let expected = build("PLA-2c.People", Aim::Hearth, 1);
+        assert_eq!(next_step(&guard_short), expected);
+        let mut hearth_short = lamp_out_with(56, 59, aether(800));
+        let board = build_use("PLA-2c.People");
+        hearth_short = with_purse(&after(&hearth_short, board), aether(800));
+        let expected = build("PLA-2c.Planet", Aim::Guard, 2);
+        assert_eq!(next_step(&hearth_short), expected);
+    }
+
+    #[test]
     fn a_use_that_loses_another_aim_is_not_built() {
         // The Season Board gives 1 Hearth and takes 1 Guard. A shelf gives 1 Hearth and harms none.
         assert_eq!(
@@ -760,6 +784,13 @@ mod tests {
         act_accepted(&mut sim, HomeAction::CloseMonth);
         let aims = sim.summary().unwrap().aims;
         assert!(aims[..3].iter().all(|aim| aim.met), "{aims:?}");
+    }
+
+    #[test]
+    fn the_close_waits_for_a_use_though_the_purse_aim_is_lost() {
+        let sim = close_with_the_lamp_just_out(57, 61, aether(800) - 1);
+        let expected = build("PLA-2c.People", Aim::Hearth, 1);
+        assert_eq!(next_step(&sim), expected);
     }
 
     #[test]
@@ -893,6 +924,21 @@ mod tests {
         assert_eq!(harms, falls);
     }
 
+    /// Each Aim that `sim` meets by what is certain to come is met with the use `built` as well.
+    fn assert_keeps_what_is_in_reach(sim: &HomeSim, built: &HomeSim) {
+        let data = sim.data();
+        let [purse, purse_built] = [sim, built].map(|home| purse_aim(&state_of(home), data));
+        assert!(purse != PurseAim::Kept || purse_built == PurseAim::Kept);
+        for (measure, target) in [
+            (Measure::Hearth, data.aims.hearth),
+            (Measure::Guard, data.aims.guard),
+        ] {
+            let [from, to] =
+                [sim, built].map(|home| measure_at_the_close(&state_of(home), data, measure));
+            assert!(from < target || to >= target, "{measure:?} {from} {to}");
+        }
+    }
+
     fn assert_open_order_holds(sim: &HomeSim, order: &OpenOrder) {
         let (action, price, aim) = match order {
             OpenOrder::PutToWork(work) => return assert_work_holds(sim, work),
@@ -933,7 +979,9 @@ mod tests {
                 assert_work_holds(sim, work);
             }
             NextStep::BuildUse { use_id, price, .. } => {
-                assert_costs(sim, build_use(use_id), *price, PurseAim::Kept);
+                let built = after(sim, build_use(use_id));
+                assert_eq!(sim.ledger().aether - built.ledger().aether, *price);
+                assert_keeps_what_is_in_reach(sim, &built);
             }
             NextStep::LetTimeRun { until, open } => {
                 assert!(!sim.blocked());
