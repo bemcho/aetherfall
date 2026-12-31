@@ -500,8 +500,45 @@ mod tests {
     fn a_free_bench_is_put_to_research_first_for_a_new_finding() {
         let mut sim = home();
         dismiss_start_card(&mut sim);
-        let expected = put_to_research("PLA-2c", 10, PurseAim::Kept);
+        let expected = put_to_research("PLA-2d", 10, PurseAim::Kept);
         assert_eq!(next_step(&sim), expected);
+    }
+
+    /// The finding that the hint would begin at the dawn of `day`, with both open and nothing done.
+    fn finding_begun_first(day: Day, hearth: i32, guard: i32) -> String {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
+        let measures = &mut sim.state_mut().ledger.measures;
+        (measures.hearth, measures.guard) = (hearth, guard);
+        match next_step(&sim) {
+            NextStep::PutToWork {
+                work:
+                    Work {
+                        job: JobChoice::Research { discovery },
+                        ..
+                    },
+                ..
+            } => discovery,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_finding_that_can_do_most_for_a_short_aim_is_kept_from_the_weighing() {
+        // Of Long Count the Season Board gives 3 Hearth. No use of Storm Salt gives any.
+        assert_eq!(finding_begun_first(5, 55, 60), "PLA-2d");
+        assert_eq!(finding_begun_first(5, 57, 60), "PLA-2d");
+        // With no Aim short, or Guard alone, for which each has a use that gives 2, the hall's order
+        // holds.
+        assert_eq!(finding_begun_first(5, 58, 60), "PLA-2c");
+        assert_eq!(finding_begun_first(5, 58, 58), "PLA-2c");
+    }
+
+    #[test]
+    fn a_finding_proved_too_late_for_the_weighing_is_begun_as_the_hall_offers_it() {
+        // Begun on day 6 it is proved on day 15, the day of the Weighing.
+        assert_eq!(finding_begun_first(6, 55, 60), "PLA-2c");
     }
 
     fn put_to_research(discovery: &str, end: Day, purse_aim: PurseAim) -> NextStep {
@@ -715,29 +752,19 @@ mod tests {
     fn a_research_that_is_paid_for_goes_on_before_a_new_one_begins() {
         let mut sim = home();
         dismiss_start_card(&mut sim);
-        act_accepted(&mut sim, assign(BENCH_1, research("PLA-2d")));
+        act_accepted(&mut sim, assign(BENCH_1, research("PLA-2c")));
         act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
-        // Long Count comes first in the hall, and for 200 the purse would end 5 short.
-        let long_count = work_on(&sim, BENCH_1, research("PLA-2c")).unwrap();
-        assert_eq!(long_count.purse_aim, out_of_reach_by(aether(5)));
-        assert_eq!(next_step(&sim), go_on_with_storm_salt(10));
+        // Of two new ones Storm Salt would go first, and for 200 the purse would end 5 short.
+        let storm_salt = work_on(&sim, BENCH_1, research("PLA-2d")).unwrap();
+        assert_eq!(storm_salt.purse_aim, out_of_reach_by(aether(5)));
+        let go_on = NextStep::PutToWork {
+            work: go_on_with_long_count(WorkEnd::OnDay(10)),
+            reason: WorkReason::NewFinding,
+        };
+        assert_eq!(next_step(&sim), go_on);
         // It goes on first too where the purse can bear both.
         let rich = with_purse(&sim, aether(1_000));
-        assert_eq!(next_step(&rich), go_on_with_storm_salt(10));
-    }
-
-    fn go_on_with_storm_salt(end: Day) -> NextStep {
-        NextStep::PutToWork {
-            work: Work {
-                bench: BENCH_1,
-                job: research("PLA-2d"),
-                start: WorkStart::GoOn,
-                price: 0,
-                end: WorkEnd::OnDay(end),
-                purse_aim: PurseAim::Kept,
-            },
-            reason: WorkReason::NewFinding,
-        }
+        assert_eq!(next_step(&rich), go_on);
     }
 
     #[test]
