@@ -303,10 +303,16 @@ class Stone:
             max(0, west - column) : min(columns, east - column + 1),
         ]
         blocked[inside] = ground.heights_cm[inside] != MISSING
-        for faces, square in self._tiles_in(box):
-            free_east, free_south = floors_with_room(faces, square, ground)
+        for free_east, free_south, _ in self.free_floors(ground, box):
             blocked[free_south - row, free_east - column] = False
-        return blocked | (self._deep_water(ground) & (ground.heights_cm != MISSING))
+        return blocked | (self.deep_water(ground) & (ground.heights_cm != MISSING))
+
+    def free_floors(
+        self, ground: Ground, box: tuple[int, int, int, int]
+    ) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """East, south and height of the free floors at the walk map's height, tile by tile."""
+        for faces, square in self._tiles_in(box):
+            yield floors_with_room(faces, square, ground)
 
     def _tiles_in(self, box: tuple[int, int, int, int]) -> Iterator[tuple[np.ndarray, Square]]:
         index = json.loads((self.tiles / "cells.json").read_text(encoding="utf-8"))
@@ -326,7 +332,7 @@ class Stone:
                 raw = (self.tiles / entry["file"]).read_bytes()
                 yield unpacked(raw, digest, cell).astype(float), square
 
-    def _deep_water(self, ground: Ground) -> np.ndarray:
+    def deep_water(self, ground: Ground) -> np.ndarray:
         raw = (self.tiles / "deep.water").read_bytes()
         magic, _, _, fine, probe, _, count, _ = WATER_HEADER.unpack_from(raw)
         if magic != WATER_MAGIC:
@@ -345,8 +351,8 @@ class Stone:
 
 def floors_with_room(
     faces: np.ndarray, square: Square, ground: Ground
-) -> tuple[np.ndarray, np.ndarray]:
-    """East and south of the columns of the square with a free floor at the walk map's height.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """East, south and height of the free floors of the square's columns at the walk map's height.
     A floor with another at most a step over it is not stood on."""
     east, south, up = surfaces(faces, square, STEEPEST)
     order = np.lexsort((up, south, east))
@@ -365,7 +371,7 @@ def floors_with_room(
     # `surfaces` probes a column a little past its north-west corner.
     feet = np.stack([east + PROBE, up, south + PROBE], 1)
     free = have_room(faces, feet, CELL_BODY)
-    return east[free], south[free]
+    return east[free], south[free], up[free]
 
 
 def stone_circles(blocked: np.ndarray, ground: Ground) -> list[Circle]:
