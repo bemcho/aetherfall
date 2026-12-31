@@ -1442,7 +1442,7 @@ fn tell_unread_days(alerts: &mut HomeAlerts, text: &HomeText, sim: &HomeSim, pat
         return;
     };
     let unread = UnreadDays::of(sim);
-    let _ = unread.log_line(path, misfit);
+    warn!("{}", unread.log_line(path, misfit));
     raise_alert(alerts, text.line(unread.alert()).to_owned(), sim.day());
 }
 

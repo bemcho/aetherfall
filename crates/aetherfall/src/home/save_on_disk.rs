@@ -51,6 +51,6 @@ pub(super) fn keep_before_replacing(save_path: &Path, rules: &HomeData) -> Resul
     match ClosedMonth::of(&before) {
         // It is kept whole, so its list is too, whether it can be read or not.
         Some(month) => finished_months::keep_replaced(save_path, &month),
-        None => unread_days::keep_before_replacing(Path::new("/nowhere/save.ron"), rules),
+        None => unread_days::keep(save_path, &before, rules),
     }
 }

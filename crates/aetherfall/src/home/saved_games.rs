@@ -832,7 +832,7 @@ impl SavedGames<'_> {
     /// the key of the line that says nothing was saved.
     fn keep_unread_days_in(&self, slot: Slot) -> Result<(), &'static str> {
         let rules = self.game.sim.data();
-        unread_days::keep_before_replacing(Path::new("/nowhere/save.ron"), rules).map_err(|error| {
+        unread_days::keep_before_replacing(&self.path_of(slot), rules).map_err(|error| {
             warn!("Home: {slot:?} was not saved over: {error}");
             "saves.save_failed"
         })
