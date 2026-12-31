@@ -517,6 +517,11 @@ class LinkTests(unittest.TestCase):
         with self.assertRaisesRegex(ways.CannotFindWays, "the meadow.*nobody can wait"):
             self.found(posts=[(28, 60), (36, 60), (32, 62), (26, 50), (38, 50), (26, 56), (38, 56)])
 
+    def test_a_link_that_misses_the_areas_ways_by_a_cell_is_an_error(self):
+        # The game would find the area in two pieces and leave all of it empty.
+        with self.assertRaisesRegex(ways.CannotFindWays, "the meadow: a link joins no other way"):
+            self.found(link=((32, 13), (32, 56)))
+
     def test_stone_in_the_areas_own_ways_is_not_named_for_a_link(self):
         # The game refuses an area with a thing in its way, and those ways are not found on stone.
         meadow, _ = self.found(posts=[(27, 9)])

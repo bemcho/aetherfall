@@ -1279,6 +1279,8 @@ def check_link(site: Site, area: Area, link: Line, net: list[Line]) -> None:
         if not site.open[row, column]:
             raise CannotFindWays(f"{area.name}: a link is not free at {east}, {south}")
     _, dead_ends = lanes_and_dead_ends(net)
+    if len(link.pieces(net)) == 1 and set(link.run) <= set(dead_ends):
+        raise CannotFindWays(f"{area.name}: a link joins no other way")
     for end, at in zip(link.ends, link.run):
         if at in dead_ends and not site.has_room_at(link, end, net):
             raise CannotFindWays(f"{area.name}: nobody can wait where a link ends at {at}")
