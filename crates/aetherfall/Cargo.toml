@@ -13,7 +13,7 @@ af_news = { workspace = true }
 af_sim = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 crc32fast = { workspace = true }
 rustls = { workspace = true }
