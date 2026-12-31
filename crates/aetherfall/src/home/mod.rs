@@ -85,6 +85,7 @@ pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
 mod save_folder;
+mod save_on_disk;
 pub mod save_slot;
 mod saved_games;
 pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_offer};

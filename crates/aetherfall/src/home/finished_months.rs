@@ -18,7 +18,8 @@ use bevy::prelude::{info, warn};
 
 use super::{
     save_folder::keep_name_of,
-    save_slot::{SaveError, SaveJob, text_at},
+    save_on_disk::SaveOnDisk,
+    save_slot::{SaveError, SaveJob},
     saved_games::slots_folder,
 };
 
@@ -26,18 +27,26 @@ const NAME_PREFIX: &str = "finished-";
 const NAME_SUFFIX: &str = ".ron";
 
 /// A closed Month as text, and the hash of its state.
-struct ClosedMonth {
+pub(super) struct ClosedMonth {
     text: String,
     hash: u64,
 }
 
-/// Keeps the closed Month that lies at `save_path`, unless it is kept already or none lies there.
-/// Run it before the file at `save_path` is replaced, and replace nothing when it fails.
-pub(super) fn keep_before_replacing(save_path: &Path) -> Result<(), SaveError> {
-    let Some(month) = closed_month_at(save_path).map_err(SaveError::NotWritten)? else {
-        return Ok(());
-    };
-    if let Some(kept) = keep(save_path, &month)? {
+impl ClosedMonth {
+    /// `None` when the Month of the save still runs.
+    pub(super) fn of(on_disk: &SaveOnDisk) -> Option<Self> {
+        let closed = on_disk.save.state.ledger.closed;
+        closed.then(|| Self {
+            text: on_disk.text.clone(),
+            hash: state_hash(&on_disk.save),
+        })
+    }
+}
+
+/// Keeps `month`, which lies at `save_path` and is about to be replaced there, unless it is kept
+/// already.
+pub(super) fn keep_replaced(save_path: &Path, month: &ClosedMonth) -> Result<(), SaveError> {
+    if let Some(kept) = keep(save_path, month)? {
         date_as_the_save(&kept, save_path);
     }
     Ok(())
@@ -98,16 +107,8 @@ fn file_name(number: u32, hash: u64) -> String {
 
 /// The closed Month at `path`. None lies where there is no file, or where the file is no save.
 fn closed_month_at(path: &Path) -> Result<Option<ClosedMonth>, String> {
-    let Some(text) = text_at(path)? else {
-        return Ok(None);
-    };
-    let closed = ron::from_str::<SaveFile>(&text)
-        .ok()
-        .filter(|save| save.state.ledger.closed);
-    Ok(closed.map(|save| ClosedMonth {
-        hash: state_hash(&save),
-        text,
-    }))
+    let on_disk = SaveOnDisk::at(path)?;
+    Ok(on_disk.as_ref().and_then(ClosedMonth::of))
 }
 
 /// As `HomeSim::state_hash`, of the state as the file holds it.
@@ -215,11 +216,15 @@ mod tests {
     };
 
     use super::*;
-    use crate::tests::Scratch;
+    use crate::{home::save_on_disk, tests::Scratch};
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
     /// A time a file can be dated with: 23/12/2026, in the afternoon.
     const DECEMBER_23: u64 = 1_798_034_707;
+
+    fn keep_before_replacing(save_path: &Path) -> Result<(), SaveError> {
+        save_on_disk::keep_before_replacing(save_path, &HomeData::builtin().unwrap())
+    }
 
     fn running_month() -> SaveFile {
         read_save(&Path::new(STAGED).join("free_use_d46.ron")).unwrap()

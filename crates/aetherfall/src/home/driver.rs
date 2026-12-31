@@ -50,14 +50,14 @@ use super::{
     kite::KiteLifetime,
     layout::TableLayout,
     pick::HomeSelection,
-    save_folder,
+    save_folder, save_on_disk,
     save_slot::{
         NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, month_after, open_home,
         written_line,
     },
     text::{HomeText, no_next_month_line, save_failed_line, set_aside_line},
     travel::CradleReached,
-    unread_days,
+    unread_days::UnreadDays,
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
 
@@ -1001,7 +1001,7 @@ impl HomeGame {
             text: save_text(&self.sim.save()),
             tick: self.sim.tick(),
             hash: self.sim.state_hash(),
-            rules: Arc::new(self.sim.data().clone()),
+            rules: self.sim.shared_data(),
         }
     }
 
@@ -1302,8 +1302,7 @@ fn start_write(job: SaveJob, writes: Arc<AtomicU64>) -> (SaveJob, Task<Result<()
 /// that this game cannot read, is kept here first.
 fn write_home_save(job: &SaveJob, writes: &AtomicU64) -> Result<(), SaveError> {
     writes.fetch_add(1, Ordering::Relaxed);
-    finished_months::keep_before_replacing(&job.path)?;
-    unread_days::keep_before_replacing(&job.path, &job.rules)?;
+    save_on_disk::keep_before_replacing(&job.path, &job.rules)?;
     write_save_text(&job.path, &job.text).map_err(SaveError::NotWritten)
 }
 
@@ -1418,11 +1417,7 @@ fn tell_what_opening_found(
         Opened::New => {}
         Opened::Loaded { path, hash } => {
             info!("{}", loaded_line(game.sim.tick(), path, *hash));
-            if let Some(misfit) = game.sim.refused_day_book() {
-                warn!("{}", unread_days::unread_line(path, misfit));
-                let line = look.text.line("save.past_days_unread").to_owned();
-                raise_alert(&mut alerts, line, game.sim.day());
-            }
+            tell_unread_days(&mut alerts, &look.text, &game.sim, path);
             *at_the_gate = LoadedAtTheGate::opened_on(&game.sim);
         }
         Opened::NewAfterClosed => info!("{NEW_AFTER_CLOSED_LINE}"),
@@ -1438,6 +1433,17 @@ fn tell_what_opening_found(
         info!("{}", seed_ignored_line(game.sim.setup().age_seed));
     }
     commands.remove_resource::<OpenedNotice>();
+}
+
+/// Logs and alerts that the list of past days saved at `path` with the Month of `sim` was refused, if
+/// it was.
+fn tell_unread_days(alerts: &mut HomeAlerts, text: &HomeText, sim: &HomeSim, path: &Path) {
+    let Some(misfit) = sim.refused_day_book() else {
+        return;
+    };
+    let unread = UnreadDays::of(sim);
+    warn!("{}", unread.log_line(path, misfit));
+    raise_alert(alerts, text.line(unread.alert()).to_owned(), sim.day());
 }
 
 fn home_event_line(tick: HomeTick, event: &HomeEvent) -> String {

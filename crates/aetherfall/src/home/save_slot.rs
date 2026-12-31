@@ -4,7 +4,7 @@
 //! the app's `SaveWriter`. No Bevy here.
 
 use std::{
-    fmt, fs, io,
+    fmt, fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -195,26 +195,6 @@ pub fn keep_a_copy_aside(path: &Path, text: &str) -> Result<PathBuf, String> {
     };
     keep_name_of(&copy).map_err(|error| format!("could not sync {}: {error}", copy.display()))?;
     Ok(copy)
-}
-
-/// The text of the save file at `path`; `None` where there is no file, or one that is no text.
-///
-/// # Errors
-/// When the file may hold a save that cannot be looked at now.
-pub fn text_at(path: &Path) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if holds_no_save(error.kind()) => Ok(None),
-        Err(error) => Err(format!("could not read save {}: {error}", path.display())),
-    }
-}
-
-/// No file, no folder to hold one, or bytes that are no text.
-fn holds_no_save(kind: io::ErrorKind) -> bool {
-    matches!(
-        kind,
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidData
-    )
 }
 
 /// A name that exists, or whose existence cannot be checked, is not free.
@@ -494,8 +474,8 @@ mod tests {
             "the day book names, at line 2 of day 8, event flood, which this game does not have";
         let opened = format!("Home: {path}: {reason}; the past days begin again today");
         let kept = format!("Home: {path} was kept as {}: {reason}", kept.display());
-        assert_eq!(log.matches(&opened).count(), 1, "{log}");
-        assert_eq!(log.matches(&kept).count(), 1, "{log}");
+        let times = [&opened, &kept].map(|line| log.matches(line).count());
+        assert_eq!(times, [1, 1], "{log}");
     }
 
     #[test]

@@ -30,6 +30,7 @@ use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
     num::NonZeroU16,
+    sync::Arc,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -103,7 +104,7 @@ pub(crate) fn starting_discoveries(data: &HomeData) -> BTreeMap<String, Discover
 }
 
 pub struct HomeSim {
-    data: HomeData,
+    data: Arc<HomeData>,
     setup: HomeSetup,
     state: HomeState,
     events: Vec<HomeEvent>,
@@ -237,7 +238,7 @@ impl HomeSim {
     ) -> Self {
         let unproved_cards = pack.as_ref().map(|pack| setup.carried.unproved_cards(pack));
         Self {
-            data,
+            data: Arc::new(data),
             setup,
             state,
             events: vec![],
@@ -572,6 +573,10 @@ impl HomeSim {
     }
     pub fn data(&self) -> &HomeData {
         &self.data
+    }
+    /// The same rules, for one who needs them longer than this home lasts.
+    pub fn shared_data(&self) -> Arc<HomeData> {
+        self.data.clone()
     }
     /// The card pack this home runs on; `None` when it was started without one.
     pub fn pack(&self) -> Option<&SlicePack> {

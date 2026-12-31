@@ -1,46 +1,83 @@
-//! A save whose list of past days this game cannot read (DF-orc-1, 31/12/2026): the Month goes on
-//! with a new list, so the next save no longer holds the old one. The file that does is kept beside
-//! it first, whole and once, as a save set aside is.
+//! A list of past days that this game cannot read (DF-orc-1, 31/12/2026). A running Month goes on
+//! with a new list, so the next save no longer holds the old one: the file that does is kept beside
+//! it first, whole and once, as a save set aside is. A finished Month is never written again.
 
 use std::path::Path;
 
-use af_home::{data::HomeData, day_book::DayBookMisfit, save::SaveFile};
+use af_home::{data::HomeData, day_book::DayBookMisfit, sim::HomeSim};
 use bevy::prelude::warn;
 
-use super::save_slot::{SaveError, keep_a_copy_aside, text_at};
+use super::{
+    save_on_disk::SaveOnDisk,
+    save_slot::{SaveError, keep_a_copy_aside},
+};
 
-/// Keeps the save at `save_path` when `rules` cannot read its past days. Run it before the file is
-/// replaced, and replace nothing when it fails.
+/// What becomes of a list that cannot be read.
+#[derive(Clone, Copy)]
+pub(super) enum UnreadDays {
+    BegunAgain,
+    /// The Month is finished, and its file still holds the list.
+    InTheFile,
+}
+
+impl UnreadDays {
+    /// The list of the Month that `sim` was loaded from.
+    pub(super) fn of(sim: &HomeSim) -> Self {
+        if sim.ledger().closed {
+            Self::InTheFile
+        } else {
+            Self::BegunAgain
+        }
+    }
+
+    /// The key of the alert's words.
+    pub(super) fn alert(self) -> &'static str {
+        match self {
+            Self::BegunAgain => "save.past_days_unread",
+            Self::InTheFile => "save.finished_days_unread",
+        }
+    }
+
+    /// "Home: <path>: <reason, with the day and the line>; the past days begin again today".
+    pub(super) fn log_line(self, save_path: &Path, misfit: &DayBookMisfit) -> String {
+        let path = save_path.display();
+        let now = match self {
+            Self::BegunAgain => "the past days begin again today",
+            Self::InTheFile => "the finished Month's file still holds its past days",
+        };
+        format!("Home: {path}: {misfit}; {now}")
+    }
+}
+
+/// Keeps the save at `save_path`, of a finished Month too, when `rules` cannot read its past days.
+/// Run it before the player saves over a slot, and replace nothing when it fails.
 pub(super) fn keep_before_replacing(save_path: &Path, rules: &HomeData) -> Result<(), SaveError> {
-    let Some(text) = text_at(save_path).map_err(SaveError::NotWritten)? else {
+    match SaveOnDisk::at(save_path).map_err(SaveError::NotWritten)? {
+        Some(before) => keep(save_path, &before, rules),
+        None => Ok(()),
+    }
+}
+
+/// Keeps `before`, the save at `save_path`, when `rules` cannot read its past days.
+pub(super) fn keep(
+    save_path: &Path,
+    before: &SaveOnDisk,
+    rules: &HomeData,
+) -> Result<(), SaveError> {
+    let Some(misfit) = before.save.day_book_misfit(rules) else {
         return Ok(());
     };
-    let Some(misfit) = misfit_in(&text, rules) else {
-        return Ok(());
-    };
-    let kept = keep_a_copy_aside(save_path, &text).map_err(|cause| {
+    let kept = keep_a_copy_aside(save_path, &before.text).map_err(|cause| {
         SaveError::NotWritten(format!("the save before it was not kept: {cause}"))
     })?;
     warn!("{}", kept_line(save_path, &kept, &misfit));
     Ok(())
 }
 
-/// "Home: <path>: <reason, with the day and the line>; the past days begin again today".
-pub(super) fn unread_line(save_path: &Path, misfit: &DayBookMisfit) -> String {
-    let path = save_path.display();
-    format!("Home: {path}: {misfit}; the past days begin again today")
-}
-
 /// "Home: <path> was kept as <kept>: <reason, with the day and the line>".
 fn kept_line(save_path: &Path, kept: &Path, misfit: &DayBookMisfit) -> String {
     let (path, kept) = (save_path.display(), kept.display());
     format!("Home: {path} was kept as {kept}: {misfit}")
-}
-
-/// Text that is no save holds no list to lose.
-fn misfit_in(text: &str, rules: &HomeData) -> Option<DayBookMisfit> {
-    let save: SaveFile = ron::from_str(text).ok()?;
-    save.day_book_misfit(rules)
 }
 
 /// Saves with a list of past days that the game cannot read, for the tests of whoever meets one.
@@ -185,8 +222,12 @@ mod tests {
         let reason =
             "the day book names, at line 2 of day 8, event flood, which this game does not have";
         assert_eq!(
-            unread_line(Path::new("/s.ron"), &misfit),
+            UnreadDays::BegunAgain.log_line(Path::new("/s.ron"), &misfit),
             format!("Home: /s.ron: {reason}; the past days begin again today")
+        );
+        assert_eq!(
+            UnreadDays::InTheFile.log_line(Path::new("/s.ron"), &misfit),
+            format!("Home: /s.ron: {reason}; the finished Month's file still holds its past days")
         );
         assert_eq!(
             kept_line(Path::new("/s.ron"), Path::new("/s.bad.ron"), &misfit),

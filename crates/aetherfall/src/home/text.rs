@@ -463,6 +463,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("save.not_kept", &["error"]),
     ("save.set_aside", &["bad"]),
     ("save.past_days_unread", &[]),
+    ("save.finished_days_unread", &[]),
     ("save.no_next_month", &["error"]),
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),

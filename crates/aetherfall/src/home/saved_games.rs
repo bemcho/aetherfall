@@ -1225,7 +1225,7 @@ mod tests {
             input::PreviousSpeed,
             layout::Place,
             pick::HomeSelection,
-            reach_tick,
+            reach_tick, save_on_disk,
             save_slot::set_aside_path,
             unread_days::fixtures::{
                 FINISHED_DAYS_UNREAD, PAST_DAYS_UNREAD, block_the_copy, with_unread_days,
@@ -2152,7 +2152,8 @@ mod tests {
 
     /// Keeps the finished Month of the autosave as the write that replaces it does.
     fn keep_the_autosaves_month(scratch: &Scratch) {
-        finished_months::keep_before_replacing(&autosave_path(scratch)).unwrap();
+        let rules = HomeData::builtin().unwrap();
+        save_on_disk::keep_before_replacing(&autosave_path(scratch), &rules).unwrap();
     }
 
     fn row_names(app: &mut App) -> Vec<String> {
