@@ -462,7 +462,6 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("save.failed", &["error"]),
     ("save.not_kept", &["error"]),
     ("save.set_aside", &["bad"]),
-    ("save.no_next_month", &["error"]),
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),
     // The Save and the Load window over Pause, and why Pause offers neither.
@@ -2700,11 +2699,6 @@ pub fn save_failed_line(error: &SaveError, t: &HomeText) -> String {
 pub fn set_aside_line(bad: &Path, t: &HomeText) -> String {
     t.line("save.set_aside")
         .replace("{bad}", &bad.display().to_string())
-}
-
-/// The alert of a finished Month that none can follow, for `error`.
-pub fn no_next_month_line(error: &str, t: &HomeText) -> String {
-    t.line("save.no_next_month").replace("{error}", error)
 }
 
 /// "(was fixed on Mending nets to day 15)", beside the fixed nets Bench's row (MOCK SayCard).

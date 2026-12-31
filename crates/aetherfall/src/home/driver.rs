@@ -55,7 +55,7 @@ use super::{
         NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, month_after, open_home,
         written_line,
     },
-    text::{HomeText, no_next_month_line, save_failed_line, set_aside_line},
+    text::{HomeText, save_failed_line, set_aside_line},
     travel::CradleReached,
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
@@ -436,38 +436,26 @@ fn new_game(
 const NEXT_MONTH_NOT_RECORDED_LINE: &str =
     "Home: --home-record keeps the closed Month's recording; the new Month is not recorded";
 
-/// The Month after `closed`, which the player closed. No save is read, so neither the closed Month
-/// nor a staged one opens again.
-///
-/// # Errors
-/// When no Month can follow `closed`, or the data or the clock cannot be read.
-pub(super) fn next_month(
+/// The Month after `closed`, which the player closed. It is new however the game was started: no save
+/// is read, so neither the closed Month nor a staged one opens again, a replay is not played a second
+/// time, and nothing is written over the closed Month's recording.
+fn next_month(
     flags: &Flags,
     closed: &HomeSim,
-    pack: &HomePack,
-) -> Result<HomeSim, String> {
-    month_after(
-        closed,
-        home_data(flags)?,
-        new_setup(flags)?,
-        pack.installed(),
-    )
-}
-
-/// Home on `sim`, the Month after a closed one. It is new however the game was started: a replay is
-/// not played a second time, and nothing is written over the closed Month's recording.
-fn start_next_month(flags: &Flags, sim: HomeSim) -> HomeStart {
+    pack: Option<SlicePack>,
+) -> Result<HomeStart, HomeStartError> {
+    let sim = month_after(closed, home_data(flags)?, new_setup(flags)?, pack)?;
     if flags.home_record.is_some() {
         info!("{NEXT_MONTH_NOT_RECORDED_LINE}");
     }
     if flags.age_seed.is_some() {
         info!("{}", seed_ignored_line(sim.setup().age_seed));
     }
-    HomeStart {
+    Ok(HomeStart {
         game: new_game(flags, sim, save_path_in_use(flags), None),
         replay: None,
         notice: None,
-    }
+    })
 }
 
 fn paused_game(sim: HomeSim, save_path: PathBuf) -> HomeGame {
@@ -689,7 +677,7 @@ pub(super) enum ChosenMonth {
     /// The one a start of the game would open.
     AsAtStart,
     /// The new Month that follows the closed one, in the view the player has.
-    AfterTheClose { next: Box<HomeSim> },
+    AfterTheClose,
 }
 
 /// Home entered from any state with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
@@ -713,7 +701,10 @@ fn open_the_month_for_the_table(world: &mut World) {
             let opened = Opened::Loaded { path, hash };
             Ok(resume_month(flags, *sim, opened, save_path_in_use(flags)))
         }
-        Some(ChosenMonth::AfterTheClose { next }) => Ok(start_next_month(flags, *next)),
+        Some(ChosenMonth::AfterTheClose) => {
+            let closed = &world.resource::<HomeGame>().sim;
+            next_month(flags, closed, world.resource::<HomePack>().installed())
+        }
         Some(ChosenMonth::AsAtStart) | None => home_data(flags)
             .map_err(HomeStartError::from)
             .and_then(|data| {
@@ -1375,16 +1366,6 @@ pub(super) fn alert_save_failed(
     error: &SaveError,
 ) {
     raise_alert(alerts, save_failed_line(error, text), day_of(tick));
-}
-
-/// No Month can follow the finished one for `error`; it stays on the screen.
-pub(super) fn alert_no_next_month(
-    alerts: &mut HomeAlerts,
-    text: &HomeText,
-    tick: HomeTick,
-    error: &str,
-) {
-    raise_alert(alerts, no_next_month_line(error, text), day_of(tick));
 }
 
 fn raise_alert(alerts: &mut HomeAlerts, text: String, day: Day) {
