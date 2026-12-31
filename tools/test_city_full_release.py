@@ -5616,7 +5616,8 @@ class NamedPieces(unittest.TestCase):
     PART = "modules/detail/people-places.glb"
 
     def setUp(self):
-        self.kind = release.NAMED_KINDS[release.PLACES_PART]._replace(count=2)
+        self.kind = release.NAMED_KINDS[release.PLACES_PART]._replace(
+            count=2, earlier_counts=())
         self.meshes = [f"place-furniture-{level}-{number}"
                        for number, level in enumerate(ALL_LEVELS, 1)]
         self.nodes = [{"name": f"0{piece}-B1-1 | post-1 | {level}", "mesh": mesh,
@@ -5645,6 +5646,15 @@ class NamedPieces(unittest.TestCase):
 
     def test_whole_pieces_pass_and_each_level_has_its_box(self):
         self.assertEqual(len(self.boxes()), 6)
+
+    def test_the_places_have_the_furniture_of_one_city(self):
+        """R27 has six benches more than the cities from R15 to R26."""
+        kind = release.NAMED_KINDS[release.PLACES_PART]
+        self.assertEqual((kind.count, kind.earlier_counts), (118, (112,)))
+        self.kind = kind._replace(count=3, earlier_counts=(2,))
+        self.assertEqual(len(self.boxes()), 6)
+        self.kind = kind._replace(count=4, earlier_counts=(3,))
+        self.refuse("2 times .* and 0 bodies, not 4 or 3 and 0")
 
     def test_a_stair_with_its_body_passes(self):
         self.add_body()

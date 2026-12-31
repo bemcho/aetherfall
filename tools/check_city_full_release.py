@@ -1706,6 +1706,7 @@ class NamedKind(NamedTuple):
     count: int          # the pieces with levels
     bodies: int = 0     # the pieces with one mesh for every distance
     turned: bool = False  # whether a piece may be turned upright
+    earlier_counts: tuple = ()  # the numbers of pieces with levels in the cities before
 
 
 NAMED_KINDS = MappingProxyType({
@@ -1714,10 +1715,12 @@ NAMED_KINDS = MappingProxyType({
         re.compile(r"(?:roof|shelf|west) \| (?:(?:stone|post|bars|rail)-[0-9]+"
                    r"|Limestone, pier and coping)"),
         ("garden-stair",), 168, bodies=3),
-    # A swing's seats, a roundabout's top and a seesaw's board are pieces of their own.
+    # A swing's seats, a roundabout's top and a seesaw's board are pieces of their own. R27 has six
+    # benches more than the cities before it.
     PLACES_PART: NamedKind(
         "piece of the people's places", re.compile(r"[A-Za-z0-9-]+(?: \| [A-Za-z0-9 -]+)+"),
-        ("place-furniture", "place-climbing", "place-gazebo"), 112, turned=True),
+        ("place-furniture", "place-climbing", "place-gazebo"), 118, turned=True,
+        earlier_counts=(112,)),
 })
 BODY = "body"
 
@@ -1773,9 +1776,10 @@ def named_boxes(doc, name, kind):
     for piece, held in levels.items():
         require(held == [BODY] or sorted(held) == sorted(DISTANCES),
                 f"{kind.noun} {piece}: not one level each for {', '.join(DISTANCES)}")
-    found = len(levels) - len(bodies), len(bodies)
-    require(found == (kind.count, kind.bodies), f"{found[0]} times {kind.noun} and {found[1]} "
-            f"bodies, not {kind.count} and {kind.bodies}: {name}")
+    whole, counts = len(levels) - len(bodies), (kind.count, *kind.earlier_counts)
+    require(whole in counts and len(bodies) == kind.bodies,
+            f"{whole} times {kind.noun} and {len(bodies)} bodies, "
+            f"not {' or '.join(map(str, counts))} and {kind.bodies}: {name}")
     require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
             f"a mesh that no node places {name}")
     return [box for node in doc["nodes"] for box in levelled_node_boxes(doc, node)]
