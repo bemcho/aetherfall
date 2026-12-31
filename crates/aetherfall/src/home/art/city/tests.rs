@@ -1275,6 +1275,20 @@ fn a_failed_city_leaves_no_part_in_the_scene() {
 }
 
 #[test]
+fn losing_the_whole_city_reports_every_part_after_startup() {
+    let scratch = Scratch::new("city-lost-all");
+    let mut app = shown_city(&scratch);
+    card_with(&mut app, []);
+    app.update();
+    let failure = city(&app).failure.as_deref().unwrap();
+    assert!(
+        failure.contains(&format!("Unloaded parts: {},", PARTS.len())),
+        "{failure}"
+    );
+    assert!(failure.contains("modules/detail/island.glb"), "{failure}");
+}
+
+#[test]
 fn a_lost_part_is_terminal_even_if_it_returns() {
     let scratch = Scratch::new("city-lost-part");
     let mut app = shown_city(&scratch);
