@@ -6,6 +6,7 @@ use crate::{
     jobs::JobChoice,
     ledger::{Away, AwayReason, HomeState, Ledger},
     measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
+    schedule::Schedule,
     sim::{HomeSetup, HomeSim},
     time::{Day, HomeTick, TICKS_PER_DAY, dawn_of, dusk_of},
     trace::{HomeLog, replay_steps, run_to_block},
@@ -418,7 +419,8 @@ pub fn home_with(data: HomeData, setup: HomeSetup, pack: Option<SlicePack>) -> H
 }
 /// A home standing at `state`, with no pack: a bare state has no sim to take one from.
 pub fn from_state(data: HomeData, setup: HomeSetup, state: HomeState) -> HomeSim {
-    HomeSim::from_state(data, setup, state, None)
+    let schedule = Schedule::of_month(&setup, &data).unwrap();
+    HomeSim::from_state(data, setup, state, None, schedule)
 }
 pub fn state_of(sim: &HomeSim) -> HomeState {
     HomeState {

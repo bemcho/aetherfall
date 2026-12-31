@@ -2,6 +2,7 @@
 //! a log of it hold.
 
 use af_cards::{
+    draw::draw_leads,
     testkit::test_pack,
     use_row::{Area, Measure},
 };
@@ -15,6 +16,7 @@ use af_home::{
     ledger::{DiscoveryState, EchoState},
     measures::{BuildFrom, Measures},
     save::{SaveFile, save_text},
+    schedule::{DayWindow, EventDay},
     sim::{HomeSetup, HomeSim},
     testkit::{
         act_accepted, act_nothing, answer_quietly, build, dismiss_start_card, home, home_with,
@@ -25,7 +27,10 @@ use af_home::{
     trace::{HomeLog, run_log},
 };
 use af_sim::{fixed::aether, trace::hash_line};
-use std::{collections::BTreeSet, num::NonZeroU16};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU16,
+};
 
 const LONG_COUNT: &str = "PLA-2c";
 const STORM_SALT: &str = "PLA-2d";
@@ -108,9 +113,9 @@ fn a_month_begins_with_its_own_purse_benches_and_trust() {
 
 #[test]
 fn a_closed_month_hands_on_its_findings_uses_mark_events_and_speed() {
-    let used = |use_id: &str, from| CarriedUse {
-        use_id: use_id.into(),
+    let used_from = |use_id: &str, from| CarriedUse {
         from,
+        ..used(use_id)
     };
     let carried = second_month().carried_over().expect("a closed Month");
     assert_eq!(carried.month.get(), 3);
@@ -120,10 +125,10 @@ fn a_closed_month_hands_on_its_findings_uses_mark_events_and_speed() {
     assert_eq!(
         carried.uses,
         [
-            used("PLA-2c.People", BuildFrom::Say),
-            used("PLA-2c.Science", BuildFrom::Button),
-            used("PLA-2d.Science", BuildFrom::Say),
-            used("PLA-2d.War", BuildFrom::Button),
+            used_from("PLA-2c.People", BuildFrom::Say),
+            used_from("PLA-2c.Science", BuildFrom::Button),
+            used_from("PLA-2d.Science", BuildFrom::Say),
+            used_from("PLA-2d.War", BuildFrom::Button),
         ]
     );
     assert_eq!(carried.marks, BTreeSet::from(["Open Almanac".to_owned()]));
@@ -190,6 +195,13 @@ fn the_echo_of_a_carried_mark_does_not_come_again() {
     assert_eq!(second.ledger().echo, EchoState::NotQueued);
 }
 
+#[test]
+fn a_closing_summary_names_a_mark_only_in_the_month_that_set_it() {
+    let mark_told = |sim: HomeSim| sim.summary().expect("a closed Month").mark;
+    assert_eq!(mark_told(first_month()).as_deref(), Some("Open Almanac"));
+    assert_eq!(mark_told(second_month()), None);
+}
+
 /// A Month on the test pack that begins with `cards` proved, at the dawn of day 16.
 fn day_16_with_proved_cards(cards: &[&str]) -> HomeSim {
     let setup = HomeSetup {
@@ -201,10 +213,21 @@ fn day_16_with_proved_cards(cards: &[&str]) -> HomeSim {
         ..HomeSetup::first_month(1)
     };
     let mut sim = home_with(builtin(), setup, Some(test_pack()));
-    dismiss_start_card(&mut sim);
-    run_quietly_to_dawn(&mut sim, 16);
-    act_nothing(&mut sim);
+    begin_day_16(&mut sim);
     sim
+}
+
+fn begin_day_16(sim: &mut HomeSim) {
+    dismiss_start_card(sim);
+    run_quietly_to_dawn(sim, 16);
+    act_nothing(sim);
+}
+
+fn ask_and_close(sim: &mut HomeSim) {
+    let (bench, job) = (BENCH_1, ask_about_weather());
+    act_accepted(sim, HomeAction::Assign { bench, job });
+    run_to_close(sim);
+    act_accepted(sim, HomeAction::CloseMonth);
 }
 
 fn ask_about_weather() -> JobChoice {
@@ -234,6 +257,31 @@ fn a_new_question_draws_no_card_that_is_already_proved() {
     cards.extend(sim.ledger().question.as_ref().unwrap().pick.clone());
     assert_eq!(cards.len(), 4);
     assert_eq!(sim.carried_over().unwrap().cards, cards);
+}
+
+#[test]
+fn the_same_question_in_the_next_month_draws_by_the_next_number() {
+    let mut first = day_16_with_proved_cards(&[]);
+    ask_and_close(&mut first);
+    let mut second = month_after(&first);
+    let unproved = second.unproved_cards().expect("a pack").clone();
+    begin_day_16(&mut second);
+    ask_and_close(&mut second);
+
+    let (rules, ledger) = (&second.data().jobs.question, second.ledger());
+    let kind = (rules.field, rules.tier);
+    assert_eq!(first.ledger().draws, BTreeMap::from([(kind, 1)]));
+    assert_eq!(ledger.draws, BTreeMap::from([(kind, 2)]));
+    let second_draw = draw_leads(
+        &unproved.pool(),
+        first.setup().age_seed,
+        rules.field,
+        rules.tier,
+        1,
+        "weather",
+        &rules.draw_weights,
+    );
+    assert_eq!(ledger.question.as_ref().unwrap().leads, second_draw);
 }
 
 #[test]
@@ -279,9 +327,17 @@ fn a_later_month_opens_each_of_its_six_events_once_on_its_day() {
 }
 
 fn reloaded(sim: &HomeSim) -> HomeSim {
+    reloaded_under(sim.data().clone(), sim)
+}
+
+fn reloaded_under(data: HomeData, sim: &HomeSim) -> HomeSim {
     let save: SaveFile = ron::from_str(&save_text(&sim.save())).unwrap();
-    HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
-        .unwrap_or_else(|e| panic!("{e}"))
+    HomeSim::from_save(data, save, sim.pack().cloned()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn refusal(data: HomeData, save: SaveFile) -> String {
+    let loaded = HomeSim::from_save(data, save, None);
+    loaded.err().expect("the save is refused").message
 }
 
 /// Both homes go on to the close with the same answers, and never differ.
@@ -321,6 +377,85 @@ fn an_answered_event_does_not_open_again_after_a_load_on_its_day() {
     answer_quietly(&mut sim);
     let later = scheduled(&sim)[1..].to_vec();
     assert_eq!(opened_to_the_close(&mut reloaded(&sim)), later);
+}
+
+/// Rules with another first window and one event more, under which each Month draws other days.
+fn later_rules() -> HomeData {
+    let mut data = builtin();
+    data.event_plan.drawn.windows[0] = DayWindow {
+        first: 10,
+        last: 13,
+    };
+    let mut added = data.events[0].clone();
+    added.id = "ferry-late".into();
+    data.events.push(added);
+    data
+}
+
+#[test]
+fn a_later_month_keeps_its_drawn_days_when_the_rules_change() {
+    let at_the_card = second_month_at_its_first_card();
+    let mut answered = second_month_at_its_first_card();
+    answer_quietly(&mut answered);
+    let drawn = scheduled(&answered);
+    let undrawn = HomeSetup {
+        event_days: None,
+        ..answered.setup().clone()
+    };
+    assert_ne!(
+        scheduled(&home_with(later_rules(), undrawn, None)),
+        drawn,
+        "the later rules draw other days"
+    );
+
+    for saved in [at_the_card, answered] {
+        let mut sim = reloaded_under(later_rules(), &saved);
+        assert_eq!(scheduled(&sim), drawn);
+        answer_quietly(&mut sim);
+        assert_eq!(opened_to_the_close(&mut sim), drawn[1..]);
+        act_accepted(&mut sim, HomeAction::CloseMonth);
+    }
+}
+
+#[test]
+fn a_later_month_is_refused_by_name_when_its_event_is_gone() {
+    let sim = month_after(&first_month());
+    let last_events = &sim.setup().carried.last_events;
+    let mut drawn = sim.schedule().events().iter();
+    let gone = drawn.find(|event| !last_events.contains(&event.id));
+    let EventDay { id, day } = gone.expect("an event new to this Month");
+    let mut data = builtin();
+    data.events.retain(|event| event.id != *id);
+    assert_eq!(
+        refusal(data, sim.save()),
+        format!("the Month holds event {id} on day {day}: this game does not have the event")
+    );
+}
+
+#[test]
+fn a_later_month_without_its_drawn_days_is_refused() {
+    let mut save = month_after(&first_month()).save();
+    save.setup.event_days = None;
+    assert_eq!(
+        refusal(builtin(), save),
+        "Month 2 holds no days for its events"
+    );
+}
+
+#[test]
+fn every_state_a_later_month_comes_to_can_be_saved_and_opened() {
+    let mut sim = month_after(&first_month());
+    dismiss_start_card(&mut sim);
+    let mut reloads = 0;
+    while sim.tick() <= dawn_of(CLOSE_DAY) {
+        act_nothing(&mut sim);
+        if !sim.events().is_empty() {
+            assert_eq!(reloaded(&sim).state_hash(), sim.state_hash());
+            reloads += 1;
+        }
+        answer_quietly(&mut sim);
+    }
+    assert!(reloads > 6, "{reloads} reloads");
 }
 
 /// The second Month whose first event is `id`, by the first Age seed that draws it so.
@@ -496,71 +631,129 @@ fn every_choice_of_every_event_does_what_it_says_in_some_month() {
 #[test]
 fn a_first_month_is_saved_and_logged_as_before() {
     let sim = home();
-    assert!(!save_text(&sim.save()).contains("carried"));
+    let saved = save_text(&sim.save());
+    assert!(!saved.contains("carried") && !saved.contains("event_days"));
     let log = HomeLog::new(sim.data().hash(), None, sim.setup().clone());
     let text = log.to_text();
     assert!(text.ends_with("\n(age_seed:1,fast_from_start:false)\n"));
 }
 
+/// Both a new Month and a save that begin with `carried` are refused with `message`.
+fn assert_refused(carried: CarriedOver, message: &str) {
+    let setup = HomeSetup {
+        carried,
+        ..HomeSetup::first_month(1)
+    };
+    let new_month = HomeSim::new(builtin(), &setup, Some(test_pack()));
+    assert_eq!(new_month.err().expect("refused").message, message);
+
+    let drawn = month_after(&day_46_closed_on_the_test_pack());
+    let save = SaveFile {
+        setup: HomeSetup {
+            event_days: drawn.setup().event_days.clone(),
+            ..setup
+        },
+        ..drawn.save()
+    };
+    let loaded = HomeSim::from_save(builtin(), save, Some(test_pack()));
+    assert_eq!(loaded.err().expect("refused").message, message);
+}
+
+fn day_46_closed_on_the_test_pack() -> HomeSim {
+    let mut sim = home_with(builtin(), HomeSetup::first_month(1), Some(test_pack()));
+    dismiss_start_card(&mut sim);
+    run_to_close(&mut sim);
+    act_accepted(&mut sim, HomeAction::CloseMonth);
+    sim
+}
+
+/// What a second Month begins with when the first handed on nothing.
+fn only_month_2() -> CarriedOver {
+    CarriedOver {
+        month: NonZeroU16::new(2).unwrap(),
+        ..CarriedOver::default()
+    }
+}
+
+fn used(use_id: &str) -> CarriedUse {
+    CarriedUse {
+        use_id: use_id.into(),
+        from: BuildFrom::Say,
+    }
+}
+
+fn named<Ids: FromIterator<String>>(ids: &[&str]) -> Ids {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
 #[test]
 fn an_unknown_id_is_refused_by_name_in_a_new_month_and_in_a_save() {
-    let named = |id: &str| id.to_owned();
-    let nothing = CarriedOver::default;
-    let unknown_use = CarriedUse {
-        use_id: named("PLA-2c.Horizon"),
-        from: BuildFrom::Say,
-    };
+    let nothing = only_month_2;
     for (carried, refused) in [
         (
             CarriedOver {
-                findings: BTreeSet::from([named("PLA-9z")]),
+                findings: named(&["PLA-9z"]),
                 ..nothing()
             },
             "discovery PLA-9z",
         ),
         (
             CarriedOver {
-                uses: vec![unknown_use],
+                uses: vec![used("PLA-2c.Horizon")],
                 ..nothing()
             },
             "use PLA-2c.Horizon",
         ),
         (
             CarriedOver {
-                cards: vec![named("test:none")],
+                cards: named(&["test:none"]),
                 ..nothing()
             },
             "card test:none",
         ),
         (
             CarriedOver {
-                marks: BTreeSet::from([named("Lost Mark")]),
+                marks: named(&["Lost Mark"]),
                 ..nothing()
             },
             "Mark Lost Mark",
         ),
         (
             CarriedOver {
-                last_events: vec![named("flood")],
+                last_events: named(&["flood"]),
                 ..nothing()
             },
             "event flood",
         ),
     ] {
         let message = format!("the last Month handed on {refused}, which this game does not have");
-        let setup = HomeSetup {
-            carried,
-            ..HomeSetup::first_month(1)
-        };
-        let new_month = HomeSim::new(builtin(), &setup, Some(test_pack()));
-        assert_eq!(new_month.err().expect("refused").message, message);
-
-        let plain = home_with(builtin(), HomeSetup::first_month(1), Some(test_pack()));
-        let save = SaveFile {
-            setup,
-            ..plain.save()
-        };
-        let loaded = HomeSim::from_save(builtin(), save, Some(test_pack()));
-        assert_eq!(loaded.err().expect("refused").message, message);
+        assert_refused(carried, &message);
     }
+}
+
+#[test]
+fn a_use_or_a_card_handed_on_twice_is_refused() {
+    let twice = CarriedOver {
+        uses: vec![used("PLA-2c.People"), used("PLA-2c.People")],
+        ..only_month_2()
+    };
+    assert_refused(twice, "the last Month handed on use PLA-2c.People twice");
+    let twice = CarriedOver {
+        cards: named(&["test:w1", "test:c1", "test:w1"]),
+        ..only_month_2()
+    };
+    assert_refused(twice, "the last Month handed on card test:w1 twice");
+}
+
+#[test]
+fn a_month_before_that_leaves_no_event_to_draw_is_refused() {
+    let events = builtin().events;
+    let had_every_event = CarriedOver {
+        last_events: events.into_iter().map(|event| event.id).collect(),
+        ..only_month_2()
+    };
+    assert_refused(
+        had_every_event,
+        "the events of the last Month leave none for days 37 to 41 of the new one",
+    );
 }

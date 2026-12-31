@@ -1,4 +1,4 @@
-//! Ask a question (HA 3.11): the one research question a save may put to the pack's cards.
+//! Ask a question (HA 3.11): the one research question a Month may put to the pack's cards.
 
 use crate::{
     command::{HomeEvent, HomeRefusal, Prompt},
@@ -45,7 +45,7 @@ pub fn last_day_to_ask(data: &HomeData, tables: bool) -> Day {
 }
 
 /// The tags a free Bench may take the question on now, in the data's order. A paused question
-/// keeps its own tag, so taking it again resumes it (HA 3.6); otherwise it is asked once a save.
+/// keeps its own tag, so taking it again resumes it (HA 3.6); otherwise it is asked once a Month.
 pub(crate) fn offered_tags(
     state: &HomeState,
     data: &HomeData,

@@ -534,6 +534,34 @@ fn a_save_is_refused_when_its_open_event_has_another_day() {
     }
 }
 
+fn card_of(event: &str) -> Prompt {
+    Prompt::Event { id: event.into() }
+}
+
+#[test]
+fn an_event_off_its_day_is_refused_under_the_saves_own_rules_too() {
+    let builtin = || HomeData::builtin().unwrap();
+    for (event, refused) in [
+        ("lantern-bloom", "holds it on day 38"),
+        ("cutter-race", "does not hold it this Month"),
+    ] {
+        let mut save = proof_hall_answered().save();
+        save.state.ledger.prompts.push(card_of(event));
+        assert_eq!(
+            refusal(builtin(), save),
+            format!("the save has event {event} open on day 20, and this game {refused}")
+        );
+    }
+
+    let mut save = proof_hall_answered().save();
+    let answered = ("lantern-bloom".to_owned(), "pass".to_owned());
+    save.state.ledger.events_done.push(answered);
+    assert_eq!(
+        refusal(builtin(), save),
+        "the save has answered event lantern-bloom, and this game holds it again on day 38"
+    );
+}
+
 #[test]
 fn a_save_is_refused_when_its_day_is_past_the_close() {
     let rules = rules_with(|rules| rules.clock.month_days = 19);

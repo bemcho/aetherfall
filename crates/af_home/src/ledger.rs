@@ -57,9 +57,9 @@ pub struct Ledger {
     // M16. The seed and the installed pack are fixed when the home is created.
     pub age_seed: u64,
     pub pack: Option<PackStamp>,
-    /// One question per save in the slice (HA 3.4).
+    /// One question a Month in the slice (HA 3.4).
     pub question: Option<QuestionJob>,
-    /// Trials drawn in this save by field and tier.
+    /// Trials drawn in this Month and those before it, by field and tier.
     pub draws: BTreeMap<(Field, u8), u32>,
     /// Card ids shown as leads or proved.
     pub cards_met: BTreeSet<String>,

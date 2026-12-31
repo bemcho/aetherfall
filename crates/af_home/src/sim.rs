@@ -10,8 +10,8 @@ use crate::{
     ledger::{Bench, DiscoveryState, HomeState, Ledger},
     measures, question,
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
-    save_fit::{check_state, fit_to_rules},
-    schedule::Schedule,
+    save_fit::{check_events_are_of_the_month, check_state, fit_to_rules},
+    schedule::{EventDay, Schedule, ScheduleError, check_events_are_left, days_to_keep},
     summary::{self, Aim, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
@@ -38,6 +38,10 @@ pub struct HomeSetup {
     /// the files of builds from before there was a next Month.
     #[serde(default, skip_serializing_if = "CarriedOver::is_nothing")]
     pub carried: CarriedOver,
+    /// The days this Month drew for its events as it began; `None`, and left out of the file, in a
+    /// Month that the data writes out, as it is before the draw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_days: Option<Vec<EventDay>>,
 }
 
 impl HomeSetup {
@@ -47,6 +51,7 @@ impl HomeSetup {
             age_seed,
             fast_from_start: false,
             carried: CarriedOver::NOTHING,
+            event_days: None,
         }
     }
 }
@@ -94,6 +99,15 @@ pub(crate) fn starting_discoveries(data: &HomeData) -> BTreeMap<String, Discover
         .collect()
 }
 
+/// Refuses a setup whose events could not have been drawn by the rules it was saved under. Under
+/// later rules the days it keeps are enough: a load draws nothing.
+fn check_the_draw_was_possible(setup: &HomeSetup, data: &HomeData) -> Result<(), ScheduleError> {
+    if setup.event_days.is_none() {
+        return Ok(());
+    }
+    check_events_are_left(&setup.carried.last_events, data)
+}
+
 pub struct HomeSim {
     data: HomeData,
     setup: HomeSetup,
@@ -105,6 +119,8 @@ pub struct HomeSim {
     schedule: Schedule,
 }
 impl HomeSim {
+    /// The Month of `setup` at its first dawn. Draws the days of its events where `setup` holds none
+    /// and the data writes none, and keeps them in the setup it saves.
     pub fn new(
         data: HomeData,
         setup: &HomeSetup,
@@ -112,6 +128,11 @@ impl HomeSim {
     ) -> Result<Self, HomeSetupError> {
         let carried = &setup.carried;
         carried.check(&data, pack.as_ref())?;
+        let setup = HomeSetup {
+            event_days: days_to_keep(setup, &data)?,
+            ..setup.clone()
+        };
+        let schedule = Schedule::of_month(&setup, &data)?;
         let measures = carried.start_measures(&data);
         let ledger = Ledger {
             day: 1,
@@ -147,7 +168,7 @@ impl HomeSim {
             age_seed: setup.age_seed,
             pack: pack.as_ref().map(SlicePack::stamp),
             question: None,
-            draws: Default::default(),
+            draws: carried.draws.clone(),
             cards_met: Default::default(),
             pending: vec![],
             events_done: vec![],
@@ -155,13 +176,13 @@ impl HomeSim {
             trial_manners: Default::default(),
         };
         let state = HomeState { tick: 0, ledger };
-        Ok(Self::from_state(data, setup.clone(), state, pack))
+        Ok(Self::from_state(data, setup, state, pack, schedule))
     }
 
     /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
     /// Refuses a save of another format, game or pack (H48), one whose clock stands beyond the
-    /// Month or that names what does not exist, and one made under other rules that the loaded
-    /// rules do not fit (HA 3.16).
+    /// Month, that names what does not exist or whose events do not fit their days, and one made
+    /// under other rules that the loaded rules do not fit (HA 3.16).
     pub fn from_save(
         data: HomeData,
         save: SaveFile,
@@ -171,14 +192,16 @@ impl HomeSim {
         save.check_loadable().map_err(refused)?;
         check_pack(save.state.ledger.pack.as_ref(), pack.as_ref())?;
         save.setup.carried.check(&data, pack.as_ref())?;
+        let schedule = Schedule::of_month(&save.setup, &data)?;
         check_state(&save.state, &data).map_err(refused)?;
+        check_events_are_of_the_month(&save.state.ledger, &schedule).map_err(refused)?;
         let state = if save.made_with_other_rules(&data) {
-            let schedule = Schedule::of_month(&save.setup, &data);
-            fit_to_rules(save.state, &data, &schedule).map_err(refused)?
+            fit_to_rules(save.state, &data).map_err(refused)?
         } else {
+            check_the_draw_was_possible(&save.setup, &data)?;
             save.state
         };
-        Ok(Self::from_state(data, save.setup, state, pack))
+        Ok(Self::from_state(data, save.setup, state, pack, schedule))
     }
 
     /// The save file of this home as it stands now (HA 3.16).
@@ -192,15 +215,15 @@ impl HomeSim {
         }
     }
 
-    /// A sim standing at `state` on `pack`, with no events yet.
+    /// A sim standing at `state` on `pack`, with no events yet. `schedule` is `setup`'s own.
     pub(crate) fn from_state(
         data: HomeData,
         setup: HomeSetup,
         state: HomeState,
         pack: Option<SlicePack>,
+        schedule: Schedule,
     ) -> Self {
         let unproved_cards = pack.as_ref().map(|pack| setup.carried.unproved_cards(pack));
-        let schedule = Schedule::of_month(&setup, &data);
         Self {
             data,
             setup,
@@ -444,7 +467,7 @@ impl HomeSim {
 
     /// The Month's summary; `None` until "Close the Month" is pressed (HA 3.12).
     pub fn summary(&self) -> Option<Summary> {
-        summary::summary(&self.state, &self.data)
+        summary::summary(&self.state, &self.setup, &self.data)
     }
     /// The whole Aether the purse Aim asks for now (HA 3.12).
     pub fn purse_target(&self) -> i64 {

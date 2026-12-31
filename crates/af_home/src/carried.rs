@@ -11,7 +11,7 @@ use crate::{
     sim::{HomeSetup, HomeSetupError, starting_discoveries},
     summary,
 };
-use af_cards::pack::SlicePack;
+use af_cards::{pack::SlicePack, use_row::Field};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,6 +36,8 @@ pub struct CarriedOver {
     pub uses: Vec<CarriedUse>,
     /// The science cards proved so far, in the order they were.
     pub cards: Vec<String>,
+    /// How many Trials have drawn their leads so far, by field and tier: the next one draws anew.
+    pub draws: BTreeMap<(Field, u8), u32>,
     /// For show: a Mark's Echo came in the Month that set it.
     pub marks: BTreeSet<String>,
     /// Always empty: no Plot is carried over yet.
@@ -50,9 +52,9 @@ pub struct CarriedUse {
     pub from: BuildFrom,
 }
 
-/// Something carried over that this game's data or pack does not have, by its id.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum UnknownCarried {
+/// One thing carried over, by its id.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum CarriedThing {
     Finding(String),
     Use(String),
     Card(String),
@@ -60,7 +62,7 @@ pub enum UnknownCarried {
     Event(String),
 }
 
-impl fmt::Display for UnknownCarried {
+impl fmt::Display for CarriedThing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (kind, id) = match self {
             Self::Finding(id) => ("discovery", id),
@@ -69,19 +71,37 @@ impl fmt::Display for UnknownCarried {
             Self::Mark(id) => ("Mark", id),
             Self::Event(id) => ("event", id),
         };
-        write!(
-            f,
-            "the last Month handed on {kind} {id}, which this game does not have"
-        )
+        write!(f, "{kind} {id}")
     }
 }
 
-impl std::error::Error for UnknownCarried {}
+/// Why no Month can begin with what the last one handed on.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum CarriedError {
+    /// This game's data or pack does not have it.
+    Unknown(CarriedThing),
+    /// It would give what it gives twice.
+    Repeated(CarriedThing),
+}
 
-impl From<UnknownCarried> for HomeSetupError {
-    fn from(unknown: UnknownCarried) -> Self {
+impl fmt::Display for CarriedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(thing) => write!(
+                f,
+                "the last Month handed on {thing}, which this game does not have"
+            ),
+            Self::Repeated(thing) => write!(f, "the last Month handed on {thing} twice"),
+        }
+    }
+}
+
+impl std::error::Error for CarriedError {}
+
+impl From<CarriedError> for HomeSetupError {
+    fn from(error: CarriedError) -> Self {
         Self {
-            message: unknown.to_string(),
+            message: error.to_string(),
         }
     }
 }
@@ -101,6 +121,7 @@ impl CarriedOver {
         findings: BTreeSet::new(),
         uses: vec![],
         cards: vec![],
+        draws: BTreeMap::new(),
         marks: BTreeSet::new(),
         plots: vec![],
     };
@@ -130,38 +151,53 @@ impl CarriedOver {
             findings: proved_findings(state, data),
             uses: ledger.built.iter().map(CarriedUse::of).collect(),
             cards,
+            draws: ledger.draws.clone(),
             marks: ledger.marks.clone(),
             plots: vec![],
         })
     }
 
-    /// Refuses the first id that `data` or `pack` does not have.
+    /// Refuses the first id that `data` or `pack` does not have, then a use or a card held twice.
     pub(crate) fn check(
         &self,
         data: &HomeData,
         pack: Option<&SlicePack>,
-    ) -> Result<(), UnknownCarried> {
-        let mut findings = self.findings.iter();
-        if let Some(id) = findings.find(|id| data.entry(id).is_none()) {
-            return Err(UnknownCarried::Finding(id.clone()));
-        }
-        let mut uses = self.uses.iter().map(|built| &built.use_id);
-        if let Some(id) = uses.find(|id| data.use_row(id).is_none()) {
-            return Err(UnknownCarried::Use(id.clone()));
-        }
-        let is_in_the_pack = |id: &str| pack.is_some_and(|pack| pack.card(id).is_some());
-        if let Some(id) = self.cards.iter().find(|id| !is_in_the_pack(id)) {
-            return Err(UnknownCarried::Card(id.clone()));
-        }
-        let mut marks = self.marks.iter();
-        if let Some(id) = marks.find(|id| !data.mark.slice_marks.contains(id)) {
-            return Err(UnknownCarried::Mark(id.clone()));
-        }
-        let mut last_events = self.last_events.iter();
-        if let Some(id) = last_events.find(|id| events::event(data, id).is_none()) {
-            return Err(UnknownCarried::Event(id.clone()));
-        }
-        Ok(())
+    ) -> Result<(), CarriedError> {
+        let unknown = self.first_unknown(data, pack).map(CarriedError::Unknown);
+        let refused = unknown.or_else(|| self.first_repeated().map(CarriedError::Repeated));
+        refused.map_or(Ok(()), Err)
+    }
+
+    fn first_unknown(&self, data: &HomeData, pack: Option<&SlicePack>) -> Option<CarriedThing> {
+        use CarriedThing::{Card, Event, Finding, Mark, Use};
+        let is_known = |thing: &CarriedThing| match thing {
+            Finding(id) => data.entry(id).is_some(),
+            Use(id) => data.use_row(id).is_some(),
+            Card(id) => pack.is_some_and(|pack| pack.card(id).is_some()),
+            Mark(id) => data.mark.slice_marks.contains(id),
+            Event(id) => events::event(data, id).is_some(),
+        };
+        let findings = self.findings.iter().cloned().map(Finding);
+        let marks = self.marks.iter().cloned().map(Mark);
+        let last_events = self.last_events.iter().cloned().map(Event);
+        let mut things = findings
+            .chain(self.uses_and_cards())
+            .chain(marks)
+            .chain(last_events);
+        things.find(|thing| !is_known(thing))
+    }
+
+    fn first_repeated(&self) -> Option<CarriedThing> {
+        let mut seen = BTreeSet::new();
+        let mut things = self.uses_and_cards();
+        things.find(|thing| !seen.insert(thing.clone()))
+    }
+
+    fn uses_and_cards(&self) -> impl Iterator<Item = CarriedThing> {
+        let uses = self.uses.iter().map(|built| built.use_id.clone());
+        let cards = self.cards.iter().cloned();
+        uses.map(CarriedThing::Use)
+            .chain(cards.map(CarriedThing::Card))
     }
 
     /// Every discovery as the new Month holds it: a carried finding is free, any other starts as

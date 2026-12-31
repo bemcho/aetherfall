@@ -1,6 +1,6 @@
 //! Whether a saved Month goes on under the loaded rules (HA 3.16). Its clock must stand within the
-//! Month, and all it names must exist. Under rules other than its own, nothing it has had may come
-//! again, and its Weighing must still be to come. The first misfit refuses the save; nothing in it
+//! Month, all it names must exist, and no event it has had may come again. Under rules other than
+//! its own, its research and its Weighing must still be to come. The first misfit refuses the save; nothing in it
 //! is dropped or replaced.
 
 use crate::{
@@ -46,18 +46,29 @@ fn check_the_tick_is_of_its_day(state: &HomeState) -> Result<(), String> {
     Ok(())
 }
 
-/// A checked `state` as it goes on under `data`, whose `schedule` its Month has: unchanged, but for
-/// the discoveries its own rules did not have yet, which start as they do in a new Month.
+/// Each open card is of an event `schedule` has today, and none answered is still to come.
+///
+/// # Errors
+/// The first event that does not fit its day.
+pub(crate) fn check_events_are_of_the_month(
+    ledger: &Ledger,
+    schedule: &Schedule,
+) -> Result<(), String> {
+    if !clock_runs_on(ledger) {
+        return Ok(());
+    }
+    check_open_cards_are_todays(ledger, schedule)?;
+    check_no_event_comes_again(ledger, schedule)
+}
+
+/// A checked `state` as it goes on under `data`: unchanged, but for the discoveries its own rules
+/// did not have yet, which start as they do in a new Month.
 ///
 /// # Errors
 /// The first thing in `state` that `data` does not fit.
-pub(crate) fn fit_to_rules(
-    mut state: HomeState,
-    data: &HomeData,
-    schedule: &Schedule,
-) -> Result<HomeState, String> {
+pub(crate) fn fit_to_rules(mut state: HomeState, data: &HomeData) -> Result<HomeState, String> {
     if clock_runs_on(&state.ledger) {
-        check_course(&state.ledger, data, schedule)?;
+        check_course(&state.ledger, data)?;
     }
     for (id, start) in starting_discoveries(data) {
         state.ledger.discoveries.entry(id).or_insert(start);
@@ -287,9 +298,7 @@ fn clock_runs_on(ledger: &Ledger) -> bool {
 
 /// The Month can be played on to its close. `ledger.day` is the last day begun, so the next dawn
 /// is the day after it.
-fn check_course(ledger: &Ledger, data: &HomeData, schedule: &Schedule) -> Result<(), String> {
-    check_open_cards_are_todays(ledger, schedule)?;
-    check_no_event_comes_again(ledger, schedule)?;
+fn check_course(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
     check_research(ledger, data)?;
     check_the_weighing_is_to_come(ledger, data)
 }
@@ -374,7 +383,7 @@ fn has_a_tender_to_weigh(ledger: &Ledger) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_state;
+    use super::{check_events_are_of_the_month, check_state};
     use crate::{
         command::Prompt,
         data::HomeData,
@@ -574,7 +583,8 @@ mod tests {
             replay_steps(&mut sim, &log, dawn_of(47), |tick, sim| {
                 // What a silent step writes still stands at the next one that tells of something.
                 if !sim.events().is_empty() {
-                    let checked = check_state(&testkit::state_of(sim), sim.data());
+                    let checked = check_state(&testkit::state_of(sim), sim.data())
+                        .and_then(|()| check_events_are_of_the_month(sim.ledger(), sim.schedule()));
                     assert_eq!(checked, Ok(()), "{} at tick {tick}", path.display());
                 }
             });

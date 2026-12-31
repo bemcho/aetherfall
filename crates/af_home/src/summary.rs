@@ -7,6 +7,7 @@ use crate::{
     ids::PerFaction,
     ledger::{HomeState, Ledger, QuietSay, TallyLine},
     measures::Measures,
+    sim::HomeSetup,
     weighing::ResultName,
 };
 use af_cards::use_row::{Area, Field};
@@ -63,6 +64,7 @@ pub struct Summary {
     pub dissents: PerFaction<u16>,
     pub hands_lost: PerFaction<u16>,
     pub notes_pla: u16,
+    /// The Mark this Month set.
     pub mark: Option<String>,
     pub tally: Option<TallyLine>,
     /// Always 0 in the slice; shown as "Soundings built: 0 of 3" (H37).
@@ -73,7 +75,7 @@ pub struct Summary {
 }
 
 /// The summary of a closed Month; `None` until "Close the Month" is pressed.
-pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
+pub fn summary(state: &HomeState, setup: &HomeSetup, data: &HomeData) -> Option<Summary> {
     let ledger = &state.ledger;
     if !ledger.closed {
         return None;
@@ -89,12 +91,21 @@ pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
         dissents: ledger.dissents,
         hands_lost: hands_lost_of(ledger),
         notes_pla: notes_pla_of(ledger),
-        mark: ledger.marks.iter().next().cloned(),
+        mark: mark_set_in(ledger, setup),
         tally: ledger.tally_line.clone(),
         soundings_built: 0,
         sealed: sealed_card(ledger),
         age_seed: ledger.age_seed,
     })
+}
+
+/// The Mark this Month set; one of an earlier Month stands, and was told of then.
+fn mark_set_in(ledger: &Ledger, setup: &HomeSetup) -> Option<String> {
+    ledger
+        .marks
+        .difference(&setup.carried.marks)
+        .next()
+        .cloned()
 }
 
 /// The whole Aether the purse Aim asks for.
