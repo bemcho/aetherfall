@@ -45,10 +45,12 @@ pub enum NextStep {
     /// No rule names a thing to do, though an order may be `open`. An event can come before
     /// `until`.
     LetTimeRun {
-        /// The next day known to end some work, to hold a Trial or to bring a Bench back, or else
-        /// the Month's last; `None` once that day has nothing ahead.
+        /// The next day known to end some work or pay for the nets, to hold a Trial, to bring a Bench
+        /// back, a shelf, the Weighing or a quiet Say, or to put the lamp out; or else the Month's
+        /// last. `None` once that day has nothing ahead.
         until: Option<Day>,
-        /// `None` only where the rules refuse every order that needs no card.
+        /// `None` only where the rules refuse every order that needs no card, but to stop a job:
+        /// that is left out on purpose, for it opens nothing by itself.
         open: Option<OpenOrder>,
     },
 }
@@ -82,8 +84,16 @@ impl OpenOrder {
         }
     }
 
+    fn harms_an_aim(&self) -> bool {
+        matches!(self, Self::BuildUse { harms, .. } if !harms.is_empty())
+    }
+
     fn is_too_late_for_the_month(&self) -> bool {
         matches!(self, Self::PutToWork(work) if work.end == WorkEnd::AfterTheMonth)
+    }
+
+    fn is_paid_in_vain(&self) -> bool {
+        matches!(self, Self::PutToWork(work) if work.price > 0) && self.is_too_late_for_the_month()
     }
 }
 
@@ -158,11 +168,16 @@ pub fn next_step(sim: &HomeSim) -> NextStep {
     }
     card_that_holds_the_clock(sim)
         .or_else(|| card_that_waits(sim))
-        .or_else(|| work_worth_doing(sim))
+        .unwrap_or_else(|| step_without_a_card(sim))
+}
+
+fn step_without_a_card(sim: &HomeSim) -> NextStep {
+    let work = open_work(sim);
+    work_worth_doing(sim.data(), &work)
         .or_else(|| use_worth_building(sim))
         .unwrap_or_else(|| NextStep::LetTimeRun {
             until: next_known_day(sim),
-            open: open_order(sim),
+            open: open_order(sim, work),
         })
 }
 
@@ -218,40 +233,46 @@ fn settled_on(card: &Prompt, sim: &HomeSim) -> Option<Day> {
     }
 }
 
-fn work_worth_doing(sim: &HomeSim) -> Option<NextStep> {
-    let work = work_for_a_free_bench(sim)?;
+fn work_worth_doing(data: &HomeData, open: &[Work]) -> Option<NextStep> {
+    let work = work_for_a_free_bench(open)?.clone();
     Some(NextStep::PutToWork {
-        reason: reason_for(sim.data(), &work.job)?,
+        reason: reason_for(data, &work.job)?,
         work,
     })
 }
 
 /// Research first, then the question, then the nets. A research that the purse Aim cannot bear
 /// waits for the nets.
-fn work_for_a_free_bench(sim: &HomeSim) -> Option<Work> {
-    let research = work_of_kind(sim, JobKind::Research);
-    let costs_the_aim = research
-        .as_ref()
-        .is_some_and(|work| work.purse_aim != PurseAim::Kept);
-    let nets = || work_of_kind(sim, JobKind::MendingNets);
+fn work_for_a_free_bench(open: &[Work]) -> Option<&Work> {
+    let research = work_of_kind(open, JobKind::Research);
+    let costs_the_aim = research.is_some_and(|work| work.purse_aim != PurseAim::Kept);
+    let nets = || work_of_kind(open, JobKind::MendingNets);
     let nets_first = costs_the_aim.then(nets).flatten();
     nets_first
         .or(research)
-        .or_else(|| work_of_kind(sim, JobKind::AskQuestion))
+        .or_else(|| work_of_kind(open, JobKind::AskQuestion))
         .or_else(nets)
 }
 
-/// The first job of `kind` that a free Bench can end within the Month.
-fn work_of_kind(sim: &HomeSim, kind: JobKind) -> Option<Work> {
-    open_work(sim).find(|work| work.job.kind() == kind && work.end != WorkEnd::AfterTheMonth)
+/// The first job of `kind` in `open` that ends within the Month.
+fn work_of_kind(open: &[Work], kind: JobKind) -> Option<&Work> {
+    let mut open = open.iter();
+    open.find(|work| work.job.kind() == kind && work.end != WorkEnd::AfterTheMonth)
 }
 
-/// Every job that the rules allow on a free Bench now, Bench by Bench as its hall offers them.
-fn open_work(sim: &HomeSim) -> impl Iterator<Item = Work> {
+/// Every job that the rules allow on a free Bench now. One that keeps the purse Aim goes first, then
+/// one that was stopped, which is paid for, and then they go Bench by Bench as the halls offer them.
+fn open_work(sim: &HomeSim) -> Vec<Work> {
     let benches = sim.ledger().benches.iter();
-    benches
-        .flat_map(move |bench| sim.offers(bench.id).into_iter().map(|job| (bench.id, job)))
-        .filter_map(move |(bench, job)| work_on(sim, bench, job))
+    let mut open: Vec<_> = benches
+        .flat_map(|bench| sim.offers(bench.id).into_iter().map(|job| (bench.id, job)))
+        .filter_map(|(bench, job)| work_on(sim, bench, job))
+        .collect();
+    open.sort_by_key(|work| {
+        let costs_the_aim = work.purse_aim != PurseAim::Kept;
+        (costs_the_aim, work.start == WorkStart::Begin)
+    });
+    open
 }
 
 /// `job` on `bench`; `None` where the rules refuse it.
@@ -348,18 +369,25 @@ fn home_after_building(sim: &HomeSim, button: &UseButton) -> Option<HomeState> {
 }
 
 /// The one that is told of all the orders open now:
-/// 1. Work that ends after the Month brings nothing in it, and is told only where it stands alone.
-/// 2. An order that keeps the purse Aim goes before one that costs it.
-/// 3. Then the first goes, by what waiting loses: an idle Bench a bench-day at each dusk, a use
-///    what it would glean, a shelf nothing until its last day.
+/// 1. An order that harms an Aim is told only where every open order does.
+/// 2. Work that ends after the Month brings nothing in it, and goes behind the rest. Of such work,
+///    what is free goes first.
+/// 3. An order that keeps the purse Aim goes before one that costs it.
+/// 4. Then work goes first, for an idle Bench loses a bench-day at each dusk. A use goes next: it
+///    can bring Aether each day, or cost it. A shelf loses nothing by waiting for its last day.
 ///
-/// To stop a job opens nothing, and every other action answers a card, which has a rule above.
-fn open_order(sim: &HomeSim) -> Option<OpenOrder> {
-    let work = open_work(sim).map(OpenOrder::PutToWork);
+/// Every action that is no order here answers a card, which has a rule above, or stops a job.
+fn open_order(sim: &HomeSim, work: Vec<Work>) -> Option<OpenOrder> {
+    let work = work.into_iter().map(OpenOrder::PutToWork);
     let orders = work.chain(open_uses(sim)).chain(open_plots(sim));
     orders.min_by_key(|order| {
         let costs_the_aim = order.purse_aim() != PurseAim::Kept;
-        (order.is_too_late_for_the_month(), costs_the_aim)
+        (
+            order.harms_an_aim(),
+            order.is_too_late_for_the_month(),
+            order.is_paid_in_vain(),
+            costs_the_aim,
+        )
     })
 }
 
