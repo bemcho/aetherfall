@@ -840,6 +840,11 @@ RETIRED_R24 = {"3cd2a73670d721d4d12231923270c370d296cf4d727c42db685d9c4432ca5b30
                "9e993570c02d2b4ca868bbb6b4ecee665c8052374c16531b8e3be15de4531296",
                "b4bf906a793dee4a61a65e981f11ba9b4fa4d88ee867a9bc831f6f272174ce4a",
                "b17fd01695219f5f2a306d5052dfd7d2e43697237f00d4fedf395853e7aa91ee"}
+# R25 pins replaced by the railing one metre over the steps.
+RETIRED_R25 = {"5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5",
+               "0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6",
+               "3554a6e0d5d90f1ff7dce4699083c8dd1580b56c11505dfb4691e57e090a863f",
+               "bcec2b518db22c4ced87287647ad3e7bde44a581a6abbdcb2e48a2a33f254d44"}
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -1237,6 +1242,7 @@ class Pieces(NamedTuple):
     turned: str = ""                 # the kind that is turned a quarter
     without_place: tuple = ()        # the kinds whose names tell no place
     without_far: str = ""            # the kind that has no far level
+    near_only: str = ""              # the kind that has no other level than the near one
 
     def nodes(self, tier):
         """The pieces in a row, two metres apart, kind by kind and level by level."""
@@ -1245,7 +1251,8 @@ class Pieces(NamedTuple):
                  "translation": [2 * number, 5, 0], "scale": [size] * 3}
                 | ({"rotation": QUARTER} if kind == self.turned else {})
                 for number, (kind, size, meshes) in enumerate(row)
-                for level in self.levels[tier] if (kind, level) != (self.without_far, "far")]
+                for level in self.levels[tier] if (kind, level) != (self.without_far, "far")
+                and (kind != self.near_only or level == "near")]
 
     def name_of(self, kind, level, number):
         if kind in self.without_place:
@@ -1275,10 +1282,10 @@ PIECES = {
         {"bounds": {"min": [0, 5, -0.55], "max": [4.55, 5.55, 0.55]},
          "triangles": {"detail": 9, "distance": 6}}, turned="post"),
     "side-rails": Pieces(
-        dict.fromkeys(("bay", "end"), (0.55, "stair-lantern-")),
+        dict.fromkeys(("bay", "end", "tip"), (0.55, "stair-lantern-")),
         "{kind}-{level}-6-0-{number}", {"detail": ALL_LEVELS, "distance": ("middle", "far")},
-        {"bounds": {"min": [0, 5, -0.55], "max": [2.55, 5.55, 0.55]},
-         "triangles": {"detail": 6, "distance": 4}}, turned="bay"),
+        {"bounds": {"min": [0, 5, -0.55], "max": [4.55, 5.55, 0.55]},
+         "triangles": {"detail": 7, "distance": 4}}, turned="bay", near_only="tip"),
     "short-steps": Pieces(
         {"short": (0.55, "stair-lantern-")},
         "{kind}-{level}-0-{number}", {"detail": ALL_LEVELS, "distance": ("middle", "far")},
@@ -2258,8 +2265,8 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(field=field):
                 self.assertEqual(getattr(r24, field), getattr(r23, field))
 
-    def test_the_r25_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
-        r24, r25 = release.R24_KTX2, release.INSTALLED
+    def test_the_r25_ktx2_pins_are_fixed(self):
+        r24, r25 = release.R24_KTX2, release.R25_KTX2
         self.assertEqual(r25.name, "2c4e6706-r25-ktx2")
         self.assertIs(release.COMPRESSED[r25.name], r25)
         self.assertEqual(r25.pins, dict(r24.pins) | {
@@ -2279,6 +2286,24 @@ class R6Ktx2Release(SyntheticCity):
         for field in set(r25._fields) - {"name", "pins", "canal", *own}:
             with self.subTest(field=field):
                 self.assertEqual(getattr(r25, field), getattr(r24, field))
+
+    def test_the_r26_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
+        r25, r26 = release.R25_KTX2, release.INSTALLED
+        self.assertEqual(r26.name, "2c4e6706-r26-ktx2")
+        self.assertIs(release.COMPRESSED[r26.name], r26)
+        self.assertEqual(r26.pins, dict(r25.pins) | {
+            release.PLACEMENT: "45578b8d1631abca9e6f0928715434b24fc81c441c2242ea489136cdc4fa40db",
+        })
+        own = {"register": "4db11c652b3011e6fded57be1432eee719696af11a98eadccaccd75d92a04c72",
+               "register_size": 170820,
+               "distance_bounds": "099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
+               "sums": "53e0f991f8056a87a95c13e81db126dbc28c762446308f4af152893fa12059f2"}
+        for field, pin in own.items():
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r26, field), pin)
+        for field in set(r26._fields) - {"name", "pins", *own}:
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r26, field), getattr(r25, field))
 
     def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
@@ -2343,7 +2368,13 @@ class R6Ktx2Release(SyntheticCity):
                                   | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
                                   | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15
                                   | RETIRED_R16 | RETIRED_R18 | RETIRED_R19 | RETIRED_R20 | RETIRED_R21
-                                  | RETIRED_R22 | RETIRED_R23 | RETIRED_R24)):
+                                  | RETIRED_R22 | RETIRED_R23 | RETIRED_R24),
+                                 (release.R26_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
+                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
+                                  | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15
+                                  | RETIRED_R16 | RETIRED_R18 | RETIRED_R19 | RETIRED_R20 | RETIRED_R21
+                                  | RETIRED_R22 | RETIRED_R23 | RETIRED_R24
+                                  | RETIRED_R25)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
                     with self.subTest(field=field):
@@ -2366,7 +2397,8 @@ class R6Ktx2Release(SyntheticCity):
                         release.R9_KTX2, release.R10_KTX2, release.R11_KTX2,
                         release.R12_KTX2, release.R13_KTX2, release.R14_KTX2,
                         release.R15_KTX2, release.R16_KTX2, release.R18_KTX2, release.R19_KTX2,
-                        release.R20_KTX2, release.R21_KTX2, release.R22_KTX2, release.R23_KTX2, release.R24_KTX2, release.R25_KTX2):
+                        release.R20_KTX2, release.R21_KTX2, release.R22_KTX2, release.R23_KTX2, release.R24_KTX2, release.R25_KTX2,
+                        release.R26_KTX2):
             with self.subTest(version=version.name):
                 with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
                         patch("sys.argv", ["check", "city", "--version", version.name]), \
@@ -4659,7 +4691,7 @@ class PiecesCity(LanternCity):
         super().setUp()
         self.real_kinds = release.LEVELLED_KINDS
         few = {part: kind._replace(counts=dict.fromkeys(PIECES[part].kinds, PIECES[part].each),
-                                   earlier_counts={})
+                                   earlier_counts=())
                for part, kind in release.LEVELLED_KINDS.items()}
         patched = patch.object(release, "LEVELLED_KINDS", few)
         patched.start()
@@ -4821,8 +4853,8 @@ class PiecesWithLevels(PieceRules, PiecesCity):
         self.assertEqual({part: dict(kind.counts) for part, kind in self.real_kinds.items()}, {
             "flight-steps": {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60},
             "city-lamps": {"street": 202, "head": 52, "bridge": 10},
-            "stair-rails": {"post": 124, "bars": 109, "rail": 109},
-            "side-rails": {"bay": 40, "end": 14},
+            "stair-rails": {"post": 110, "bars": 99, "rail": 99},
+            "side-rails": {"bay": 205, "end": 205, "tip": 80},
             "short-steps": {"short": 216},
             "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
                             "parapet": 15, "seat": 12, "hatch": 1, "paving": 1},
@@ -4831,10 +4863,10 @@ class PiecesWithLevels(PieceRules, PiecesCity):
     def test_the_doors_may_be_those_with_the_old_courtyard_house(self):
         """The installed R12 has the house's door and two wall lamps, R13 does not."""
         doors = self.real_kinds["great-doors"]
-        for kind, count in (("great-door", 75), ("great-door", 76), ("city-lamp-wall", 74),
-                            ("city-lamp-wall", 76)):
-            with self.subTest(kind=kind, count=count):
-                release.require_counts({**doors.counts, kind: count}, doors, "the doors")
+        for gates, lamps in ((75, 74), (76, 76)):
+            with self.subTest(gates=gates, lamps=lamps):
+                release.require_counts({**doors.counts, "great-door": gates,
+                                        "city-lamp-wall": lamps}, doors, "the doors")
         for kind, count in (("great-door", 74), ("great-door", 77), ("city-lamp-wall", 73),
                             ("city-lamp-wall", 75), ("city-lamp-wall", 77), ("lift-leaf", 7)):
             with self.subTest(kind=kind, count=count), \
@@ -4852,10 +4884,44 @@ class PiecesWithLevels(PieceRules, PiecesCity):
             with self.subTest(kind=kind, count=count), \
                     self.assertRaisesRegex(ValueError, f"{count} times piece of the stair {kind}"):
                 release.require_counts({**stair.counts, kind: count}, stair, "the stair")
-        self.assertEqual({part: dict(kind.earlier_counts) for part, kind in self.real_kinds.items()
+        self.assertEqual({part: kind.earlier_counts for part, kind in self.real_kinds.items()
                           if kind.earlier_counts},
-                         {"flight-steps": {"walked": 15},
-                          "great-doors": {"great-door": 76, "city-lamp-wall": 76}})
+                         {"flight-steps": ({"walked": 15},),
+                          "stair-rails": ({"post": 116, "bars": 103, "rail": 103},
+                                          {"post": 124, "bars": 109, "rail": 109}),
+                          "side-rails": ({"bay": 40, "end": 14, "tip": 0},),
+                          "great-doors": ({"great-door": 76, "city-lamp-wall": 76},)})
+
+    def test_the_great_stair_has_the_railing_of_one_city(self):
+        """The side passages open first, then the two railings by the lowest lanterns go."""
+        rails = self.real_kinds["stair-rails"]
+        for posts, spans in ((124, 109), (116, 103), (110, 99)):
+            release.require_counts({"post": posts, "bars": spans, "rail": spans}, rails, "the rail")
+        no_city, mixed = "times piece of the stairs' rails", "numbers of two cities mixed"
+        for posts, spans, refusal in ((116, 99, mixed), (110, 103, mixed), (113, 101, no_city),
+                                      (109, 99, no_city), (110, 98, no_city)):
+            with self.subTest(posts=posts, spans=spans), \
+                    self.assertRaisesRegex(ValueError, refusal):
+                release.require_counts({"post": posts, "bars": spans, "rail": spans}, rails,
+                                       "the rail")
+
+    def test_the_side_stairs_have_the_railing_of_one_city(self):
+        """R25 has it on the landings, R26 on the flights too and with rounded tips. No city has
+        the bays of one and the end posts or tips of the other."""
+        rails = self.real_kinds["side-rails"]
+        for bays, ends, tips in ((205, 205, 80), (40, 14, 0)):
+            release.require_counts({"bay": bays, "end": ends, "tip": tips}, rails, "the railing")
+        for bays, ends, tips in ((205, 14, 80), (40, 205, 0), (205, 205, 0), (40, 14, 80)):
+            with self.subTest(bays=bays, ends=ends, tips=tips), \
+                    self.assertRaisesRegex(ValueError, "numbers of two cities mixed"):
+                release.require_counts({"bay": bays, "end": ends, "tip": tips}, rails,
+                                       "the railing")
+
+    def test_far_away_no_tip_is_counted(self):
+        rails = self.real_kinds["side-rails"].in_tier("distance")
+        release.require_counts({"bay": 205, "end": 205}, rails, "the railing")
+        with self.assertRaisesRegex(ValueError, "204 times piece of the side stairs' rails bay"):
+            release.require_counts({"bay": 204, "end": 205}, rails, "the railing")
 
     def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
         for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
@@ -5176,7 +5242,8 @@ class HouseDomes(DomesCity):
         self.assertEqual(earlier.pop(release.R11_KTX2.name).dome_parts, frozenset({DOMES_PART}))
         for later in (release.R12_KTX2, release.R13_KTX2, release.R14_KTX2, release.R15_KTX2,
                       release.R16_KTX2, release.R18_KTX2, release.R19_KTX2,
-                      release.R20_KTX2, release.R21_KTX2, release.R22_KTX2, release.R23_KTX2, release.R24_KTX2, release.R25_KTX2):
+                      release.R20_KTX2, release.R21_KTX2, release.R22_KTX2, release.R23_KTX2, release.R24_KTX2, release.R25_KTX2,
+                        release.R26_KTX2):
             self.assertEqual(earlier.pop(later.name).dome_parts, frozenset(release.DOME_KINDS))
         for version in (release.original(), *earlier.values(), release.R8_FORM,
                         release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
@@ -5752,7 +5819,8 @@ class IslandSeams(unittest.TestCase):
         self.assertEqual((before.part_count, form.part_count), (205, 206))
         self.assertEqual([name for name, version in release.COMPRESSED.items() if version.seam_part],
                          [release.R18_KTX2.name, release.R19_KTX2.name, release.R20_KTX2.name,
-                          release.R21_KTX2.name, release.R22_KTX2.name, release.R23_KTX2.name, release.R24_KTX2.name, release.R25_KTX2.name])
+                          release.R21_KTX2.name, release.R22_KTX2.name, release.R23_KTX2.name, release.R24_KTX2.name, release.R25_KTX2.name,
+                          release.R26_KTX2.name])
 
     def test_one_file_of_the_seams_makes_a_draft_an_r18(self):
         for tier in release.TIERS:
@@ -5804,6 +5872,65 @@ class PiecesOfR13(PieceRules, TowersCity):
                     "not an upright turn", "side-rails",
                     lambda nodes, index=index: nodes[index].update(
                         rotation=[0.5 ** 0.5, 0, 0, 0.5 ** 0.5]))
+
+    def shorten(self, kind, deep, levels=ALL_LEVELS):
+        """The pieces of `kind` in the `levels` are `deep` instead of 0.55."""
+        def change(nodes):
+            for node in nodes:
+                shape, level, *_ = node["name"].split("-")
+                if shape == kind and level in levels:
+                    node["scale"] = [0.55, 0.55, deep]
+        return change
+
+    def test_a_bay_may_be_shorter_than_the_mesh_it_shares(self):
+        rails = release.LEVELLED_KINDS["side-rails"]
+        for deep in (0.55, 0.4, 0.39 * 0.55):
+            with self.subTest(deep=deep):
+                self.assertTrue(rails.allows("bay", [0.55, 0.55, deep]))
+
+    def test_no_other_railing_piece_and_no_other_way_may_be_shortened(self):
+        for kind, scale in (("end", [0.55, 0.55, 0.4]), ("bay", [0.55, 0.55, 0.2]),
+                            ("bay", [0.55, 0.55, 0.56]), ("bay", [0.55, 0.4, 0.55]),
+                            ("bay", [0.4, 0.55, 0.55])):
+            with self.subTest(kind=kind, scale=scale):
+                self.assertFalse(release.LEVELLED_KINDS["side-rails"].allows(kind, scale))
+        for part in ("flight-steps", "stair-rails", "short-steps"):
+            with self.subTest(part=part):
+                self.assertEqual(release.LEVELLED_KINDS[part].shortest, {})
+
+    def test_a_shortened_end_is_refused(self):
+        self.refuse_pieces("not of the size 0.55", "side-rails", self.shorten("end", 0.4))
+
+    def test_a_tip_is_near_only(self):
+        """The walking cells are made from the middle level, so a tip there would change them."""
+        def also_in_the_middle(nodes):
+            tip = next(node for node in nodes if node["name"].startswith("tip-near"))
+            nodes.append(tip | {field: tip[field].replace("near", "middle")
+                                for field in ("name", "mesh")})
+        self.refuse_pieces("tip-6-0-2: not one level each for near", "side-rails",
+                           also_in_the_middle)
+
+    def test_far_away_a_tip_is_refused(self):
+        def also_far_away(nodes):
+            end = next(node for node in nodes if node["name"].startswith("end-middle"))
+            nodes.append(end | {"name": "tip-middle-6-0-2", "translation": [4, 5, 0]})
+        self.refuse_pieces("tip-6-0-2: has no level in the distance tier$", "side-rails",
+                           also_far_away, tier="distance")
+
+    def test_a_bay_is_as_long_in_every_level(self):
+        self.refuse_pieces("size changes between levels", "side-rails",
+                           self.shorten("bay", 0.4, levels=("near",)))
+
+    def test_the_box_of_a_shortened_bay_is_as_short(self):
+        """A quarter turn lays its depth east and west."""
+        doc, _ = release.glb_chunks(PIECES["side-rails"].tiers()["detail"], "side-rails")
+        bay = next(node for node in doc["nodes"] if node["name"].startswith("bay"))
+        whole, = release.levelled_node_boxes(doc, bay)
+        short, = release.levelled_node_boxes(doc, bay | {"scale": [0.55, 0.55, 0.275]})
+        wide = [box["max"][0] - box["min"][0] for box in (whole, short)]
+        self.assertAlmostEqual(wide[1], wide[0] / 2)
+        self.assertAlmostEqual(short["max"][1], whole["max"][1])
+        self.assertAlmostEqual(short["min"][2], whole["min"][2])
 
 
 class DrawnMoreThanNeeded(SyntheticCity):
@@ -6246,12 +6373,29 @@ class InstalledR25Ktx2(SealedCompressedRelease, unittest.TestCase):
                              "3a338e5b40df9f1b7081f08a278a9f210e5ccd78a2dad5692f4da555ca1e5c88")
 
 
+class InstalledR26Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R26_KTX2
+    PACKAGE = "release-2c4e6706-r26"
+    LABEL = "R26"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 369 maps are more files than the original has.
+
+    def test_the_gardens_greenhouse_and_walking_ground_match_the_side_railings(self):
+        for folder, expected in (
+            ("gardens", "3555a4260d2030162236f15ef0c920f5fbdb579ff92aeb2689876a35c6440bbf"),
+            ("greenhouse", "9569a96856838912413e6419022d1680153d6a7995a5f42c68fa1b3df9908931"),
+            ("walk", "d8f474ae49c10f36b3efc068cb541627cb6e3eada1679d87ab177b73506768f4"),
+        ):
+            with self.subTest(folder=folder):
+                sums = (self.city.parent / folder / release.SUMS).read_bytes()
+                self.assertEqual(hashlib.sha256(sums).hexdigest(), expected)
+
+
 class InstalledOthers(unittest.TestCase):
     """The retired releases on disk stay distinct inputs: the installed Version refuses them."""
 
-    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r24(self):
+    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r25(self):
         for other in ("r8e1", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18",
-                      "r19", "r20", "r21", "r22", "r23", "r24"):
+                      "r19", "r20", "r21", "r22", "r23", "r24", "r25"):
             city = Path(os.environ.get(f"AETHERFALL_{other.upper()}_CITY_DIR",
                                        data_home() / f"release-2c4e6706-{other}/city"))
             with self.subTest(other=other):

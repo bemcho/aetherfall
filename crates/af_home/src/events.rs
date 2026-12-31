@@ -1,5 +1,5 @@
-//! The five scripted events of the Month (HA 3.10, V2 Home 14.2): their types, the checks
-//! `events.ron` must pass, and the answer to an open event card.
+//! The scripted events (HA 3.10, V2 Home 14.2; H8): their types, the checks `events.ron` must
+//! pass, and the answer to an open event card. `schedule` says on which days a Month has them.
 
 use crate::{
     command::{HomeEvent, HomeRefusal, Prompt},
@@ -8,6 +8,7 @@ use crate::{
     ledger::{Away, AwayReason, HomeState, Ledger, Project},
     measures::{self, Cause},
     purse,
+    schedule::Schedule,
     time::{BenchDays, Day},
 };
 use af_cards::use_row::Measure;
@@ -19,7 +20,6 @@ use std::{cmp::Reverse, collections::BTreeSet};
 #[serde(deny_unknown_fields)]
 pub struct ScriptedEvent {
     pub id: String,
-    pub day: Day,
     pub choices: Vec<EventChoice>,
 }
 
@@ -39,6 +39,7 @@ pub enum ChoiceNeeds {
     RunningProject,
 }
 
+/// What a choice does. Every `days` counts from the day the event is answered.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum EventEffect {
     /// Whole Aether, paid at once.
@@ -51,22 +52,22 @@ pub enum EventEffect {
         reason: AwayReason,
         pay_on_return_aether: i32,
     },
-    /// A change at the dawn of `day`.
-    MeasureOn {
+    /// A change at the dawn `days` later.
+    MeasureAfter {
         measure: Measure,
         delta: i32,
-        day: Day,
+        days: u16,
     },
-    /// From now to the dusk before `until_day`.
-    IncomeUntil {
+    /// At the next `days` dusks, today's the first.
+    IncomeFor {
         aether_per_day: i32,
-        until_day: Day,
+        days: u16,
     },
-    /// A change made now and given back at the dawn of `until_day` (H12).
-    MeasureUntil {
+    /// A change made now and given back at the dawn `days` later (H12).
+    MeasureFor {
         measure: Measure,
         delta: i32,
-        until_day: Day,
+        days: u16,
     },
     /// Added to the picked running project.
     AddBenchDays(u16),
@@ -183,11 +184,15 @@ fn check_project_pick(ledger: &Ledger, pick: Option<ProjectId>) -> Result<(), Ho
     }
 }
 
-/// Opens the card of every event of today, in file order (HA 3.10).
-pub(crate) fn open_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
-    let today = state.ledger.day;
-    for event in data.events.iter().filter(|event| event.day == today) {
-        open(state, data, events, &event.id);
+/// Opens the card of every event the Month has today, in its schedule's order (HA 3.10).
+pub(crate) fn open_at_dawn(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    schedule: &Schedule,
+) {
+    for id in schedule.ids_on(state.ledger.day) {
+        open(state, data, events, id);
     }
 }
 
@@ -259,6 +264,7 @@ fn apply_effect(
     effect: &EventEffect,
     answer: &Answer,
 ) -> Result<(), HomeRefusal> {
+    let today = state.ledger.day;
     match *effect {
         EventEffect::PayAether(amount) => purse::pay(state, aether(amount.into()))?,
         EventEffect::LoseBenchDaysMostProgress(days) => lose_bench_days(&mut state.ledger, days),
@@ -277,33 +283,33 @@ fn apply_effect(
             let pay_on_return = aether(pay_on_return_aether.into());
             send_away(state, events, bench, days, reason, pay_on_return);
         }
-        EventEffect::MeasureOn {
+        EventEffect::MeasureAfter {
             measure,
             delta,
-            day,
+            days,
         } => state.ledger.pending.push(Pending::Measure {
-            day,
+            day: today + days,
             measure,
             delta,
             cause: answer.cause(),
         }),
-        EventEffect::IncomeUntil {
+        EventEffect::IncomeFor {
             aether_per_day,
-            until_day,
+            days,
         } => state.ledger.pending.push(Pending::Income {
-            until_day,
+            until_day: today + days,
             aether_per_day,
             id: answer.id.to_owned(),
         }),
-        EventEffect::MeasureUntil {
+        EventEffect::MeasureFor {
             measure,
             delta,
-            until_day,
+            days,
         } => {
             let applied = move_measure(state, data, events, measure, delta, answer.cause());
             if applied != 0 {
                 state.ledger.pending.push(Pending::Measure {
-                    day: until_day,
+                    day: today + days,
                     measure,
                     delta: -applied,
                     cause: answer.ended(),
@@ -409,33 +415,27 @@ fn running_project(ledger: &mut Ledger, id: ProjectId) -> &mut Project {
 }
 
 /// Refuses the first rule broken, each rule read over every event before the next rule.
-pub fn validate_events(
-    events: &[ScriptedEvent],
-    month_days: Day,
-    echo_day: Day,
-) -> Result<(), HomeDataError> {
+/// `schedule::validate_plan` checks the days the events come on.
+pub fn validate_events(events: &[ScriptedEvent]) -> Result<(), HomeDataError> {
     check_event_ids(events)?;
     events.iter().try_for_each(check_choice_ids)?;
-    events
-        .iter()
-        .try_for_each(|event| check_day_in_month(event, month_days))?;
-    events
-        .iter()
-        .try_for_each(|event| check_not_echo_day(event, echo_day))?;
     events.iter().try_for_each(check_has_choices)?;
     events.iter().try_for_each(check_choices_have_effects)?;
     events.iter().try_for_each(check_free_choice)?;
     events.iter().try_for_each(check_measure_moves)?;
-    events
-        .iter()
-        .try_for_each(|event| check_effect_days(event, month_days))?;
-    events.iter().try_for_each(check_days_away)?;
+    events.iter().try_for_each(check_lasts_a_day)?;
     events.iter().try_for_each(check_needs)
 }
 
 impl ScriptedEvent {
-    fn error(&self, field: &str, message: impl ToString) -> HomeDataError {
+    pub(crate) fn error(&self, field: &str, message: impl ToString) -> HomeDataError {
         HomeDataError::at(EVENTS_FILE, &format!("{}.{field}", self.id), message)
+    }
+
+    /// The most days any choice keeps something to come after the event's own day.
+    pub(crate) fn longest_effect_days(&self) -> u16 {
+        let days = self.effects().filter_map(|(_, effect)| effect.days());
+        days.max().unwrap_or(0)
     }
 
     /// Every effect of the event beside the choice it belongs to.
@@ -468,21 +468,24 @@ impl EventChoice {
 impl EventEffect {
     fn measure_move(&self) -> Option<(Measure, i32)> {
         match *self {
-            Self::MeasureOn { measure, delta, .. } | Self::MeasureUntil { measure, delta, .. } => {
+            Self::MeasureAfter { measure, delta, .. } | Self::MeasureFor { measure, delta, .. } => {
                 Some((measure, delta))
             }
             _ => None,
         }
     }
 
-    /// The day a timed effect comes or ends, with the name of its field.
-    fn timed_day(&self) -> Option<(&'static str, Day)> {
+    /// The days until a timed effect has come or ended; none for one that is over at once.
+    fn days(&self) -> Option<u16> {
         match *self {
-            Self::MeasureOn { day, .. } => Some(("day", day)),
-            Self::IncomeUntil { until_day, .. } | Self::MeasureUntil { until_day, .. } => {
-                Some(("until_day", until_day))
-            }
-            _ => None,
+            Self::BenchAway { days, .. }
+            | Self::MeasureAfter { days, .. }
+            | Self::IncomeFor { days, .. }
+            | Self::MeasureFor { days, .. } => Some(days),
+            Self::PayAether(_)
+            | Self::LoseBenchDaysMostProgress(_)
+            | Self::AddBenchDays(_)
+            | Self::Nothing => None,
         }
     }
 
@@ -510,24 +513,6 @@ fn check_choice_ids(event: &ScriptedEvent) -> Result<(), HomeDataError> {
         Some(choice) => Err(event.error("choices", format!("duplicate choice {:?}", choice.id))),
         None => Ok(()),
     }
-}
-
-fn check_day_in_month(event: &ScriptedEvent, month_days: Day) -> Result<(), HomeDataError> {
-    if !(1..=month_days).contains(&event.day) {
-        return Err(event.error(
-            "day",
-            format!("{} is outside days 1 to {month_days}", event.day),
-        ));
-    }
-    Ok(())
-}
-
-/// No other event falls on the Echo's day (V2 L1574, L6201).
-fn check_not_echo_day(event: &ScriptedEvent, echo_day: Day) -> Result<(), HomeDataError> {
-    if event.day == echo_day {
-        return Err(event.error("day", format!("{echo_day} is the Echo's day")));
-    }
-    Ok(())
 }
 
 fn check_has_choices(event: &ScriptedEvent) -> Result<(), HomeDataError> {
@@ -576,27 +561,12 @@ fn check_measure_moves(event: &ScriptedEvent) -> Result<(), HomeDataError> {
     Ok(())
 }
 
-fn check_effect_days(event: &ScriptedEvent, month_days: Day) -> Result<(), HomeDataError> {
+/// An effect due after 0 days would wait for a dawn already past: it would never come or end, and
+/// a Bench never come back.
+fn check_lasts_a_day(event: &ScriptedEvent) -> Result<(), HomeDataError> {
     for (choice, effect) in event.effects() {
-        let Some((field, day)) = effect.timed_day() else {
-            continue;
-        };
-        if day <= event.day || day > month_days {
-            let message = format!(
-                "{day} in choice {:?} is not after day {} and within day {month_days}",
-                choice.id, event.day
-            );
-            return Err(event.error(field, message));
-        }
-    }
-    Ok(())
-}
-
-/// A Bench sent away for 0 days would be due on a dawn already past, and never come back.
-fn check_days_away(event: &ScriptedEvent) -> Result<(), HomeDataError> {
-    for (choice, effect) in event.effects() {
-        if matches!(effect, EventEffect::BenchAway { days: 0, .. }) {
-            let message = format!("choice {:?} sends a Bench away for 0 days", choice.id);
+        if effect.days() == Some(0) {
+            let message = format!("choice {:?} has an effect of 0 days", choice.id);
             return Err(event.error("days", format!("{message}, expected at least 1")));
         }
     }
@@ -626,6 +596,7 @@ mod tests {
         ledger::{Bench, EchoState},
         measures::{CauseLine, Measures},
         save::save_text,
+        schedule::EventDay,
         sim::HomeSim,
         testkit::{
             self, act, act_accepted, act_nothing, answer_quietly, run_quietly_to_dawn,
@@ -650,7 +621,7 @@ mod tests {
     fn refusal(break_rule: impl FnOnce(&mut Vec<ScriptedEvent>)) -> HomeDataError {
         let mut events = builtin_events();
         break_rule(&mut events);
-        validate_events(&events, MONTH_DAYS, ECHO_DAY).unwrap_err()
+        validate_events(&events).unwrap_err()
     }
 
     fn refused_field(break_rule: impl FnOnce(&mut Vec<ScriptedEvent>)) -> String {
@@ -659,43 +630,43 @@ mod tests {
         error.field
     }
 
-    fn hearth_on(delta: i32, day: Day) -> EventEffect {
-        EventEffect::MeasureOn {
-            measure: Measure::Hearth,
+    fn measure_after(measure: Measure, delta: i32, days: u16) -> EventEffect {
+        EventEffect::MeasureAfter {
+            measure,
             delta,
-            day,
+            days,
         }
     }
 
-    #[test]
-    fn builtin_data_holds_the_five_scripted_events_on_their_days() {
-        let events = builtin_events();
-        let days: Vec<(&str, Day)> = events.iter().map(|e| (e.id.as_str(), e.day)).collect();
-        assert_eq!(
+    fn hearth_after(delta: i32, days: u16) -> EventEffect {
+        measure_after(Measure::Hearth, delta, days)
+    }
+
+    fn income_for(aether_per_day: i32, days: u16) -> EventEffect {
+        EventEffect::IncomeFor {
+            aether_per_day,
             days,
-            [
-                ("proof-hall-failure", 19),
-                ("fever-on-a-terrace", 24),
-                ("mist-net-tear", 30),
-                ("lantern-bloom", 38),
-                ("old-script-found", 42),
-            ]
-        ); // V2 L1570 to L1576
+        }
+    }
+
+    fn away(days: u16, reason: AwayReason, pay_on_return_aether: i32) -> EventEffect {
+        EventEffect::BenchAway {
+            days,
+            reason,
+            pay_on_return_aether,
+        }
+    }
+
+    /// What `choice_id` of `event_id` does in the builtin data.
+    fn effects(event_id: &str, choice_id: &str) -> Vec<EventEffect> {
+        let data = HomeData::builtin().unwrap();
+        let choices = &event(&data, event_id).unwrap().choices;
+        let choice = choices.iter().find(|choice| choice.id == choice_id);
+        choice.unwrap().effects.clone()
     }
 
     #[test]
     fn the_event_numbers_are_v2_14_2s() {
-        let data = HomeData::builtin().unwrap();
-        let effects = |event_id: &str, choice_id: &str| {
-            let choices = &event(&data, event_id).unwrap().choices;
-            let choice = choices.iter().find(|choice| choice.id == choice_id);
-            choice.unwrap().effects.clone()
-        };
-        let away = |days, reason, pay_on_return_aether| EventEffect::BenchAway {
-            days,
-            reason,
-            pay_on_return_aether,
-        };
         assert_eq!(
             effects("proof-hall-failure", "pay"),
             [EventEffect::PayAether(30)]
@@ -714,7 +685,7 @@ mod tests {
         );
         assert_eq!(
             effects("fever-on-a-terrace", "nothing"),
-            [hearth_on(-1, 29)]
+            [hearth_after(-1, 5)]
         );
         assert_eq!(
             effects("mist-net-tear", "mend"),
@@ -726,14 +697,11 @@ mod tests {
         assert_eq!(
             effects("mist-net-tear", "leave"),
             [
-                EventEffect::IncomeUntil {
-                    aether_per_day: -5,
-                    until_day: 40
-                },
-                EventEffect::MeasureUntil {
+                income_for(-5, 10),
+                EventEffect::MeasureFor {
                     measure: Measure::Hearth,
                     delta: -1,
-                    until_day: 40
+                    days: 10
                 },
             ]
         );
@@ -749,8 +717,50 @@ mod tests {
     }
 
     #[test]
+    fn the_seven_later_events_do_what_the_owner_ordered() {
+        use AwayReason::*;
+        use EventEffect::{LoseBenchDaysMostProgress, Nothing, PayAether};
+        for (event, choice, ordered) in [
+            (
+                "cutter-race",
+                "enter",
+                vec![PayAether(5), away(1, Racing, 0), hearth_after(1, 1)],
+            ),
+            ("cutter-race", "watch", vec![Nothing]),
+            (
+                "high-storm",
+                "shutter",
+                vec![away(1, ShutteringNets, 0), income_for(-15, 1)],
+            ),
+            ("high-storm", "wait", vec![income_for(-15, 2)]),
+            ("crowded-lift", "clear", vec![away(1, ClearingQueue, 0)]),
+            ("crowded-lift", "queue", vec![LoseBenchDaysMostProgress(2)]),
+            ("chime-adrift", "fetch", vec![away(1, FetchingChime, 0)]),
+            ("chime-adrift", "leave", vec![income_for(-5, 3)]),
+            (
+                "cracked-arcade",
+                "mend",
+                vec![PayAether(60), away(4, MendingArcade, 0)],
+            ),
+            (
+                "cracked-arcade",
+                "leave",
+                vec![measure_after(Measure::Guard, -1, 10)],
+            ),
+            ("bumper-harvest", "share", vec![hearth_after(1, 1)]),
+            ("bumper-harvest", "sell", vec![away(1, AtMarket, 40)]),
+            ("the-long-night", "oil", vec![PayAether(80)]),
+            ("the-long-night", "lamps", vec![away(4, TendingLamps, 0)]),
+            ("the-long-night", "wait", vec![hearth_after(-1, 5)]),
+        ] {
+            assert_eq!(effects(event, choice), ordered, "{event}/{choice}");
+        }
+    }
+
+    #[test]
     fn an_event_moving_a_measure_by_two_is_refused() {
-        let field = refused_field(|events| events[1].choices[2].effects = vec![hearth_on(-2, 29)]);
+        let field =
+            refused_field(|events| events[1].choices[2].effects = vec![hearth_after(-2, 5)]);
         assert_eq!(field, "fever-on-a-terrace.delta");
     }
 
@@ -779,28 +789,39 @@ mod tests {
 
     #[test]
     fn an_event_moving_accord_is_refused() {
-        let accord = EventEffect::MeasureUntil {
+        let accord = EventEffect::MeasureFor {
             measure: Measure::Accord,
             delta: 1,
-            until_day: 40,
+            days: 10,
         };
         let field = refused_field(|events| events[2].choices[1].effects = vec![accord]);
         assert_eq!(field, "mist-net-tear.measure");
     }
 
     #[test]
-    fn an_effect_day_must_follow_the_event_within_the_month() {
-        for day in [24, 46] {
-            let field =
-                refused_field(|events| events[1].choices[2].effects = vec![hearth_on(-1, day)]);
-            assert_eq!(field, "fever-on-a-terrace.day");
+    fn an_effect_of_0_days_is_refused() {
+        for effect in [
+            hearth_after(-1, 0),
+            income_for(-5, 0),
+            away(0, AwayReason::Nursing, 0),
+        ] {
+            let field = refused_field(|events| events[1].choices[1].effects = vec![effect]);
+            assert_eq!(field, "fever-on-a-terrace.days");
         }
-        let income = EventEffect::IncomeUntil {
-            aether_per_day: -5,
-            until_day: 30,
-        };
-        let field = refused_field(|events| events[2].choices[1].effects = vec![income]);
-        assert_eq!(field, "mist-net-tear.until_day");
+    }
+
+    #[test]
+    fn an_event_lasts_as_long_as_its_longest_choice() {
+        let data = HomeData::builtin().unwrap();
+        for (id, days) in [
+            ("proof-hall-failure", 0),
+            ("fever-on-a-terrace", 5),
+            ("mist-net-tear", 10),
+            ("lantern-bloom", 3),
+            ("cracked-arcade", 10),
+        ] {
+            assert_eq!(event(&data, id).unwrap().longest_effect_days(), days);
+        }
     }
 
     #[test]
@@ -812,32 +833,12 @@ mod tests {
     }
 
     #[test]
-    fn an_event_that_sends_a_bench_away_for_0_days_is_refused() {
-        let away = EventEffect::BenchAway {
-            days: 0,
-            reason: AwayReason::Nursing,
-            pay_on_return_aether: 0,
-        };
-        let field = refused_field(|events| events[1].choices[1].effects = vec![away]);
-        assert_eq!(field, "fever-on-a-terrace.days");
-    }
-
-    #[test]
     fn the_first_broken_rule_is_named_before_the_first_broken_event() {
         let field = refused_field(|events| {
-            events[0].choices.clear();
-            events[4].day = ECHO_DAY;
+            events[0].choices.truncate(1);
+            events[4].choices.clear();
         });
-        assert_eq!(field, "old-script-found.day");
-    }
-
-    #[test]
-    fn the_playtest_remedy_days_load() {
-        let mut events = builtin_events();
-        for (event, day) in events.iter_mut().zip([18, 21, 25, 29, 33]) {
-            event.day = day;
-        } // V2 L1612
-        assert_eq!(validate_events(&events, MONTH_DAYS, ECHO_DAY), Ok(()));
+        assert_eq!(field, "old-script-found.choices");
     }
 
     #[test]
@@ -883,8 +884,12 @@ mod tests {
         sim
     }
 
+    fn day_of(sim: &HomeSim, id: &str) -> Day {
+        sim.schedule().day_of(id).expect("an event of this Month")
+    }
+
     fn work_to_the_eve_of(sim: &mut HomeSim, id: &str) {
-        let event_day = event(sim.data(), id).unwrap().day;
+        let event_day = day_of(sim, id);
         for day in 17..event_day {
             run_quietly_to_tick(sim, dawn_of(day) + 1);
             put_to_work(sim, BENCH_2);
@@ -894,7 +899,7 @@ mod tests {
 
     /// Runs from the eve of event `id` to the card that its own dawn opens.
     fn meet_the_card(sim: &mut HomeSim, id: &str) {
-        let event_day = event(sim.data(), id).unwrap().day;
+        let event_day = day_of(sim, id);
         run_to_dawn(sim, event_day);
         run_to_block(sim, 1);
         assert_eq!(sim.ledger().prompts.last(), Some(&card(id)));
@@ -942,17 +947,18 @@ mod tests {
         openings.map(|&(tick, id)| (tick, id.to_owned())).collect()
     }
 
-    /// The same home, on the same day, with its scripted events changed by `edit`.
-    fn with_events(sim: &HomeSim, edit: impl FnOnce(&mut Vec<ScriptedEvent>)) -> HomeSim {
+    /// The same home, on the same day, with its data changed by `edit`.
+    fn with_data(sim: &HomeSim, edit: impl FnOnce(&mut HomeData)) -> HomeSim {
         let mut data = sim.data().clone();
-        edit(&mut data.events);
+        edit(&mut data);
         testkit::from_state(data, sim.setup().clone(), testkit::state_of(sim))
     }
 
     /// The same home, on the same day, with each event moved to its day in `days`.
     fn with_event_days(sim: &HomeSim, days: [Day; 5]) -> HomeSim {
-        with_events(sim, |events| {
-            for (event, day) in events.iter_mut().zip(days) {
+        with_data(sim, |data| {
+            let written = data.event_plan.written.get_mut(&1).unwrap();
+            for (event, day) in written.iter_mut().zip(days) {
                 event.day = day;
             }
         })
@@ -1700,15 +1706,12 @@ mod tests {
 
     /// The same home where letting the bloom pass costs 3 Aether on day 38 alone.
     fn with_a_costly_bloom(sim: &HomeSim) -> HomeSim {
-        with_events(sim, |events| {
-            let bloom = events.iter_mut().find(|e| e.id == "lantern-bloom");
+        with_data(sim, |data| {
+            let bloom = data.events.iter_mut().find(|e| e.id == "lantern-bloom");
             let choices = &mut bloom.unwrap().choices;
             let pass = choices.iter_mut().find(|choice| choice.id == "pass");
-            pass.unwrap().effects = vec![EventEffect::IncomeUntil {
-                aether_per_day: -3,
-                until_day: 39,
-            }];
-            assert_eq!(validate_events(events, MONTH_DAYS, ECHO_DAY), Ok(()));
+            pass.unwrap().effects = vec![income_for(-3, 1)];
+            assert_eq!(validate_events(&data.events), Ok(()));
         })
     }
 
@@ -1792,9 +1795,9 @@ mod tests {
         let mut sim = shortened_people_covenant();
         let raised = raised_until(&mut sim, dawn_of(MONTH_DAYS + 1) + 1);
         assert!(sim.ledger().prompts.contains(&Prompt::Close));
-        let scripted = sim.data().events.iter();
-        let scripted: Vec<&str> = scripted.map(|event| event.id.as_str()).collect();
-        assert_eq!(answered_ids(&sim), scripted);
+        let scheduled = sim.schedule().events().iter();
+        let scheduled: Vec<&str> = scheduled.map(|event| event.id.as_str()).collect();
+        assert_eq!(answered_ids(&sim), scheduled);
         let echoes = raised
             .iter()
             .filter(|(_, event)| *event == HomeEvent::EchoFired);
@@ -1850,11 +1853,16 @@ mod tests {
         }
     }
 
-    /// The open card of `event` in a Month that has no other. After a Science Say no Echo comes,
+    /// The open card of `event`, on a day by which every effect can end, in a Month that has no
+    /// other. After a Science Say no Echo comes,
     /// and a full lamp burns to the close, so nothing but the event moves Trust or a measure.
     fn at_lone_event(event: &ScriptedEvent) -> HomeSim {
-        let mut sim = with_events(&covenant_day16(Area::Science), |events| {
-            *events = vec![event.clone()];
+        let alone = EventDay {
+            id: event.id.clone(),
+            day: 30,
+        };
+        let mut sim = with_data(&covenant_day16(Area::Science), |data| {
+            data.event_plan.written.insert(1, vec![alone]);
         });
         work_to_the_eve_of(&mut sim, &event.id);
         meet_the_card(&mut sim, &event.id);

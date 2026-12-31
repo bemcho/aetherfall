@@ -128,7 +128,7 @@ pub(crate) fn built_effects(
 }
 
 /// Loading validates every use id against the tree (HA 4.1), so a missing row is a broken ledger.
-fn built_effect(built: &BuiltUse, data: &HomeData) -> SliceEffect {
+pub(crate) fn built_effect(built: &BuiltUse, data: &HomeData) -> SliceEffect {
     let row = data
         .use_row(&built.use_id)
         .unwrap_or_else(|| panic!("built use {} is not in the tree", built.use_id));

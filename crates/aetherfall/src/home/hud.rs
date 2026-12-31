@@ -12,7 +12,6 @@ use af_cards::use_row::{Area, Measure};
 use af_home::{
     command::{HomeAction, HomeEvent, Prompt},
     ledger::Ledger,
-    rate::HomeSpeed,
     sim::HomeSim,
     time::Day,
 };
@@ -34,7 +33,7 @@ use super::{
     library::OpenLibrary,
     pick::HomeSelection,
     refusal::home_refusal_line,
-    text::{HomeText, clock_line, measure_name},
+    text::{HomeText, clock_line, measure_name, month_begins_lines},
     time_buttons,
 };
 use crate::{
@@ -72,6 +71,9 @@ const STACK_COLUMN_GAP_PX: f32 = 8.0;
 
 // The board's proved line wraps here, so a long finding's name does not widen the board.
 const PROVED_LINE_WIDTH_PX: f32 = 288.0;
+
+// A long list of names on the start card wraps here, inside the smallest window.
+const START_CARD_WORDS_PX: f32 = 560.0;
 
 /// Time at the lamp before the view flies on to the use (V2 L1946; look value).
 pub const FLY_HOLD_MS: u32 = 1_500;
@@ -344,11 +346,6 @@ pub struct HomeNotice;
 #[derive(Component)]
 pub struct PlaceholderBegin;
 
-/// Use the simulation's tick-derived day so the date turns at dawn.
-pub fn clock_text(text: &HomeText, sim: &HomeSim, speed: HomeSpeed) -> String {
-    clock_line(text, &sim.data().calendar, sim.day(), sim.phase(), speed)
-}
-
 /// One `DateText` at top centre: UiTheme::HUD_TEXT_PX, PRIMARY_TEXT, `UiFont::Mono`.
 /// The caller adds the `HomeScene` root.
 pub fn date_panel(theme: &UiTheme, line: impl Into<String>) -> impl Bundle {
@@ -382,14 +379,14 @@ pub fn sync_start_card(
     commands: &mut Commands,
     theme: &UiTheme,
     text: &HomeText,
-    prompts: &[Prompt],
+    sim: &HomeSim,
     cards: &Query<Entity, With<StartCardPlaceholder>>,
     scene: impl Bundle,
 ) -> Option<Entity> {
-    if prompts.contains(&Prompt::StartCard) {
+    if sim.ledger().prompts.contains(&Prompt::StartCard) {
         return cards
             .is_empty()
-            .then(|| spawn_start_card(commands, theme, text, scene));
+            .then(|| spawn_start_card(commands, theme, text, sim, scene));
     }
     for card in cards.iter() {
         commands.entity(card).despawn();
@@ -401,6 +398,7 @@ fn spawn_start_card(
     commands: &mut Commands,
     theme: &UiTheme,
     text: &HomeText,
+    sim: &HomeSim,
     scene: impl Bundle,
 ) -> Entity {
     let first = FirstLine::label_body(widgets::TEXT_PX);
@@ -422,15 +420,24 @@ fn spawn_start_card(
             widgets::panel_at(node),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
             GlobalZIndex(MODAL_LAYER),
-            children![widgets::label(
-                theme,
-                text.line("placeholder.start_card"),
-                widgets::TEXT_PX,
-                UiFont::Body,
-                UiTheme::PRIMARY_TEXT
-            )],
         ))
         .id();
+    commands
+        .spawn((
+            Node {
+                max_width: px(START_CARD_WORDS_PX),
+                ..default()
+            },
+            widgets::label(
+                theme,
+                month_begins_lines(sim, text).join("\n"),
+                widgets::TEXT_PX,
+                UiFont::Body,
+                UiTheme::PRIMARY_TEXT,
+            ),
+            ChildOf(card),
+        ))
+        .insert(TextLayout::linebreak(LineBreak::WordOrCharacter));
     commands
         .spawn((
             widgets::button(theme, text.line("placeholder.begin"), PlaceholderBegin),
@@ -533,7 +540,7 @@ fn spawn_date_line(
     look: Res<HomeLook>,
     game: Res<HomeGame>,
 ) {
-    let line = clock_text(&look.text, &game.sim, game.speed);
+    let line = clock_line(&look.text, &game.sim, game.speed);
     commands.spawn((HomeScene, date_panel(&theme, line)));
 }
 
@@ -542,7 +549,7 @@ fn sync_date_line(
     game: Res<HomeGame>,
     mut dates: Query<&mut Text, With<DateText>>,
 ) {
-    sync_date_text(&clock_text(&look.text, &game.sim, game.speed), &mut dates);
+    sync_date_text(&clock_line(&look.text, &game.sim, game.speed), &mut dates);
 }
 
 fn sync_start_card_panel(
@@ -552,12 +559,11 @@ fn sync_start_card_panel(
     game: Res<HomeGame>,
     cards: Query<Entity, With<StartCardPlaceholder>>,
 ) {
-    let prompts = &game.sim.ledger().prompts;
     if let Some(begin) = sync_start_card(
         &mut commands,
         &theme,
         &look.text,
-        prompts,
+        &game.sim,
         &cards,
         HomeScene,
     ) {
@@ -2085,11 +2091,11 @@ mod tests {
         data::HomeData,
         docket::{CovenantView, projected_end, trial_day},
         ids::{BenchId, PlotId},
-        ledger::{AwayReason, Bench, DiscoveryState, Job, Project},
+        ledger::{Bench, DiscoveryState, Job, Project},
         measures::cause_of,
-        rate::{FIXED_STEPS_PER_HOME_TICK, HomeRate},
+        rate::{FIXED_STEPS_PER_HOME_TICK, HomeRate, HomeSpeed},
         sim::HomeSetup,
-        testkit::{Staged, act, refusal, run_to_tick, staged, state_of},
+        testkit::{Staged, act, month_after, play_a_month, refusal, run_to_tick, staged, state_of},
         time::{TICKS_PER_DAY, dawn_of, dusk_of},
     };
     use af_sim::{fixed::AETHER60_PER_AETHER, ids::Faction};
@@ -2123,7 +2129,7 @@ mod tests {
             layout::{builtin_table, table_orbit},
             live_home_app,
             scene::{LampPlate, add_sealed_case, box_size, grounded_box, map_point},
-            text::{field_name, use_object_name},
+            text::{away_line, field_name, use_object_name},
             texts,
         },
         tests::{FRAME, Scratch, base_app, key, launch_app_with},
@@ -2148,10 +2154,7 @@ mod tests {
 
     impl TestHome {
         fn new() -> Self {
-            let setup = HomeSetup {
-                age_seed: 1,
-                fast_from_start: false,
-            };
+            let setup = HomeSetup::first_month(1);
             Self {
                 sim: HomeSim::new(HomeData::builtin().unwrap(), &setup, None).unwrap(),
                 outbox: Vec::new(),
@@ -2194,14 +2197,9 @@ mod tests {
                   theme: Res<UiTheme>,
                   home: Res<TestHome>,
                   cards: Query<Entity, With<StartCardPlaceholder>>| {
-                if let Some(begin) = sync_start_card(
-                    &mut commands,
-                    &theme,
-                    &text,
-                    &home.sim.ledger().prompts,
-                    &cards,
-                    TestScene,
-                ) {
+                if let Some(begin) =
+                    sync_start_card(&mut commands, &theme, &text, &home.sim, &cards, TestScene)
+                {
                     commands.entity(begin).observe(
                         |_: On<PointerClick>, mut home: ResMut<TestHome>| {
                             let home = &mut *home;
@@ -2301,7 +2299,7 @@ mod tests {
         let text = HomeText::builtin().unwrap();
         let mut home = TestHome::new();
         assert_eq!(
-            clock_text(&text, &home.sim, HomeSpeed::One),
+            clock_line(&text, &home.sim, HomeSpeed::One),
             "Year 340, Month 1, day 1, Dawn, 1x"
         );
 
@@ -2315,13 +2313,13 @@ mod tests {
         }
         assert_eq!(home.sim.tick(), 239);
         assert_eq!(
-            clock_text(&text, &home.sim, HomeSpeed::One),
+            clock_line(&text, &home.sim, HomeSpeed::One),
             "Year 340, Month 1, day 1, Night, 1x"
         );
         home.step();
         assert_eq!(home.sim.tick(), 240);
         assert_eq!(
-            clock_text(&text, &home.sim, HomeSpeed::One),
+            clock_line(&text, &home.sim, HomeSpeed::One),
             "Year 340, Month 1, day 2, Dawn, 1x"
         );
 
@@ -2333,7 +2331,7 @@ mod tests {
         }
         assert_eq!(home.sim.tick(), 240);
         assert_eq!(
-            clock_text(&text, &home.sim, HomeSpeed::Paused),
+            clock_line(&text, &home.sim, HomeSpeed::Paused),
             "Year 340, Month 1, day 2, Dawn, Paused"
         );
     }
@@ -2414,7 +2412,7 @@ mod tests {
         let (words, begin) = (children[0], children[1]);
         assert_eq!(
             world.get::<Text>(words).unwrap().0,
-            text.line("placeholder.start_card")
+            "A new Month begins at the Table."
         );
         assert!(world.get::<PlaceholderBegin>(begin).is_some());
         assert!(world.get::<Button>(begin).is_some());
@@ -3272,6 +3270,46 @@ mod tests {
         }
     }
 
+    /// The start of a Month with nothing left to research, whose card says the most.
+    fn a_month_without_a_topic() -> HomeSim {
+        let mut first = TestHome::new().sim;
+        play_a_month(&mut first, "PLA-2c", Area::People);
+        let mut second = month_after(&first);
+        play_a_month(&mut second, "PLA-2d", Area::War);
+        let mut third = month_after(&second);
+        third.step(&[]);
+        third
+    }
+
+    #[test]
+    fn the_longest_start_card_fits_every_window() {
+        use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts};
+        let (mut app, screen) = hud_on_screen(a_month_without_a_topic());
+        for (size, scale) in WINDOW_VIEWS {
+            resize_view(&mut app, screen, size, scale);
+            let panel = sole::<StartCardPlaceholder>(&mut app);
+            let [words, begin] = parts(&app, panel)[..] else {
+                panic!("the words and Begin");
+            };
+            let begin = face(&app, begin);
+            WindowCase {
+                name: "Start of a later Month",
+                panel,
+                first: words,
+                content: words,
+                actions: begin,
+                last: begin,
+            }
+            .check(&mut app, &[], DIALOG_INSET_PX);
+            let view = Rect::from_corners(Vec2::ZERO, size.as_vec2() / scale);
+            let card = rect_on_screen(&app, panel);
+            assert!(
+                view.contains(card.min) && view.contains(card.max),
+                "{card:?} leaves {view:?}"
+            );
+        }
+    }
+
     fn header_point(app: &mut App, window: Entity) -> Vec2 {
         let header = header_of(app, window);
         rect_on_screen(app, header).center()
@@ -4098,9 +4136,7 @@ mod tests {
         text: &HomeText,
     ) -> String {
         if let Some(away) = &bench.away {
-            return text
-                .line(away_key(away.reason))
-                .replace("{d}", &away.back_on.to_string());
+            return away_line(away, text);
         }
         let Some(project) = project else {
             return String::new();
@@ -4118,14 +4154,6 @@ mod tests {
         })
     }
 
-    fn away_key(reason: AwayReason) -> &'static str {
-        match reason {
-            AwayReason::Nursing => "away.nursing",
-            AwayReason::MendingTear => "away.mending_tear",
-            AwayReason::LanternNets => "away.lantern_nets",
-        }
-    }
-
     /// The clock reads the ledger's date; the shelf's alert its day; the notice the refusal's line.
     fn assert_clock_alert_and_notice_read_the_ledger(
         app: &mut App,
@@ -4133,8 +4161,8 @@ mod tests {
         text: &HomeText,
         context: &str,
     ) {
-        let (ledger, data) = (sim.ledger(), sim.data());
-        let date = data.calendar.date_of(ledger.day);
+        let ledger = sim.ledger();
+        let date = sim.date_of(ledger.day);
         let date_words = format!(
             "Year {}, Month {}, day {}, ",
             date.year, date.month, date.day

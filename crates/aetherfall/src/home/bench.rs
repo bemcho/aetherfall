@@ -173,7 +173,7 @@ fn show_the_science_bench(
 impl ScienceBench {
     fn of(sim: &HomeSim, text: &HomeText, advance: &'static str) -> Self {
         Self {
-            date: date_line(&sim.data().calendar, sim.ledger().day),
+            date: date_line(sim, sim.ledger().day),
             advance,
             halls: hall_lines(sim, text, PROGRESS_SCALE).map(|line| Hall::of(sim, &line, text)),
             findings: findings(sim, text),

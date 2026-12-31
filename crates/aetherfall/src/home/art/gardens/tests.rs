@@ -2056,10 +2056,7 @@ fn enter_home(app: &mut App) {
 
 /// Chooses a Month to load, as Pause's Load game does.
 fn load_a_month(app: &mut App, scratch: &Scratch) {
-    let setup = HomeSetup {
-        age_seed: 0,
-        fast_from_start: false,
-    };
+    let setup = HomeSetup::first_month(0);
     let data = HomeData::builtin().expect("the built-in data");
     let sim = HomeSim::new(data, &setup, None).expect("a Month");
     let path = scratch.0.join("loaded-save.ron");

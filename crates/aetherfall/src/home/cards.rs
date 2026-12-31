@@ -675,7 +675,7 @@ fn open_say_card(
     if !cards.is_empty() || dismissing || !say_prompt_open(&game.sim) {
         return;
     }
-    let words = say_card(game.sim.ledger(), game.sim.data(), &look.text)
+    let words = say_card(&game.sim, &look.text)
         .expect("the Say opens its prompt after it makes the covenant");
     let covenant = game.sim.covenant_view().expect("the Say has a covenant");
     let continue_button = spawn_say_card(&mut commands, &theme, &look.text, &words, &covenant);

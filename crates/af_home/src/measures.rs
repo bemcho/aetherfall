@@ -1,6 +1,6 @@
 use crate::{
     command::HomeEvent,
-    data::{HomeData, LitBoxRules},
+    data::{ClampRules, HomeData, LitBoxRules},
     ids::{PerFaction, PlotId},
     ledger::{HomeState, Ledger},
     time::Day,
@@ -37,6 +37,22 @@ impl Measures {
             Measure::Guard => Some(&mut self.guard),
             Measure::Accord => Some(&mut self.accord),
             Measure::Learning | Measure::Share | Measure::Ground => None,
+        }
+    }
+
+    /// These measures with `measure` moved by `delta`; one that has no number stays without.
+    pub(crate) fn moved(mut self, measure: Measure, delta: i32) -> Self {
+        if let Some(level) = self.get_mut(measure) {
+            *level += delta;
+        }
+        self
+    }
+
+    pub(crate) fn held_within(self, clamp: &ClampRules) -> Self {
+        Self {
+            hearth: clamp.limit(self.hearth),
+            guard: clamp.limit(self.guard),
+            accord: clamp.limit(self.accord),
         }
     }
 }

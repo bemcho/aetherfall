@@ -626,10 +626,7 @@ mod tests {
         let age_seed = (0..)
             .find(|seed| CityClouds::at(*seed, 0).strength == 1.0)
             .expect("a Home that begins under clouds");
-        let setup = HomeSetup {
-            age_seed,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(age_seed);
         let mut app = live_home_app(scratch, add_headless_visibility);
         app.world_mut().resource_mut::<HomeGame>().sim =
             testkit::home_with(HomeData::builtin().unwrap(), setup, None);

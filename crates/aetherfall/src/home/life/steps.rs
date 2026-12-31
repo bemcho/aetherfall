@@ -482,6 +482,13 @@ impl Itinerary {
         walk.row.reaches_s(along_m)
     }
 
+    /// How far along the route it is at `at_s`.
+    pub fn along_at(&self, at_s: f32) -> f32 {
+        let begun = self.walks.partition_point(|walk| walk.row.leaves_s <= at_s);
+        let walk = begun.checked_sub(1).map(|index| &self.walks[index]);
+        walk.map_or(self.track.leaves_seat_m(), |walk| walk.row.along_at(at_s))
+    }
+
     fn is_on_paws(&self) -> bool {
         self.stepper.is_none()
     }

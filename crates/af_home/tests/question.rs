@@ -35,10 +35,7 @@ const BENCH_1: BenchId = BenchId(0);
 const BENCH_2: BenchId = BenchId(1);
 
 fn new_home(data: HomeData, pack: Option<SlicePack>) -> HomeSim {
-    let setup = HomeSetup {
-        age_seed: 1,
-        fast_from_start: false,
-    };
+    let setup = HomeSetup::first_month(1);
     home_with(data, setup, pack)
 }
 
@@ -661,10 +658,7 @@ fn weather_log() -> HomeLog {
 /// the dawn of day 16, its second lead picked as soon as the Trial has drawn, and the events of
 /// days 19 and 24 answered quietly.
 fn question_weather_log() -> HomeLog {
-    let setup = HomeSetup {
-        age_seed: 7,
-        fast_from_start: false,
-    };
+    let setup = HomeSetup::first_month(7);
     let pack = test_pack();
     let pack_hash = pack.pack.content_hash.clone();
     let mut sim = home_with(HomeData::builtin().unwrap(), setup, Some(pack));
