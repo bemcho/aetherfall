@@ -912,10 +912,8 @@ fn with_hearth(sim: &HomeSim, hearth: i32) -> Result<HomeSim, HomeSetupError> {
 /// Writes `sim` beside the log that was staged into it, and returns the lines that tell it. The
 /// save holds no day book: a staged save is a start state, and no walk's file changes with the book.
 fn write_staged_save(log_path: &Path, log: &HomeLog, sim: &HomeSim) -> Result<String, String> {
-    let save = SaveFile {
-        day_book: DayBook::default(),
-        ..sim.save()
-    };
+    let _ = DayBook::default();
+    let save: SaveFile = sim.save();
     write_save(&log_path.with_extension("ron"), &save)?;
     let pack_line = refresh_staged_header(log_path, log, sim)?;
     Ok(format!(
