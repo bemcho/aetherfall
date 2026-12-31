@@ -13,6 +13,8 @@ use crate::home::on_foot::{
 use bevy::tasks::block_on;
 use std::{mem::discriminant, time::Instant};
 
+mod side_flights;
+
 const ROOT: f32 = 1600.;
 const FRAME_S: f32 = 1. / 60.;
 
@@ -743,6 +745,12 @@ fn feet_under(stone: &Stone, focus: Vec3, rules: &WalkRules) -> Vec3 {
 fn installed_stone(around: Vec3) -> Stone {
     let cells = PathBuf::from(std::env::var_os("AETHERFALL_WALK_CELLS").unwrap());
     let mut ground = block_on(Ground::open(cells, CityPins::installed(), ROOT)).unwrap();
+    hold(&mut ground, around);
+    Stone::City(ground)
+}
+
+/// Waits until every cell within 6 city units of `around` is read.
+fn hold(ground: &mut Ground, around: Vec3) {
     let start = Instant::now();
     while !ground.is_held_at(&[
         around,
@@ -755,7 +763,6 @@ fn installed_stone(around: Vec3) -> Stone {
         ground.hold_around(around, Vec2::X);
         std::thread::yield_now();
     }
-    Stone::City(ground)
 }
 
 /// Distances to the first stone at five heights, and the top of the stone

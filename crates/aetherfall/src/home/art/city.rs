@@ -147,12 +147,14 @@ struct FilePin<'a> {
 /// R25 pairs the opening house doors with the new rooms, restores the arcade paths and
 /// widens the two sides of the central stair. New walking cells enable the moving lift.
 /// Playground hinges, garden placements and the picking table follow the new geometry.
+/// R26 puts the great stair's railing on the side flights and the east flight, its hand rail
+/// one real metre over the steps. Streets, heights, water, maps and plants still match R25.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r25/city",
+    folder_in_data: "release-2c4e6706-r26/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5",
-        register_pin: "0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6",
+        placement_pin: "2ac59488d518bd82f20dd08f01f9365526daebb5a03e8fad4c1f6c0782ca5dc2",
+        register_pin: "5ce1b1703430da05a53089e0ef48ce9eccc5a45a2b37a3eae9ef4ce55dcef29c",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
