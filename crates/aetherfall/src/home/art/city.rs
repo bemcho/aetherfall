@@ -147,12 +147,18 @@ struct FilePin<'a> {
 /// R25 pairs the opening house doors with the new rooms, restores the arcade paths and
 /// widens the two sides of the central stair. New walking cells enable the moving lift.
 /// Playground hinges, garden placements and the picking table follow the new geometry.
+/// R26 puts the great stair's railing on the side flights and the east flight, its hand rail
+/// one real metre over the steps. At the two turns of the east flight it runs on level, 0.84 m over
+/// the step of who stands 0.4 m from it (owner, 31/12/2026: "keep the smooth rail"). The two
+/// railings outward from the great stair's lowest lanterns are gone (owner, the same day: "remove
+/// those railings").
+/// Streets, heights, water, maps and plants still match R25.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r25/city",
+    folder_in_data: "release-2c4e6706-r26/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5",
-        register_pin: "0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6",
+        placement_pin: "fdcb0515cca8bc6511c5d80acdf49ad6b00ff0681d64b8153f7a404efea2c3da",
+        register_pin: "c877ca97bf541e3e684057245fe6cee8dcc32324247322ef3b2e031c5cdcf29d",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

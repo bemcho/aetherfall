@@ -13,6 +13,8 @@ use crate::home::on_foot::{
 use bevy::tasks::block_on;
 use std::{mem::discriminant, time::Instant};
 
+mod side_flights;
+
 const ROOT: f32 = 1600.;
 const FRAME_S: f32 = 1. / 60.;
 
@@ -740,9 +742,19 @@ fn feet_under(stone: &Stone, focus: Vec3, rules: &WalkRules) -> Vec3 {
         .feet
 }
 
-fn installed_stone(around: Vec3) -> Stone {
+fn installed_ground() -> Ground {
     let cells = PathBuf::from(std::env::var_os("AETHERFALL_WALK_CELLS").unwrap());
-    let mut ground = block_on(Ground::open(cells, CityPins::installed(), ROOT)).unwrap();
+    block_on(Ground::open(cells, CityPins::installed(), ROOT)).unwrap()
+}
+
+fn installed_stone(around: Vec3) -> Stone {
+    let mut ground = installed_ground();
+    hold(&mut ground, around);
+    Stone::City(ground)
+}
+
+/// Waits until every cell within 6 city units of `around` is read.
+fn hold(ground: &mut Ground, around: Vec3) {
     let start = Instant::now();
     while !ground.is_held_at(&[
         around,
@@ -755,7 +767,6 @@ fn installed_stone(around: Vec3) -> Stone {
         ground.hold_around(around, Vec2::X);
         std::thread::yield_now();
     }
-    Stone::City(ground)
 }
 
 /// Distances to the first stone at five heights, and the top of the stone
@@ -783,6 +794,21 @@ fn print_the_stone_ahead(stone: &Stone, feet: Vec3, yaw: f32, rules: &WalkRules)
     println!("AHEAD yaw {:.0}: tops {tops:?}", yaw.to_degrees());
 }
 
+/// The first refusal of each kind, and how many there were of it.
+fn counted(notes: Vec<ClimbRefusal>) -> Vec<(ClimbRefusal, u32)> {
+    let mut kinds: Vec<(ClimbRefusal, u32)> = Vec::new();
+    for note in notes {
+        match kinds
+            .iter_mut()
+            .find(|(kind, _)| discriminant(kind) == discriminant(&note))
+        {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((note, 1)),
+        }
+    }
+    kinds
+}
+
 /// Ninety frames of the keys. Prints each kind of refusal once, with the
 /// value it had first and how often it came.
 fn try_keys(mut walker: Walker, keys: Keys, stone: &Stone, rules: &WalkRules) -> Tried {
@@ -799,16 +825,7 @@ fn try_keys(mut walker: Walker, keys: Keys, stone: &Stone, rules: &WalkRules) ->
             break;
         }
     }
-    let mut kinds: Vec<(ClimbRefusal, u32)> = Vec::new();
-    for note in take_refusals() {
-        match kinds
-            .iter_mut()
-            .find(|(kind, _)| discriminant(kind) == discriminant(&note))
-        {
-            Some((_, count)) => *count += 1,
-            None => kinds.push((note, 1)),
-        }
-    }
+    let kinds = counted(take_refusals());
     println!(
         "TRY yaw {:.0} {keys:?}: climbed {climbed}, refused {kinds:?}",
         yaw.to_degrees()
