@@ -3351,13 +3351,10 @@ mod tests {
         assert_eq!(begun(&mut start_on(&save, &scratch)), at_the_card);
     }
 
-    fn press_begin(app: &mut App) {
-        use crate::home::hud::PlaceholderBegin;
-
+    /// Presses Enter on the start card, whose default button is Begin.
+    fn begin_at_the_start_card(app: &mut App) {
         reach_tick(app, 1);
-        frames(app, 2);
-        let begin = the_one::<PlaceholderBegin>(app);
-        app.world_mut().trigger(Activate { entity: begin });
+        tap(app, KeyCode::Enter);
         reach_tick(app, 2);
     }
 
@@ -3374,10 +3371,23 @@ mod tests {
         assert_eq!(count::<EventCard>(app), 0);
     }
 
-    /// Plays on at the fastest speed, answering each event on its card, until "Close the Month"
-    /// waits.
+    /// Assigns what the open Bench panel has picked by itself.
+    fn assign_the_picks(app: &mut App) {
+        use crate::home::cards::{AssignButton, BenchPanelCard};
+
+        let assign = the_one::<AssignButton>(app);
+        app.world_mut().trigger(Activate { entity: assign });
+        frames(app, 3);
+        assert_eq!(count::<BenchPanelCard>(app), 0);
+    }
+
+    /// Plays on at the fastest speed until "Close the Month" waits. Each event is answered on its
+    /// card, and the Bench panel is assigned whenever it opens.
     fn play_to_the_closing_page(app: &mut App) {
-        use crate::home::{cards::CloseMonthButton, event_cards::EventCard};
+        use crate::home::{
+            cards::{BenchPanelCard, CloseMonthButton},
+            event_cards::EventCard,
+        };
 
         let month_days = game(app).sim.data().clock.month_days;
         let most_frames = dawn_of(month_days + 1) * FIXED_STEPS_PER_HOME_TICK;
@@ -3387,6 +3397,9 @@ mod tests {
             }
             if count::<EventCard>(app) == 1 {
                 answer_the_open_card(app);
+            }
+            if count::<BenchPanelCard>(app) == 1 {
+                assign_the_picks(app);
             }
             set_speed(app, HomeSpeed::Three);
             app.update();
@@ -3398,7 +3411,7 @@ mod tests {
     fn a_later_month_is_played_in_the_app_from_its_start_card_to_the_next_month() {
         let scratch = Scratch::new("home-later-month-played");
         let mut app = start_on(&closed_save(&scratch), &scratch);
-        press_begin(&mut app);
+        begin_at_the_start_card(&mut app);
         let second = game(&app).sim.setup().clone();
         let drawn = second.event_days.expect("a later Month keeps its days");
 
