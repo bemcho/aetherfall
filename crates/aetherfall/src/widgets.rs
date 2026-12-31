@@ -51,7 +51,7 @@ pub(crate) const CHIP_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(4.0)
 /// The `GlobalZIndex` of a Home modal: above every draggable window, so none can cover it.
 pub(crate) const MODAL_LAYER: i32 = 12;
 
-const DOCKET_TOP_PX: f32 = 92.0;
+pub(crate) const DOCKET_TOP_PX: f32 = 92.0;
 const GAP_PX: f32 = 8.0;
 const ANCHOR_GAP_PX: f32 = 4.0;
 

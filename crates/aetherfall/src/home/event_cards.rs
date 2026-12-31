@@ -362,7 +362,7 @@ fn keep_the_echo_line_clear(
         .filter_map(rect_if_seen)
         .map(|alert| alert.min.y)
         .fold(f32::INFINITY, f32::min);
-    let own_top = ECHO_TOP_PX + hint.map_or(0., |room| room.0);
+    let own_top = ECHO_TOP_PX + hint.map_or(0., |room| room.below_top_row_px);
     for (measured, centre, screen, mut node, mut visibility) in &mut lines {
         let foot = (screen.logical_size().y - ECHO_FOOT_PX).min(alerts_top - PANEL_MARGIN_PX);
         let top = clear_top(ui_rect(measured, centre), own_top..=foot, &in_the_way);

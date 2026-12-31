@@ -32,8 +32,9 @@ use crate::home::{
 };
 use crate::{
     tests::{Scratch, tap},
-    widgets::ui_fixtures::{
-        EDGE_TOLERANCE_PX, SCREEN, press_at, rect_on_screen, release, resize_view,
+    widgets::{
+        Draggable,
+        ui_fixtures::{EDGE_TOLERANCE_PX, SCREEN, press_at, rect_on_screen, release, resize_view},
     },
 };
 
@@ -423,6 +424,69 @@ fn the_news_row_stands_under_it_and_moves_up_when_it_is_off() {
 
     switch(&mut app, "off");
     assert_eq!(news(&mut app).min.y, BELOW_TOP_ROW_PX);
+}
+
+fn window_rect(app: &mut App, name: Draggable) -> Rect {
+    let world = app.world_mut();
+    let mut windows = world.query::<(Entity, &Draggable)>();
+    let (window, _) = windows
+        .iter(world)
+        .find(|&(_, &window)| window == name)
+        .expect("the window stands");
+    rect_on_screen(app, window)
+}
+
+fn clock_rect(app: &mut App) -> Rect {
+    let world = app.world_mut();
+    let clock = world
+        .query_filtered::<Entity, With<ClockPanel>>()
+        .single(world)
+        .unwrap();
+    rect_on_screen(app, clock)
+}
+
+const EDGE_PANELS: [Draggable; 3] = [Draggable("aether"), Draggable("board"), Draggable("docket")];
+
+#[test]
+fn in_a_compact_view_it_stands_right_under_the_clock_and_covers_no_panel() {
+    let scratch = Scratch::new("hint-compact");
+    let (mut app, screen) = table(&scratch);
+    paused_in(&mut app, staged_save("board_day8"));
+    resize_view(&mut app, screen, LOW_SCREEN, 1.);
+    settle(&mut app);
+
+    let (entity, _) = line(&mut app).unwrap();
+    let hint = rect_on_screen(&app, entity);
+    let clock = clock_rect(&mut app);
+    assert!(
+        (0. ..=3.).contains(&(hint.min.y - clock.max.y)),
+        "{hint:?} {clock:?}"
+    );
+    let with_it = EDGE_PANELS.map(|name| window_rect(&mut app, name));
+    for (name, panel) in EDGE_PANELS.iter().zip(&with_it) {
+        assert!(
+            hint.intersect(*panel).is_empty(),
+            "{name:?} {panel:?} {hint:?}"
+        );
+    }
+
+    switch(&mut app, "off");
+    for (name, lower) in EDGE_PANELS.into_iter().zip(with_it) {
+        let without_it = window_rect(&mut app, name);
+        assert_eq!(lower.min.y - without_it.min.y, hint.height() + GAP_PX);
+    }
+}
+
+#[test]
+fn in_a_wide_view_the_panels_at_the_edges_keep_their_places() {
+    let scratch = Scratch::new("hint-wide");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, staged_save("board_day8"));
+    let with_it = EDGE_PANELS.map(|name| window_rect(&mut app, name));
+
+    switch(&mut app, "off");
+
+    assert_eq!(EDGE_PANELS.map(|name| window_rect(&mut app, name)), with_it);
 }
 
 /// The longest work with its warning, in one line of the smallest window.

@@ -254,7 +254,7 @@ impl Screen<'_, '_> {
     fn view(&self) -> Option<View> {
         let window = self.windows.single().ok()?;
         let scale = self.scale.as_ref().map_or(1., |scale| scale.0);
-        let hint = self.hint.as_ref().map_or(0., |room| room.0);
+        let hint = self.hint.as_ref().map_or(0., |room| room.below_top_row_px);
         Some(View {
             size: window.size() / scale,
             hint_foot_px: BELOW_TOP_ROW_PX + hint,

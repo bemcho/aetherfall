@@ -30,12 +30,14 @@ use self::{
 use super::{
     BELOW_TOP_ROW_PX, HomeMode, HomeScene, HomeSystems,
     driver::{HomeGame, HomeLook, HomeReplay, replaying},
+    hud::{ClockButtons, ClockPanel, height_px},
     next_step_words::{HintWords, hint_words},
     text::HomeText,
     ui_toggle::{HomeWindows, home_ui_shown},
 };
 use crate::{
     Action,
+    frame_rate::BELOW_READOUT_PX,
     pause::pause_closed,
     ui_feedback::Interactive,
     ui_theme::{ACTION_GAP_PX, FOCUS_RING_PX, UiFont, UiTheme},
@@ -44,8 +46,11 @@ use crate::{
 
 pub(super) use self::setting::add_row;
 
-/// The clock's panel ends two pixels above.
-const TOP_PX: f32 = BELOW_TOP_ROW_PX + 2.0;
+/// Over the line, to the clock's panel, and under it.
+const GAP_PX: f32 = 2.0;
+const TOP_PX: f32 = BELOW_TOP_ROW_PX + GAP_PX;
+/// Right under the low clock of a compact view, where the purse and the board stand without a line.
+const COMPACT_TOP_PX: f32 = BELOW_READOUT_PX;
 /// As much as a window 720 wide has between its margins. A longer hint takes a second line.
 const MAX_WIDTH_PX: f32 = 704.0;
 const PADDING: UiRect = UiRect::axes(px(11.0), px(4.0));
@@ -84,9 +89,28 @@ impl Moment {
     }
 }
 
-/// The room that the line takes under the top row, none while there is no line.
-#[derive(Resource, Default, Clone, Copy, PartialEq)]
-pub(super) struct HintRoom(pub(super) f32);
+/// How far the line moves its neighbours down: not at all while there is no line.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
+pub(super) struct HintRoom {
+    /// For what hangs under the top row.
+    pub(super) below_top_row_px: f32,
+    /// For the purse, the board and the Docket, which only a compact view has under the line.
+    pub(super) above_panels_px: f32,
+}
+
+impl HintRoom {
+    fn of_a_line(top_px: f32, height_px: f32) -> Self {
+        let taken_px = height_px + GAP_PX;
+        Self {
+            below_top_row_px: (top_px + taken_px - BELOW_TOP_ROW_PX).max(0.),
+            above_panels_px: if top_px < BELOW_TOP_ROW_PX {
+                taken_px
+            } else {
+                0.
+            },
+        }
+    }
+}
 
 /// Hangs under the top row, this far down where there is no hint line, and lower by its room.
 #[derive(Component)]
@@ -116,7 +140,7 @@ pub(super) fn add_next_step_line(app: &mut App) {
                     .run_if(is_in_sight),
                 take_the_line_away.run_if(not(is_on)),
                 ring_the_line_under_the_pointer,
-                measure_the_line,
+                stand_under_the_clock,
                 hang_the_rest_lower,
             )
                 .chain()
@@ -248,19 +272,30 @@ fn ring_the_line_under_the_pointer(
     }
 }
 
-fn measure_the_line(lines: Query<&ComputedNode, With<NextStepLine>>, mut room: ResMut<HintRoom>) {
-    let height = |line: &ComputedNode| (line.size().y * line.inverse_scale_factor()).ceil();
-    let taken = lines
-        .iter()
-        .map(height)
-        .find(|&height| height > 0.)
-        .map_or(0., |height| height + 2. * (TOP_PX - BELOW_TOP_ROW_PX));
-    room.set_if_neq(HintRoom(taken));
+fn stand_under_the_clock(
+    clocks: Query<&ClockButtons, With<ClockPanel>>,
+    mut lines: Query<(&mut Node, &ComputedNode), With<NextStepLine>>,
+    mut room: ResMut<HintRoom>,
+) {
+    let top_px = match clocks.single() {
+        Ok(ClockButtons::Compact) => COMPACT_TOP_PX,
+        _ => TOP_PX,
+    };
+    let mut taken = HintRoom::default();
+    for (mut node, measured) in &mut lines {
+        if node.top != px(top_px) {
+            node.top = px(top_px);
+        }
+        if !measured.is_empty() {
+            taken = HintRoom::of_a_line(top_px, height_px(measured));
+        }
+    }
+    room.set_if_neq(taken);
 }
 
 fn hang_the_rest_lower(room: Res<HintRoom>, mut hanging: Query<(&BelowTheHint, &mut Node)>) {
     for (place, mut node) in &mut hanging {
-        let top = px(place.0 + room.0);
+        let top = px(place.0 + room.below_top_row_px);
         if node.top != top {
             node.top = top;
         }
