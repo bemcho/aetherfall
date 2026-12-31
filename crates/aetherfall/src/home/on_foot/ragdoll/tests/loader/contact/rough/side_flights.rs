@@ -222,7 +222,6 @@ fn the_surveyor_walks_up_and_down_beside_the_side_railings() {
 }
 
 /// How one try to get over the railing went.
-#[derive(Debug)]
 struct Crossing {
     /// The highest the feet came over their start, in real metres.
     rose_m: f32,
@@ -231,6 +230,16 @@ struct Crossing {
     /// The end over the start, in real metres.
     ends_m: f32,
     posture: Posture,
+}
+
+impl std::fmt::Display for Crossing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:.2} m behind, rose {:.2} m, ends {:+.2} m, {:?}",
+            self.behind_m, self.rose_m, self.ends_m, self.posture
+        )
+    }
 }
 
 #[test]
@@ -259,7 +268,7 @@ fn shares_held_back(stairs: &mut OnTheStairs, rail: &Rail, keys: Keys, beside: f
         let start = stairs.standing_at(rail.place(share, beside), -rail.steps);
         let crossing = cross(stairs, start, keys, rail);
         let name = rail.name;
-        println!("OVER {name} {share} {keys:?}: {crossing:?}");
+        println!("OVER {name} {share} {keys:?}: {crossing}");
         let hangs = matches!(crossing.posture, Posture::Climbing(_));
         assert_eq!(hangs, (name, share) == HANGS, "{name} {share}");
         assert!(hangs || crossing.posture == Posture::Standing);
