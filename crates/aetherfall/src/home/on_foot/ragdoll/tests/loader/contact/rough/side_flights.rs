@@ -363,21 +363,23 @@ fn space_takes_the_surveyor_back_up_from_the_bed_by_the_lanterns() {
     let rules = WalkRules::trial();
     let mut stone = Stone::City(installed_ground());
     for east in BY_THE_LANTERNS {
-        let edge = rail(
-            "the edge of the paving",
-            [east - 1., 1., 259.54],
-            [east + 1., 1., 259.54],
-            Vec2::NEG_Y,
-        );
-        for (keys, beside) in [
-            (Keys::Space, BESIDE),
-            (Keys::SpaceWhileWalking, BESIDE),
-            (Keys::SpaceAtARun, 3.),
-        ] {
-            let place = edge.place(0.5, beside);
-            let start = by_the_lanterns(surveyor, &mut stone, [east, place.z], Vec2::Y, &rules);
-            let crossing = cross(start, keys, &edge, &mut stone, &rules);
-            println!("BED {east} {keys:?}: {crossing}");
+        for (keys, from) in [(Keys::SpaceWhileWalking, 257.8), (Keys::SpaceAtARun, 256.6)] {
+            let start = by_the_lanterns(surveyor, &mut stone, [east, from], Vec2::Y, &rules);
+            let mut walker = start;
+            for frame in 0..240 {
+                let steering = keys.at(frame);
+                let stone = with_the_stone_at(&mut stone, walker.feet);
+                walker.follow_keys(steering, start.facing, stone, &rules);
+                let way = walker.pace(steering, start.facing, ANY_VELOCITY, &rules, FRAME_S);
+                walker.step(stone, way, &rules, FRAME_S);
+                walker.settle(FRAME_S);
+            }
+            println!(
+                "BED {east} {keys:?}: south {:.2}, {:+.2} m, {:?}",
+                walker.feet.z,
+                rules.scale.real(walker.feet.y - start.feet.y),
+                walker.posture
+            );
         }
     }
 }
