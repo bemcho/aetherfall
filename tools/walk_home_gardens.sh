@@ -946,11 +946,15 @@ R22_SELECTIONS = {
     "Balanced": (65192, 212, 120, 554),
     "High": (104308, 212, 120, 927),
 }
+# The 29 relocated plants in R25 leave one fewer complete distant group
+# at Compact. The other three budgets retain their previous counts.
+R25_SELECTIONS = {**R22_SELECTIONS, "Compact": (26077, 212, 29, 342)}
 
 
 def check_measured_selection(run, profile, digest, actual):
     if digest in (R22_LAYOUT, R23_LAYOUT, R24_LAYOUT, R25_LAYOUT):
-        if actual != R22_SELECTIONS[profile]:
+        selections = R25_SELECTIONS if digest == R25_LAYOUT else R22_SELECTIONS
+        if actual != selections[profile]:
             fail(f"run {run} does not match the measured R22 through R25 selection for {profile}")
         return
     if digest != R13_LAYOUT and digest not in R15_GARDEN_LAYOUTS:
