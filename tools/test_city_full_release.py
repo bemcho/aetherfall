@@ -2290,12 +2290,12 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r26.name, "2c4e6706-r26-ktx2")
         self.assertIs(release.COMPRESSED[r26.name], r26)
         self.assertEqual(r26.pins, dict(r25.pins) | {
-            release.PLACEMENT: "2ac59488d518bd82f20dd08f01f9365526daebb5a03e8fad4c1f6c0782ca5dc2",
+            release.PLACEMENT: "c3ab3fbd5a3d8616e6203e5112ba58cab48295caaf5288fa3408a79ae078e097",
         })
-        own = {"register": "5ce1b1703430da05a53089e0ef48ce9eccc5a45a2b37a3eae9ef4ce55dcef29c",
-               "register_size": 170821,
+        own = {"register": "821c2d0e188609548fdb62d14f3cfab0f12df48f501cdd79e4548c8286b23003",
+               "register_size": 170820,
                "distance_bounds": "213835249cd4d9454196efe54f5a5b5e86046803832f7ee6947227e13e3457a7",
-               "sums": "6ed6adf234649721e325d2264c770c21e304ea528a0be2f5e4c87f2451b939ae"}
+               "sums": "cfa682a62241be6eff70d57c27a7bdd4a3aae94f0f072b17875f1358d9894192"}
         for field, pin in own.items():
             with self.subTest(field=field):
                 self.assertEqual(getattr(r26, field), pin)
@@ -4888,6 +4888,17 @@ class PiecesWithLevels(PieceRules, PiecesCity):
                           "side-rails": {"bay": 40, "end": 14},
                           "great-doors": {"great-door": 76, "city-lamp-wall": 76}})
 
+    def test_the_great_stair_has_the_railing_of_one_city(self):
+        """The side passages open first, then the two railings by the lowest lanterns go."""
+        rails = self.real_kinds["stair-rails"]
+        for posts, spans in ((124, 109), (116, 103), (110, 99)):
+            release.require_counts({"post": posts, "bars": spans, "rail": spans}, rails, "the rail")
+        for posts, spans in ((116, 99), (110, 103), (113, 101), (109, 99), (110, 98)):
+            with self.subTest(posts=posts, spans=spans), \
+                    self.assertRaisesRegex(ValueError, "times piece of the stairs' rails"):
+                release.require_counts({"post": posts, "bars": spans, "rail": spans}, rails,
+                                       "the rail")
+
     def test_the_side_stairs_have_the_railing_of_one_city(self):
         """R25 has it on the landings, R26 on the flights too. No city has the bays of one and the
         end posts of the other."""
@@ -6298,9 +6309,9 @@ class InstalledR26Ktx2(SealedCompressedRelease, unittest.TestCase):
 
     def test_the_gardens_greenhouse_and_walking_ground_match_the_side_railings(self):
         for folder, expected in (
-            ("gardens", "e4200382dfd84d9970efd2a68dd40acc113e54953c3a94744fd35318b83f11d4"),
-            ("greenhouse", "8ac6aff76f44c9108e307047073c5211a6d3a6484561442003999846f6760b83"),
-            ("walk", "550a43cf5eb36cc1b165ac9b701950800ae34703aac92ceeb26ee6a691d36bd4"),
+            ("gardens", "f5e06be020765cea34ce939f525166994c802e2a4ee3dd73999f408c333ddc58"),
+            ("greenhouse", "09702e6b286d175d5c820d480947c0a8f77237808c2e2337daa557c56921f03c"),
+            ("walk", "87e726cd68727676b9fd07e2f9a21576e091379e9ea5a40b492b80e0029048d7"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()

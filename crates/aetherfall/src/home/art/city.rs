@@ -149,14 +149,15 @@ struct FilePin<'a> {
 /// Playground hinges, garden placements and the picking table follow the new geometry.
 /// R26 puts the great stair's railing on the side flights and the east flight, its hand rail
 /// one real metre over the steps. At the two turns of the east flight it runs on level and is
-/// 0.84 m over the step (owner, 31/12/2026: "keep the smooth rail"). Streets, heights, water, maps
-/// and plants still match R25.
+/// 0.84 m over the step (owner, 31/12/2026: "keep the smooth rail"). The two railings outward from
+/// the great stair's lowest lanterns are gone (owner, the same day: "remove those railings").
+/// Streets, heights, water, maps and plants still match R25.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
     folder_in_data: "release-2c4e6706-r26/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "2ac59488d518bd82f20dd08f01f9365526daebb5a03e8fad4c1f6c0782ca5dc2",
-        register_pin: "5ce1b1703430da05a53089e0ef48ce9eccc5a45a2b37a3eae9ef4ce55dcef29c",
+        placement_pin: "c3ab3fbd5a3d8616e6203e5112ba58cab48295caaf5288fa3408a79ae078e097",
+        register_pin: "821c2d0e188609548fdb62d14f3cfab0f12df48f501cdd79e4548c8286b23003",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

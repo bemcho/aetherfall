@@ -72,7 +72,7 @@ const FROM_THE_END: f32 = 1.3;
 /// and 10-1 and 0.75 real metres behind east 64-3. Between east 62-4 and 63-3 lies a slot 1.1 real
 /// metres wide and up to 5.8 real metres deep.
 #[rustfmt::skip]
-const HELD_BACK: [(&str, &[f32], &[f32]); 25] = [
+const HELD_BACK: [(&str, &[f32], &[f32]); 26] = [
     ("1-1", &[0.25, 0.5], &[0.25, 0.5]),
     ("3-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
     ("4-0", &[], &[0.5]),
@@ -93,6 +93,7 @@ const HELD_BACK: [(&str, &[f32], &[f32]); 25] = [
     ("46-1", &[0.25], &[0.25]),
     ("east 62-0", &[0.25], &[0.75]),
     ("east 62-4", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
+    ("east 63-0", &[0.75], &[0.5, 0.75]),
     ("east 63-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
     ("east 63-6", &[], &[0.5]),
     ("east 64-0", &[0.25], &[0.5, 0.75]),
@@ -307,5 +308,36 @@ fn cross(
         ends_m: rules.scale.real(walker.feet.y - start.y),
         posture: walker.posture,
         hung,
+    }
+}
+
+/// Where the two railings outward from the lowest lanterns stood, at south 272.65, until R26.
+const BY_THE_LANTERNS: [f32; 8] = [-16.5, -15.2, -13.6, -12.2, 16.2, 18.6, 20.7, 22.5];
+
+#[test]
+#[ignore = "opens the private R26 cells and the surveyor"]
+fn the_surveyor_walks_through_where_the_lantern_railings_stood() {
+    let (app, _file) = loaded(Source::Tidewarden);
+    let surveyor = app.world().resource::<OnFoot>().walker;
+    let rules = WalkRules::trial();
+    let mut stone = Stone::City(installed_ground());
+    for east in BY_THE_LANTERNS {
+        for rate in [20_u16, 60, 144] {
+            for (from, to) in [(276., 262.), (262., 276.), (264., 254.), (254., 264.)] {
+                let [start, end] = [from, to].map(|south| Vec3::new(east, ROOT + 2., south));
+                let heading = (end - start).xz().normalize();
+                let start = Walker {
+                    feet: feet_under(with_the_stone_at(&mut stone, start), start, &rules),
+                    facing: yaw_of(heading),
+                    ..surveyor
+                };
+                let last = walk_past(start, &mut stone, end, rate, &rules);
+                println!(
+                    "LANTERN {east} {from}->{to} {rate} Hz: south {:.2}, {:+.2} m",
+                    last.z,
+                    rules.scale.real(last.y - start.feet.y)
+                );
+            }
+        }
     }
 }

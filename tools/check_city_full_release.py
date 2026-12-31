@@ -1488,8 +1488,10 @@ STEP_COUNTS_TO_R12 = {"walked": 15}
 DOOR_COUNTS = {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}
 DOOR_COUNTS_TO_R12 = {"great-door": 76, "city-lamp-wall": 76}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
-# The two side passages lose four posts and three spans each.
+# The two side passages lose four posts and three spans each. In R26 the two railings outward from
+# the lowest lanterns go as well, three posts and two spans each.
 OPEN_RAIL_COUNTS = {"post": 116, "bars": 103, "rail": 103}
+FREE_LANTERN_RAIL_COUNTS = {"post": 110, "bars": 99, "rail": 99}
 # A bay is the bars and the rail with the post before them, an end the last post of a run. Where
 # runs meet, one post serves both. R26 has them on the landings and the flights. The cities from
 # R13 to R25 have them on the 14 landings and in the 4 bays of the forecourt alone: their flights
@@ -1621,7 +1623,7 @@ def require_own_places(stands, kind):
 
 def require_counts(found, kind, name):
     """As many pieces of each kind as the newest city has, or as the cities before had."""
-    if kind.counts == RAIL_COUNTS and dict(found) == OPEN_RAIL_COUNTS:
+    if kind.counts == RAIL_COUNTS and dict(found) in (OPEN_RAIL_COUNTS, FREE_LANTERN_RAIL_COUNTS):
         return
     for shape in kind.counts:
         counts = kind.counts_of(shape)
@@ -3182,17 +3184,17 @@ R25_KTX2 = R24_KTX2._replace(
     sums="3554a6e0d5d90f1ff7dce4699083c8dd1580b56c11505dfb4691e57e090a863f")
 # R26 has the railing one real metre over the steps on the side flights and the east flight. At the
 # two turns of the east flight it runs on level, 0.84 m over the step (owner, 31/12/2026: "keep the
-# smooth rail").
+# smooth rail"). The two railings outward from the great stair's lowest lanterns are gone.
 R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({
         **R25_KTX2.pins,
-        PLACEMENT: "2ac59488d518bd82f20dd08f01f9365526daebb5a03e8fad4c1f6c0782ca5dc2",
+        PLACEMENT: "c3ab3fbd5a3d8616e6203e5112ba58cab48295caaf5288fa3408a79ae078e097",
     }),
-    register="5ce1b1703430da05a53089e0ef48ce9eccc5a45a2b37a3eae9ef4ce55dcef29c",
-    register_size=170821,
+    register="821c2d0e188609548fdb62d14f3cfab0f12df48f501cdd79e4548c8286b23003",
+    register_size=170820,
     distance_bounds="213835249cd4d9454196efe54f5a5b5e86046803832f7ee6947227e13e3457a7",
-    sums="6ed6adf234649721e325d2264c770c21e304ea528a0be2f5e4c87f2451b939ae")
+    sums="cfa682a62241be6eff70d57c27a7bdd4a3aae94f0f072b17875f1358d9894192")
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R26_KTX2
 COMPRESSED = MappingProxyType(
