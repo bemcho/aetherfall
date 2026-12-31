@@ -3368,24 +3368,23 @@ mod tests {
         let choice = open.iter(world).next().expect("a choice to take");
         world.trigger(Activate { entity: choice });
         frames(app, 3);
-        let game = game(app);
-        let told = format!("{:?} {:?} {:?}", game.speed, game.outbox, game.log.commands.last());
-        let prompts = format!("{:?} {:?}", game.sim.ledger().prompts, game.sim.events());
-        assert_eq!(count::<EventCard>(app), 0, "{told} {prompts}");
+        assert_eq!(count::<EventCard>(app), 0, "the event card stays open");
     }
 
-    /// Assigns what the open Bench panel has picked by itself.
-    fn assign_the_picks(app: &mut App) {
-        use crate::home::cards::{AssignButton, BenchPanelCard};
+    /// Escape leaves the Benches as they are.
+    fn leave_the_bench_panel(app: &mut App) {
+        use crate::home::cards::BenchPanelCard;
 
-        let assign = the_one::<AssignButton>(app);
-        app.world_mut().trigger(Activate { entity: assign });
-        frames(app, 3);
-        assert_eq!(count::<BenchPanelCard>(app), 0);
+        tap(app, KeyCode::Escape);
+        assert_eq!(
+            count::<BenchPanelCard>(app),
+            0,
+            "the Bench panel stays open"
+        );
     }
 
     /// Plays on at the fastest speed until "Close the Month" waits. Each event is answered on its
-    /// card, and the Bench panel is assigned whenever it opens.
+    /// card, and the Bench panel is closed whenever it opens.
     fn play_to_the_closing_page(app: &mut App) {
         use crate::home::{
             cards::{BenchPanelCard, CloseMonthButton},
@@ -3402,7 +3401,7 @@ mod tests {
                 answer_the_open_card(app);
             }
             if count::<BenchPanelCard>(app) == 1 {
-                assign_the_picks(app);
+                leave_the_bench_panel(app);
             }
             set_speed(app, HomeSpeed::Three);
             app.update();
