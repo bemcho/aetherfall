@@ -135,7 +135,7 @@ mod tests {
 
     use af_home::{
         day_book::DayBook,
-        save::{read_save, write_save},
+        save::{SaveFile, read_save, write_save},
     };
 
     use super::{fixtures::*, *};
