@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs>
+<linearGradient id="slate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34455a"/><stop offset="1" stop-color="#121a24"/></linearGradient>
+<linearGradient id="brass" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe6a3"/><stop offset=".45" stop-color="#d6a546"/><stop offset="1" stop-color="#8a5d1f"/></linearGradient>
+<linearGradient id="teal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5fd6cf"/><stop offset="1" stop-color="#17616b"/></linearGradient>
+</defs><rect x="16" y="16" width="480" height="480" rx="108" fill="url(#slate)" stroke="url(#brass)" stroke-width="22"/><circle cx="256" cy="256" r="168" fill="none" stroke="url(#brass)" stroke-width="24"/>
+<path d="M256 60 L298 214 L452 256 L298 298 L256 452 L214 298 L60 256 L214 214Z" fill="url(#brass)"/>
+<path d="M256 60 L256 256 L214 214Z M452 256 L256 256 L298 214Z M256 452 L256 256 L298 298Z M60 256 L256 256 L214 298Z" fill="#7a5019" opacity=".55"/>
+<circle cx="256" cy="256" r="44" fill="url(#teal)" stroke="#121a24" stroke-width="12"/></svg>

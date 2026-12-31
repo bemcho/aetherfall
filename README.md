@@ -45,6 +45,17 @@ and build leftovers. Enter means no. Saves and settings are never touched.
 If anything stops, run it again: it goes on where it was. To update, run `git pull`
 in the game's folder and then `sh install.sh`.
 
+**To play again later**, start the game that is already built. Nothing is compiled or
+downloaded. Options of the game can follow, for example `sh aether.sh --rock-city`.
+
+| macOS and Linux | Windows PowerShell |
+|---|---|
+| `sh aether.sh` | `powershell -ExecutionPolicy Bypass -File aether.ps1` |
+
+On Linux the installer also puts Aetherfall into the menu of applications, as
+`~/.local/share/applications/aetherfall.desktop`. The taskbar takes the game's icon from
+there. Each installation writes that file anew. Delete it to take the game out of the menu.
+
 `--yes` installs missing tools without asking; the script still asks before it
 deletes. `--into FOLDER` says where to put the game, for example
 `curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh -s -- --into Games/aetherfall`.
