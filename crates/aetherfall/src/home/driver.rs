@@ -3368,7 +3368,10 @@ mod tests {
         let choice = open.iter(world).next().expect("a choice to take");
         world.trigger(Activate { entity: choice });
         frames(app, 3);
-        assert_eq!(count::<EventCard>(app), 0);
+        let game = game(app);
+        let told = format!("{:?} {:?} {:?}", game.speed, game.outbox, game.log.commands.last());
+        let prompts = format!("{:?} {:?}", game.sim.ledger().prompts, game.sim.events());
+        assert_eq!(count::<EventCard>(app), 0, "{told} {prompts}");
     }
 
     /// Assigns what the open Bench panel has picked by itself.
