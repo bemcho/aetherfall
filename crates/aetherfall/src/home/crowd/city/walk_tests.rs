@@ -5,6 +5,7 @@
 //! them.
 
 mod narrow_tests;
+mod waiting_bench_tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -462,6 +463,12 @@ fn installed_table() -> Option<TableLayout> {
 fn areas_on(table: &TableLayout) -> Vec<Area> {
     let room = ResidentRules::shipped().berth;
     city_areas(table, &room).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The people of every shipped area in the installed city, if there is one.
+fn shipped_life() -> Option<StreetLife> {
+    let (table, residents) = (installed_table()?, ResidentRules::shipped());
+    Some(StreetLife::on(&table, areas_on(&table), &residents).expect("people"))
 }
 
 /// The installed city's table and the ways of the square.

@@ -88,12 +88,6 @@ fn courts_life(table: &TableLayout, people: u16) -> StreetLife {
     life_on(table, &courts(people)).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// The people of every shipped area in the installed city, if there is one.
-fn shipped_life() -> Option<StreetLife> {
-    let (table, residents) = (installed_table()?, ResidentRules::shipped());
-    Some(StreetLife::on(&table, areas_on(&table), &residents).expect("people"))
-}
-
 fn is_on_the_narrow_way(at: Point) -> bool {
     at[0].abs() < 18.0
 }
