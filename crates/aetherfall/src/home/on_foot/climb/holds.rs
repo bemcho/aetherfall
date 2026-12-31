@@ -17,10 +17,6 @@ const FACE_DEPTH_M: f32 = 1.6;
 const SHIN_M: f32 = 0.3;
 /// How far below the lip the top may dip where the walker is to stand.
 const DIP_M: f32 = 0.20;
-/// A top is looked for from this far over the lip.
-const LOOK_OVER_M: f32 = 0.40;
-/// A top may rise this much behind the lip and still be climbed onto.
-const BEHIND_RISE_M: f32 = 0.35;
 /// Each boot's place beside the middle of the standing place.
 const BOOT_ASIDE_M: f32 = 0.14;
 /// The larger fitted sole extends 90 mm behind the ankle and 201 mm
@@ -29,6 +25,10 @@ const HEEL_M: f32 = 0.10;
 const TOE_AHEAD_M: f32 = 0.21;
 /// Standing places are tried this far apart, from the clip's own inward.
 const PLACE_STEP_M: f32 = 0.05;
+/// During the long pull the outside glove reaches 46 cm off centre
+/// on the fitted skins. The walking capsule is narrower.
+const HAND_ASIDE_M: f32 = 0.41;
+const HAND_RADIUS_M: f32 = 0.06;
 
 /// The point of one column's face nearest the body: the stone it must hang in
 /// front of. `column` is at the feet; nothing is looked at above `high_y` nor
@@ -56,12 +56,8 @@ pub(super) fn nearest_face(
         })
 }
 
-/// Where one palm rests: the first spot past the face, between the two
-/// heights, that a walker could stand on and that nothing covers. A spot
-/// that stands higher than any walkable slope would is another thing, such as
-/// a rail over a wall, and is held instead. Also how far past the face it
-/// lies, in real metres. `face` is at the column's feet, moved forward to the
-/// face plane.
+/// Probe for finger clearance independently of the walking slope. A palm
+/// can hook over a ridge where the surface falls away behind the face.
 pub(super) fn palm(
     stone: &Stone,
     face: Vec3,
@@ -69,26 +65,42 @@ pub(super) fn palm(
     (low_y, high_y): (f32, f32),
     side: f32,
     rules: &WalkRules,
+    fits: impl Fn(Vec3, f32) -> bool,
 ) -> Option<(Vec3, f32)> {
     let m = |v| rules.scale.metres(v);
-    let steepest = rules.limits().steepest_rad.cos();
     let mut sloped = None;
-    let holds = PALM_DEPTHS_M.into_iter().filter_map(|depth| {
+    let holds = PALM_DEPTHS_M.map(|depth| {
         let at = face + forward * m(depth);
         let (y, normal) = stone.floor(at.with_y(high_y), 0., high_y - low_y)?;
-        if normal.y < steepest {
+        // A fingertip approaching from above needs room for its pad.
+        // On a steep back bevel, curl over the exposed crest instead of
+        // asking the pad to rest flat against the slope.
+        let pad = m(0.01);
+        let mut centre = y + m(0.015);
+        if normal.y * (centre - y) < pad {
             sloped = Some(normal.y);
-            return None;
+            if normal.dot(forward) <= 0. {
+                return None;
+            }
+            let rim = face + forward * m(0.005);
+            let (crest, _) = stone.floor(rim.with_y(high_y), 0., high_y - low_y)?;
+            if crest <= y || crest - y > m(FIRST_PALM_M) {
+                return None;
+            }
+            centre = crest + pad;
         }
-        // A floor found from inside the stone, or under a lid, holds no hand.
         let above = at.with_y(high_y + m(0.03));
-        let open = stone.ball_way(above, at.with_y(y + m(0.015)), m(0.01)) >= 1.;
-        open.then_some((at.with_y(y), depth))
+        let clear = stone.ball_way(above, at.with_y(centre), pad) >= 1.;
+        clear.then_some((at.with_y(y), depth))
     });
-    let slope = rules.limits().steepest_rad.tan();
-    holds
+    let first = holds
+        .iter()
+        .flatten()
+        .copied()
         .reduce(|held, next| {
-            let another = next.0.y - held.0.y > m((next.1 - held.1).abs()) * slope;
+            // Prefer a distinct higher ledge, retaining the first patch
+            // of a continuous slope within the palm.
+            let another = next.0.y - held.0.y > m((next.1 - held.1).abs());
             if another { next } else { held }
         })
         .or_else(|| {
@@ -96,7 +108,27 @@ pub(super) fn palm(
                 Some(normal_y) => Refusal::SlopedTop { normal_y },
                 None => Refusal::NoPalmTop { side },
             })
-        })
+        })?;
+    // At an outside corner the far side of the glove may be over air.
+    // Try farther in on this same shelf before moving the hand sideways.
+    if fits(first.0, first.1) {
+        return Some(first);
+    }
+    let deeper = holds.into_iter().flatten().find(|&(at, depth)| {
+        depth > first.1 && (at.y - first.0.y).abs() <= m(FIT_M) && fits(at, depth)
+    });
+    // A partial contact still tells the lateral search which way to move.
+    Some(deeper.unwrap_or(first))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pull {
+    Stride,
+    /// Plant directly on a supported sill, without the last stride.
+    Sill,
+    /// Full crossing, with the obstructed arms tucked in. Same order as
+    /// the palms, positive lateral first.
+    Tucked([bool; 2]),
 }
 
 /// Where the walker goes once the arms have it: `exit` is over the standing
@@ -104,7 +136,7 @@ pub(super) fn palm(
 pub(super) struct Finish {
     pub(super) exit: Vec3,
     pub(super) landing: Vec3,
-    pub(super) compact: bool,
+    pub(super) pull: Pull,
 }
 
 /// The standing place past the lip at `edge`, found on the real surface: the
@@ -126,13 +158,45 @@ pub(super) fn finish(
     } else {
         (clip_spot, deepest_drop_m(rules))
     };
-    standing_place(stone, edge, forward, (past, down), rules)
-        .or_else(|| close_finish(stone, edge, forward, rules))
+    let Some(mut long) = standing_place(stone, edge, forward, (past, down), rules) else {
+        return close_finish(stone, edge, forward, clip_spot, rules);
+    };
+    // A jamb can snag the last swing even though the body fits. Start
+    // before the lip, in case the facing projects beyond the stone.
+    let m = |v| rules.scale.metres(v);
+    let side = Vec3::Y.cross(forward);
+    let back = rules.body().radius_m;
+    let clearance = [HAND_ASIDE_M, -HAND_ASIDE_M].map(|aside| {
+        let hand = edge + side * m(aside) + Vec3::Y * m(0.9);
+        let from = hand - forward * back;
+        let to = hand + forward * m(past);
+        let way = stone.ball_way(from, to, m(HAND_RADIUS_M));
+        if way >= 1. {
+            return past;
+        }
+        rules.scale.real((m(past) + back) * way - back) - HAND_RADIUS_M
+    });
+    let room = clearance[0].min(clearance[1]);
+    if room < past {
+        // The hand sweep only chooses how to pull. Even a flush side wall
+        // can leave room to plant both boots. A rail may have no such top.
+        if let Some(short) = close_finish(stone, edge, forward, room.max(PLACE_STEP_M), rules) {
+            return Some(short);
+        }
+        long.pull = Pull::Tucked(clearance.map(|space| space < past));
+    }
+    Some(long)
 }
 
 /// When the last stride runs into a wall, try a short pull. The heels
 /// can project over the near lip, but both ankles and toes must be on rock.
-fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> Option<Finish> {
+fn close_finish(
+    stone: &Stone,
+    edge: Vec3,
+    forward: Vec3,
+    room_m: f32,
+    rules: &WalkRules,
+) -> Option<Finish> {
     let m = |v| rules.scale.metres(v);
     let body = rules.body();
     let stand = rules.limits();
@@ -148,7 +212,7 @@ fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> 
         }
         let mut finish = standing_place(stone, edge, forward, (past, DIP_M), rules)?;
         let at = finish.landing;
-        finish.compact = true;
+        finish.pull = Pull::Sill;
         (stone.is_clear(at, body)
             && !stone.step(at, Vec2::ZERO, body, stand).blocked
             && !stone.is_in_deep_water(at, stand))
@@ -159,6 +223,7 @@ fn close_finish(stone: &Stone, edge: Vec3, forward: Vec3, rules: &WalkRules) -> 
         .rev()
         .map(|n| f32::from(n) * PLACE_STEP_M)
         .chain([0.04, 0.03, 0.02])
+        .filter(|&past| past <= room_m)
         .find_map(fits)
 }
 
@@ -190,7 +255,7 @@ fn supports_boots(stone: &Stone, at: Vec3, forward: Vec3, heel: f32, rules: &Wal
 /// beyond the lip. The palms can be lower than the far end of a pitched top.
 fn crest_height(stone: &Stone, edge: Vec3, forward: Vec3, past: f32, rules: &WalkRules) -> f32 {
     let m = |v| rules.scale.metres(v);
-    let high = edge + Vec3::Y * m(LOOK_OVER_M);
+    let high = edge + Vec3::Y * m(rules.climb.auto_step_m);
     let side = Vec3::Y.cross(forward);
     let looks = (past / PROBE_M).ceil() as u16;
     (0..=looks)
@@ -198,7 +263,9 @@ fn crest_height(stone: &Stone, edge: Vec3, forward: Vec3, past: f32, rules: &Wal
         .filter_map(|(n, aside)| {
             let along = m(past * f32::from(n) / f32::from(looks));
             let at = high + forward * along + side * m(aside);
-            stone.floor(at, 0., m(LOOK_OVER_M)).map(|(y, _)| y)
+            stone
+                .floor(at, 0., m(rules.climb.auto_step_m))
+                .map(|(y, _)| y)
         })
         .fold(edge.y, f32::max)
 }
@@ -216,17 +283,31 @@ fn standing_place(
     let steepest = rules.limits().steepest_rad.cos();
     let far = edge + forward * m(past);
     let (floor, normal) = stone
-        .floor(far + Vec3::Y * m(LOOK_OVER_M), 0., m(LOOK_OVER_M) + m(down))
+        .floor(
+            far + Vec3::Y * m(rules.climb.auto_step_m),
+            0.,
+            m(rules.climb.auto_step_m) + m(down),
+        )
         .or_else(|| refuse(|| Refusal::NoFloorPastTheLip))?;
     if normal.y < steepest {
         return refuse(|| Refusal::SteepExit { normal_y: normal.y });
     }
     let side = Vec3::Y.cross(forward);
     let crest = crest_height(stone, edge, forward, past, rules);
-    if crest - edge.y > m(BEHIND_RISE_M) {
-        return refuse(|| Refusal::TallerPastTheLip {
-            by_m: rules.scale.real(crest - edge.y),
-        });
+    if crest - edge.y > rules.limits().up_m {
+        // An uninterrupted ramp can rise farther than one step. Require
+        // the walking capsule to follow it from the lip to the landing.
+        // A second wall, a gap or an overhang cannot supply that support.
+        let route = stone.step(edge, (far - edge).xz(), rules.body(), rules.limits());
+        if route.blocked
+            || route.feet.xz().distance(far.xz()) > m(FIT_M)
+            || (route.feet.y - floor).abs() > rules.limits().down_m
+            || !supports_boots(stone, far.with_y(floor), forward, -HEEL_M, rules)
+        {
+            return refuse(|| Refusal::TallerPastTheLip {
+                by_m: rules.scale.real(crest - edge.y),
+            });
+        }
     }
     // On an uphill top the round foot touches ahead of its centre.
     // As in gt_collision's slope rest, the centre must be one radius
@@ -264,15 +345,17 @@ fn standing_place(
     Some(Finish {
         exit,
         landing,
-        compact: false,
+        pull: Pull::Stride,
     })
 }
 
 /// Whether there is a floor `past` the lip, no lower than a dip under it.
 fn has_floor(stone: &Stone, edge: Vec3, forward: Vec3, past: f32, rules: &WalkRules) -> bool {
     let m = |v| rules.scale.metres(v);
-    let high = (edge + forward * m(past)).with_y(edge.y + m(LOOK_OVER_M));
-    stone.floor(high, 0., m(LOOK_OVER_M + DIP_M)).is_some()
+    let high = (edge + forward * m(past)).with_y(edge.y + m(rules.climb.auto_step_m));
+    stone
+        .floor(high, 0., m(rules.climb.auto_step_m + DIP_M))
+        .is_some()
 }
 
 /// A short coping can carry both soles even if the shoulders overhang.

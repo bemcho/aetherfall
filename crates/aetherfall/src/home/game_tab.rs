@@ -180,8 +180,28 @@ mod tests {
                 "Clouds over the city",
                 "Fine stone grain",
                 "Lantern light",
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                "Climbing",
             ]
         );
+    }
+
+    #[test]
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    fn climbing_starts_automatic_and_remembers_manual_after_restart() {
+        let scratch = Scratch::new("climbing-choice");
+        let mut app = live_home_app(&scratch, |_| {});
+        open_the_tab_with(&mut app, "Climbing");
+        assert_eq!(value_of(&mut app, "Climbing"), "Automatic");
+        app.world_mut().write_message(gt_settings::SetGameValue {
+            key: "climbing".into(),
+            value: "manual".into(),
+        });
+        app.update();
+        drop(app);
+        let mut again = live_home_app(&scratch, |_| {});
+        open_the_tab_with(&mut again, "Climbing");
+        assert_eq!(value_of(&mut again, "Climbing"), "Manual");
     }
 
     #[test]

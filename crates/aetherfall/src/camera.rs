@@ -22,6 +22,7 @@ use crate::home::{
     cover_map::{self, CoverMap, HeightMap},
     driver::{HomeGame, HomeLook},
     layout::{Roof, TableLayout},
+    trial_card::TrialCard,
 };
 use crate::input::{MouseGestures, Selection};
 use crate::pause::pause_closed;
@@ -262,11 +263,14 @@ fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>
     }
 }
 
-/// The arrows pick a seal while the Quiet Say card is on screen; the mouse still moves the camera.
+type ArrowCards = Or<(With<QuietSayCard>, With<TrialCard>)>;
+
+/// The arrows pick on the Quiet Say card and on a Trial's while one is on screen. The mouse still
+/// moves the camera.
 /// It runs in `Last`, where a card that F1 or F3 hides from the player is hidden, so an arrow held
 /// as the card comes on screen pans for one more frame.
-fn lend_the_arrows_to_the_quiet_say_card(
-    cards: Query<&Visibility, With<QuietSayCard>>,
+fn lend_the_arrows_to_the_card_that_picks_with_them(
+    cards: Query<&Visibility, ArrowCards>,
     mut cameras: Query<&mut OrbitControls>,
 ) {
     let on_screen = cards.iter().any(|shown| *shown != Visibility::Hidden);
@@ -316,7 +320,7 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
     )
     .add_systems(
         Last,
-        lend_the_arrows_to_the_quiet_say_card.run_if(in_state(AppState::Home)),
+        lend_the_arrows_to_the_card_that_picks_with_them.run_if(in_state(AppState::Home)),
     )
     .add_systems(
         PostUpdate,
@@ -1103,8 +1107,10 @@ mod tests {
     use super::*;
     use crate::home::{
         cards::card_homes::quiet_say_sim,
+        driver::HomeSpeed,
         ground::StreetGrid,
         layout::{Place as TablePlace, builtin_table, table_orbit},
+        trial_card::trial_homes::trial_and_call_sim,
     };
     use crate::input::add_mouse_gestures;
     use crate::pick::tests::DECKS;
@@ -2530,6 +2536,34 @@ mod tests {
         assert_eq!(quiet_says[0].area, Area::War, "the arrows picked it");
         assert_eq!(quiet_say_cards(&mut app), 0);
         assert_the_arrows_pan(&mut app);
+    }
+
+    #[test]
+    fn the_arrows_leave_the_view_only_while_a_trial_is_on_screen() {
+        let scratch = Scratch::new("camera-trial");
+        let mut app = home_app(&scratch);
+        let day_15 = trial_and_call_sim();
+        // Long Count has already closed. Arrow keys must leave that history intact.
+        let before = day_15.ledger().trial_manners.clone();
+        {
+            let mut game = app.world_mut().resource_mut::<HomeGame>();
+            game.sim = day_15;
+            game.speed = HomeSpeed::Paused;
+        }
+        app.update();
+        app.update();
+        assert_the_arrows_leave_the_view(&mut app);
+
+        tap(&mut app, KeyCode::F1);
+        assert_the_arrows_pan(&mut app);
+        tap(&mut app, KeyCode::F1);
+        assert_the_arrows_leave_the_view(&mut app);
+
+        tap(&mut app, KeyCode::Escape);
+        app.update();
+        assert_the_arrows_pan(&mut app);
+        let ledger = app.world().resource::<HomeGame>().sim.ledger();
+        assert_eq!(ledger.trial_manners, before, "the arrows sent nothing");
     }
 
     #[test]

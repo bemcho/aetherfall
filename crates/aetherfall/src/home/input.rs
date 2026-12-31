@@ -981,6 +981,7 @@ mod tests {
             reach_tick,
             scene::{CaseSpot, HallView, PlotOutline, SELECTED_HALL, case_bounds, case_point},
             tree_wall::TreeCard,
+            trial_card::trial_homes::trial_and_call_sim,
             ui_toggle::fixtures::{Showing, put_away, showing},
             views::{ShelfLabel, ShelfProp},
         },
@@ -2414,6 +2415,36 @@ mod tests {
         left_drag(&mut app, window, cradle, cradle);
         assert!(outbox(&app).is_empty());
         assert_eq!(selection(&app).place, Some(Place::Cradle));
+    }
+
+    /// Day 15 with a Trial and the Call: the Trial's card takes the banner off the screen, so the
+    /// Cradle starts no battle until the card is put aside.
+    #[test]
+    fn a_click_on_the_cradle_goes_nowhere_while_a_trial_is_on_screen() {
+        let scratch = Scratch::new("home-click-cradle-trial");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        {
+            let mut game = app.world_mut().resource_mut::<HomeGame>();
+            game.sim = trial_and_call_sim();
+            game.speed = HomeSpeed::Paused;
+            game.outbox.clear();
+        }
+        app.update();
+        app.update();
+        let window = test_view(&mut app);
+        let cradle = cradle_screen_point(&mut app);
+        left_drag(&mut app, window, cradle, cradle);
+        assert!(outbox(&app).is_empty());
+        assert_eq!(logged_go_to_weighings(&app), 0);
+
+        tap(&mut app, KeyCode::Escape);
+        app.update();
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        left_drag(&mut app, window, cradle, cradle);
+        app.update();
+        assert_eq!(logged_go_to_weighings(&app), 1);
     }
 
     #[test]

@@ -53,6 +53,7 @@ use crate::{
         time_buttons::{ClockHold, ClockHolds, TimeButton},
         travel::ResultCard,
         tree_wall::{CloseTreeWall, FieldColumn, HallTarget, QuestionTile, TagButton, TreeCard},
+        trial_card::{ConfirmTrial, MannerColumn, TrialCard},
         views::{HallLabel, ShelfLabel},
     },
     pause::{MenuRow, menu_row},
@@ -228,6 +229,9 @@ fn add_fixed_words(app: &mut App) {
     fixed::<CloseLibrary>(app, Tip::LibraryClose);
     fixed::<PickButton>(app, Tip::LeadsPick);
     fixed::<CloseLeads>(app, Tip::LeadsClose);
+    fixed::<TrialCard>(app, Tip::TrialWindow);
+    fixed::<MannerColumn>(app, Tip::TrialChoice);
+    fixed::<ConfirmTrial>(app, Tip::TrialConfirm);
 
     fixed_pair::<TreeCard>(app, Tip::TreeCard, Tip::TreeCardDrag);
     fixed_pair::<QuestionTile>(app, Tip::TreeTile, Tip::TreeTileDrag);

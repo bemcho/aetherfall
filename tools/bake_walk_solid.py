@@ -68,16 +68,38 @@ class Obstacles:
     them does, nor the leaves of the great gate, which open by themselves."""
 
     LEAVES = "Weigh House | Front great-gate"
+    # These are the new independently hinged panels. A great-door-* node is its stone frame.
+    HOUSE_LEAF = re.compile(r"door-(?:left|right)-(?:near|middle|far)-[0-9]{3}")
+    LIFT = frozenset({
+        "cabin", "carupperwest", "caruppereast", "carlowerwest", "carlowereast",
+        "upperwest", "uppereast", "lowerwest", "lowereast",
+        "laboratory-lock-west-leaf", "laboratory-lock-east-leaf",
+        *(f"lift-leaf-{level}-{number:03}" for number in range(1, 9)
+          for level in ("near", "middle", "far")),
+    })
 
-    def __init__(self, with_rooms):
+    def __init__(self, with_rooms, *, moving_lift=False):
         self.turning = turning_nodes()
         self.with_rooms = with_rooms
         self.hidden_nodes = 0
+        self.moving_lift = moving_lift
+        self.lift_parts = set()
 
     def node(self, name):
+        if self.HOUSE_LEAF.fullmatch(name):
+            return False
+        if self.moving_lift and name in self.LIFT:
+            if name in self.lift_parts:
+                raise BakeError(f"duplicate moving part of the lift: {name}")
+            self.lift_parts.add(name)
+            return False
         hidden = self.with_rooms and name.endswith((BEHIND_THE_GATE, IN_THE_ROOMS))
         self.hidden_nodes += hidden
         return not hidden and name not in self.turning
+
+    def check_lift(self):
+        if self.moving_lift and self.lift_parts != self.LIFT:
+            raise BakeError(f"missing moving parts of the lift: {sorted(self.LIFT - self.lift_parts)}")
 
     def material(self, name):
         return solid_material(name) and not (self.with_rooms and name.startswith(self.LEAVES))

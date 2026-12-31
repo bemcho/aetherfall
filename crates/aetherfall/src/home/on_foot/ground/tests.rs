@@ -1229,6 +1229,21 @@ fn leaving_the_walk_lets_go_of_a_read_under_way() {
     );
 }
 
+#[test]
+fn a_working_lift_requires_an_explicit_flag_in_the_citys_own_walk_index() {
+    let scratch = baked("moving-lift", &ground_tiles(2., 28., 2.));
+    assert!(!open(&scratch.0).unwrap().moving_lift);
+    change_index(&scratch, |index| index["moving_lift"] = json!(true));
+    assert!(open(&scratch.0).unwrap().moving_lift);
+    change_index(&scratch, |index| index["moving_lift"] = json!("true"));
+    assert!(matches!(open(&scratch.0), Err(GroundError::DamagedIndex)));
+    change_index(&scratch, |index| {
+        index["moving_lift"] = json!(true);
+        index["register_sha256"] = json!("2b".repeat(32));
+    });
+    assert!(matches!(open(&scratch.0), Err(GroundError::WrongCity)));
+}
+
 /// Why an index, changed by `change`, is refused.
 fn refused_index(test: &str, change: impl FnOnce(&mut Value)) -> Option<GroundError> {
     let scratch = baked(test, &ground_tiles(2., 28., 2.));

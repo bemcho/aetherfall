@@ -7,6 +7,8 @@
 mod apart;
 #[path = "life/bench.rs"]
 mod bench;
+#[path = "life/playground.rs"]
+pub(super) mod playground;
 #[path = "life/row.rs"]
 mod row;
 #[path = "life/steps.rs"]
@@ -22,6 +24,8 @@ mod tests_give_way;
 mod tests_steps;
 #[path = "life/track.rs"]
 mod track;
+#[path = "life/visits.rs"]
+pub(super) mod visits;
 
 #[cfg(test)]
 pub(in crate::home) use self::tests_steps::city_table;
@@ -37,6 +41,7 @@ use self::{
         companions_meet, parties_meet,
     },
     bench::{BeforeSeat, BenchPlace},
+    playground::{Equipment, OnPiece, PlayPlan, Playgrounds, Seat},
     row::RowWalk,
     steps::{Arriving, Itinerary, Stepper},
     track::Track,
@@ -44,7 +49,7 @@ use self::{
 pub use self::{
     bench::{BenchRules, GET_UP_S, PIECE_S, SIT_DOWN_S, TURN_ROUND_S},
     row::{HALT_LASTS, SET_OFF_LASTS},
-    steps::{Foot, Gait, TurnClip},
+    steps::{Foot, GETS_OFF_PIECE_S, GETS_ON_PIECE_S, Gait, TurnClip},
 };
 use super::figures::{Heights, Kind, ResidentRules};
 use crate::home::{
@@ -139,7 +144,6 @@ pub struct Walker {
     pub gait_offset: f32,
 }
 
-#[allow(dead_code, reason = "LIFE-06 routes the visits through the doors")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     Walk,
@@ -148,10 +152,10 @@ pub enum Activity {
     Play,
     /// On a bench.
     Sit,
-    /// For the last companion, at a junction.
+    /// Waiting for a companion or for the way to clear.
     Wait,
     Enter,
-    /// Never shown.
+    /// Pausing within a room.
     Inside,
     Exit,
 }
@@ -363,6 +367,8 @@ enum Topic {
     Outfit,
     /// Which end of a bench somebody alone sits on.
     Seat,
+    /// When the children beside a playground go to a piece, and to which.
+    Playground,
 }
 
 /// One value of the integer hash every choice comes from. It has no state to carry: the same
@@ -2364,8 +2370,12 @@ pub struct StreetLife {
     /// Only those with people. The parties are numbered through all of them in this order, and the
     /// walkers' ids rise in it, with a gap where an area stayed empty.
     areas: Vec<AreaLife>,
+    /// The children's groups, numbered after all of those.
+    playgrounds: Option<Playgrounds>,
     /// Of how many people the number to show is said.
     counted_of: u16,
+    visits: visits::HouseVisits,
+    free: FreeNumbers,
 }
 
 impl StreetLife {
@@ -2406,10 +2416,62 @@ impl StreetLife {
         match without_room {
             Some(error) if settled.is_empty() => Err(error),
             _ => Ok(Self {
+                visits: visits::HouseVisits::on(table, &settled),
                 areas: settled,
+                playgrounds: None,
                 counted_of: residents.people,
+                free,
             }),
         }
+    }
+
+    /// The same with the groups of `plan` beside the playgrounds. Nobody of the areas moves for them.
+    pub fn with_playgrounds(self, plan: PlayPlan, residents: &ResidentRules) -> Self {
+        Self {
+            playgrounds: Some(Playgrounds::of(plan, self.free, residents)),
+            ..self
+        }
+    }
+
+    /// The names of the pieces that the children use, in the order of their numbers.
+    pub(super) fn play_pieces(&self) -> &[String] {
+        self.playgrounds.as_ref().map_or(&[], Playgrounds::pieces)
+    }
+
+    /// Brings the children's groups to `clock_s`, which never runs back. `shown` says for each party
+    /// of the streets whether it shows.
+    pub(super) fn advance_play(
+        &mut self,
+        clock_s: f32,
+        shown: &[bool],
+        equipment: &mut impl Equipment,
+    ) {
+        let before = self.parties_of_the_areas();
+        if let Some(playgrounds) = &mut self.playgrounds {
+            let shown = shown.iter().copied().skip(before);
+            playgrounds.advance(clock_s, shown, equipment);
+        }
+    }
+
+    /// The seat of a play piece that `walker` is on, or on its way onto or off, and how.
+    pub(super) fn ride_of(&self, walker: WalkerId, clock_s: f32) -> Option<(Seat, OnPiece)> {
+        self.playgrounds.as_ref()?.ride_of(walker, clock_s)
+    }
+
+    /// The height over the root of the floor under `walker`, where their group has one of its own.
+    pub(super) fn own_floor_m(&self, walker: WalkerId) -> Option<f32> {
+        let (playgrounds, (group, _)) = self.play_place_of(walker)?;
+        playgrounds.floor_m(group)
+    }
+
+    /// The children's group of `walker` and their place in it.
+    fn play_place_of(&self, walker: WalkerId) -> Option<(&Playgrounds, (usize, usize))> {
+        let playgrounds = self.playgrounds.as_ref()?;
+        Some((playgrounds, playgrounds.place_of(walker)?))
+    }
+
+    fn parties_of_the_areas(&self) -> usize {
+        self.areas.iter().map(|area| area.parties.len()).sum()
     }
 
     /// The life of the first area, for the tests that look into a single one.
@@ -2429,9 +2491,11 @@ impl StreetLife {
         &self.areas[self.home_of(walker).0].town.name
     }
 
-    /// The walkers in order of their ids: in each area the people, then the dogs.
+    /// The walkers in order of their ids: in each area the people, then the dogs, and at last the
+    /// groups beside the playgrounds.
     pub fn walkers(&self) -> impl Iterator<Item = &Walker> {
-        self.areas.iter().flat_map(|area| &area.residents)
+        let residents = self.areas.iter().flat_map(|area| &area.residents);
+        residents.chain(self.playgrounds.iter().flat_map(Playgrounds::walkers))
     }
 
     /// The numbers after the last walker's, for those who do not walk the streets. How many walkers
@@ -2442,12 +2506,16 @@ impl StreetLife {
     }
 
     pub fn headcount(&self) -> Headcount {
-        let people = self.areas.iter().map(AreaLife::people).sum();
+        let play_groups = self.playgrounds.iter();
+        let at_play = play_groups.clone().flat_map(Playgrounds::walkers).count();
+        let in_the_areas: usize = self.areas.iter().map(AreaLife::people).sum();
+        let people = in_the_areas + at_play;
         let parties = self.areas.iter().flat_map(|area| &area.parties);
         Headcount {
             people,
             dogs: self.walkers().count() - people,
-            groups: parties.filter(|party| party.band.people > 1).count(),
+            groups: parties.filter(|party| party.band.people > 1).count()
+                + play_groups.map(Playgrounds::groups).sum::<usize>(),
         }
     }
 
@@ -2476,6 +2544,9 @@ impl StreetLife {
 
     /// Where `walker` is at `clock_s`, to which the streets have advanced.
     pub fn moment(&self, walker: WalkerId, clock_s: f32) -> Moment {
+        if let Some((playgrounds, place)) = self.play_place_of(walker) {
+            return playgrounds.moment(place, clock_s);
+        }
         let (area, party, seat) = self.place_of(walker);
         party.moment(&area.town, seat, clock_s)
     }
@@ -2483,12 +2554,18 @@ impl StreetLife {
     /// Where `walker` will be at `clock_s`, as far as that is planned: at the end of its trip it
     /// stays where it is.
     pub(in crate::home) fn foreseen(&self, walker: WalkerId, clock_s: f32) -> Moment {
+        if let Some((playgrounds, place)) = self.play_place_of(walker) {
+            return playgrounds.moment(place, clock_s);
+        }
         let (area, party, seat) = self.place_of(walker);
         party.moment(&area.town, seat, clock_s.min(party.trip.over_s()))
     }
 
     /// Where `walker` stands to sit down, if their party goes to a bench or is on one.
     pub(in crate::home) fn before_its_bench(&self, walker: WalkerId) -> Option<Point> {
+        if self.play_place_of(walker).is_some() {
+            return None;
+        }
         let (_, party, seat) = self.place_of(walker);
         let place = party.trip.bench_place(seat)?;
         Some(place.stands)
@@ -2496,10 +2573,15 @@ impl StreetLife {
 
     /// For each party whether it shows when `shown` of the people `residents.ron` counts are to:
     /// when its first person is among the first `shown`. An area with more or fewer people shows
-    /// the same share of them. A party shows as a whole, so there may be a few people more.
+    /// the same share of them. A party shows as a whole, so there may be a few people more. The
+    /// children's groups show while more than half of the people do, so they are gone at night.
     pub fn parties_among(&self, shown: u16) -> impl Iterator<Item = bool> {
         let areas = self.areas.iter();
-        areas.flat_map(move |area| area.parties_among(shown, self.counted_of))
+        let play_groups = self.playgrounds.as_ref().map_or(0, Playgrounds::groups);
+        let is_day = u32::from(shown) * 2 > u32::from(self.counted_of);
+        areas
+            .flat_map(move |area| area.parties_among(shown, self.counted_of))
+            .chain(std::iter::repeat_n(is_day, play_groups))
     }
 
     /// How high the ground is at `at`, from the deck at 0 to the stair strips' top at 1.
@@ -2539,6 +2621,9 @@ impl StreetLife {
 
     /// The number of the party `walker` travels with. Someone alone is a party.
     pub(in crate::home) fn party_of(&self, walker: WalkerId) -> usize {
+        if let Some((_, (group, _))) = self.play_place_of(walker) {
+            return self.parties_of_the_areas() + group;
+        }
         let (area, member) = self.home_of(walker);
         let before = self.areas[..area].iter().map(|area| area.parties.len());
         before.sum::<usize>() + self.areas[area].seats[member].0

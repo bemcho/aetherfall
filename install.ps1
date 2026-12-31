@@ -183,6 +183,8 @@ function Read-ArchiveList([string]$Root) {
     $files = @()
     foreach ($line in $lines) {
         $words = @($line.Trim() -split '\s+')
+        # tools\install_city.ps1 reads and checks the base.
+        if ($words.Count -eq 2 -and $words[0] -eq 'base-release') { continue }
         if ($words.Count -eq 2 -and $words[1] -match '^\d+$') {
             $values[$words[0]] = [long]$words[1]
         }
@@ -196,6 +198,7 @@ function Read-ArchiveList([string]$Root) {
     return [pscustomobject]@{
         Whole  = $files[0]
         Pieces = @($files | Select-Object -Skip 1)
+        Margin = $values['margin-bytes']
         Room   = $values['unpacked-bytes'] + $values['margin-bytes']
     }
 }
@@ -379,11 +382,11 @@ function Get-Archive($List, [string]$Data, [string]$Release) {
 }
 
 # The listed update from an installed city that needs the smallest download. Nothing if there is
-# none, or if finishing the whole city needs no more than that.
-function Select-Update([string]$Root, $List, [string]$Downloads) {
+# none, or if a city without it, which needs $OtherBytes, takes no more than that.
+function Select-Update([string]$Root, [string]$Downloads, [long]$OtherBytes) {
     $update = & (Join-Path $Root 'tools\install_city.ps1') -Updates |
         Sort-Object { Get-BytesMissing $_ $Downloads } | Select-Object -First 1
-    if ($update -and (Get-BytesMissing $update $Downloads) -lt (Get-WholeBytesMissing $List $Downloads)) {
+    if ($update -and (Get-BytesMissing $update $Downloads) -lt $OtherBytes) {
         return $update
     }
 }
@@ -429,6 +432,50 @@ function Install-Update([string]$Root, $Update, [long]$Room, [string]$CityFolder
     Say "The whole city is installed instead. $($Update.From) stays as it is."
 }
 
+function Get-UnpackedBytes([string]$Archive) {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+    try { return [long]($zip.Entries | Measure-Object -Sum Length).Sum }
+    finally { $zip.Dispose() }
+}
+
+# For a city without a whole archive of its own: the listed archive is an earlier city, the base,
+# and an update leads from there. A player who has the base needs only the update.
+function Install-FromBase([string]$Root, $List, $Base, [string]$CityFolder) {
+    $data = Split-Path -Parent $CityFolder
+    $downloads = Join-Path $data 'downloads'
+    $step = $Base.Update
+    $bytes = (Get-WholeBytesMissing $List $downloads) + (Get-BytesMissing $step $downloads)
+    $other = Select-Update $Root $downloads $bytes
+    if ($other -and $other.From -ne $Base.Release) {
+        Install-Update $Root $other $List.Room $CityFolder
+        if (Test-Path -LiteralPath $CityFolder) { return }
+    }
+    # The small download comes first: without it the large one is of no use.
+    $update = Get-UpdateArchive $step $List.Room $data (Split-Path -Leaf $CityFolder)
+    if (-not $update) {
+        throw "the city cannot be installed without $($step.Name), see the message above. Try again later."
+    }
+    if (Test-RealFolder (Join-Path $data $Base.Release)) {
+        Say "$($Base.Release) is installed, so only what changed since then is needed."
+        try {
+            Invoke-CityInstaller $Root @($update)
+            return
+        }
+        catch { Say "The update could not be applied, see the message above. $($Base.Release) stays as it is." }
+    }
+    Say "The whole $($Base.Release) is needed to make the city from it."
+    # The base is unpacked beside the update, and its files move from there into the new city.
+    $whole = [pscustomobject]@{
+        Whole  = $List.Whole
+        Pieces = $List.Pieces
+        Room   = $Base.UnpackedBytes + (Get-UnpackedBytes $update) + $List.Margin
+    }
+    $archive = Find-Archive $whole $data
+    if (-not $archive) { $archive = Get-Archive $whole $data $Base.Release }
+    Invoke-CityInstaller $Root @('-Archive', $update, '-BaseArchive', $archive)
+}
+
 function Install-City([string]$Root, $List, [string]$CityFolder) {
     if (Test-Path -LiteralPath $CityFolder) {
         Invoke-CityInstaller $Root @()
@@ -438,9 +485,14 @@ function Install-City([string]$Root, $List, [string]$CityFolder) {
     $downloads = Join-Path $data 'downloads'
     # A linked folder could be the player's own Downloads, where nothing may be removed.
     Assert-NotLink $downloads
+    $base = & (Join-Path $Root 'tools\install_city.ps1') -Base
+    if ($base) {
+        Install-FromBase $Root $List $base $CityFolder
+        return
+    }
     $archive = Find-Archive $List $data
     if (-not $archive) {
-        $update = Select-Update $Root $List $downloads
+        $update = Select-Update $Root $downloads (Get-WholeBytesMissing $List $downloads)
         if ($update) {
             Install-Update $Root $update $List.Room $CityFolder
             if (Test-Path -LiteralPath $CityFolder) { return }

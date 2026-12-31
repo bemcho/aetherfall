@@ -208,6 +208,7 @@ function curl.exe {
     $source = Join-Path $Server $url.Split('/')[-1]
     $start = Get-Size $part
     Write-Host "GET $($url.Split('/')[-1]) from $start"
+    Write-Host "URL $url"
     if (-not (Test-Path -LiteralPath $source)) { $global:LASTEXITCODE = 22; return '404' }
     $bytes = [IO.File]::ReadAllBytes($source)
     $end = $bytes.Length
@@ -223,9 +224,8 @@ Install-City $Root (Read-ArchiveList $Root) $cityFolder
 """
 
 
-@unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
-class CityUpdate(unittest.TestCase):
-    """An installed r1 becomes r2 with a small ZIP that holds only what differs."""
+class CityCase(unittest.TestCase):
+    """A game that needs r2, a player who has r1, and a folder that stands for the server."""
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="city step ")
@@ -260,22 +260,26 @@ class CityUpdate(unittest.TestCase):
     def list_updates(self, *lines):
         (self.root / "tools/city_updates.txt").write_text("\n".join(["# FROM TO NAME SIZE SHA256", "", *lines, ""]))
 
-    def publish_whole(self):
+    def publish_whole(self, name=WHOLE, files=NEW_FILES, folder=NEW, lines=()):
         """The whole city in two pieces, as the real one is published."""
-        whole = self.home / WHOLE
-        write_zip(whole, NEW_FILES)
+        whole = self.home / name
+        write_zip(whole, files, folder=folder)
         data = whole.read_bytes()
-        pieces = [self.server / f"{WHOLE}.{number}" for number in (1, 2)]
+        pieces = [self.server / f"{name}.{number}" for number in (1, 2)]
         pieces[0].write_bytes(data[:700])
         pieces[1].write_bytes(data[700:])
-        (self.root / "tools/city_archive.txt").write_text("\n".join(
-            ["unpacked-bytes 5000", "margin-bytes 1000", *map(list_line, [whole, *pieces]), ""]))
+        self.archive_lines = [*lines, "unpacked-bytes 5000", "margin-bytes 1000", *map(list_line, [whole, *pieces])]
+        self.list_archive(self.archive_lines)
         return whole
+
+    def list_archive(self, lines):
+        (self.root / "tools/city_archive.txt").write_text("\n".join([*lines, ""]))
 
     def run_script(self, script, *arguments, **environment):
         env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), APPDATA=str(self.home),
-                   POWERSHELL_TELEMETRY_OPTOUT="1", NO_COLOR="1") | environment
+                   POWERSHELL_TELEMETRY_OPTOUT="1", NO_COLOR="1")
         env.pop("AETHERFALL_CITY_URL", None)
+        env |= environment
         return subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-File", str(script),
                                *map(str, arguments)], env=env, cwd=self.home,
                               capture_output=True, text=True, timeout=60)
@@ -288,6 +292,7 @@ class CityUpdate(unittest.TestCase):
         script.write_text(DOWNLOAD, encoding="utf-8")
         run = self.run_script(script, INSTALLER, self.root, POWERSHELL, self.server, **environment)
         run.requests = [line for line in run.stdout.splitlines() if line.startswith("GET ")]
+        run.addresses = [line[4:] for line in run.stdout.splitlines() if line.startswith("URL ")]
         return run
 
     def assert_installed(self, run):
@@ -305,6 +310,11 @@ class CityUpdate(unittest.TestCase):
     def assert_nothing_left_over(self):
         self.assertEqual(list(self.data.glob(".install-city*")), [])
         self.assertEqual((self.data / "home/save.ron").read_bytes(), b"my month")
+
+
+@unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
+class CityUpdate(CityCase):
+    """An installed r1 becomes r2 with a small ZIP that holds only what differs."""
 
     # ---- tools/install_city.ps1 UPDATE ----
 
@@ -507,6 +517,181 @@ class CityUpdate(unittest.TestCase):
                 self.assertEqual(run.requests, [f"GET {WHOLE}.1 from 0", f"GET {WHOLE}.2 from 0"])
                 shutil.rmtree(self.data / NEW)
                 shutil.rmtree(self.data / "downloads")
+
+
+BASE = "aetherfall-city-r1.zip"
+BASE_LINES = (f"base-release {OLD}", "base-unpacked-bytes 4000")
+GET_UPDATE, GET_BASE = [f"GET {UPDATE} from 0"], [f"GET {BASE}.1 from 0", f"GET {BASE}.2 from 0"]
+
+
+@unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
+class CityFromBase(CityCase):
+    """r2 has no whole archive of its own: it is the whole r1 and the update from r1."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.publish_base()
+
+    def publish_base(self, files=OLD_FILES, folder=OLD):
+        return self.publish_whole(BASE, files, folder, BASE_LINES)
+
+    def remove_old_city(self):
+        shutil.rmtree(self.old)
+
+    def apply_with_base(self, base=None, update=None):
+        return self.run_script(self.root / "tools/install_city.ps1", "-Archive", update or self.update,
+                               "-BaseArchive", base or self.base)
+
+    def test_a_new_player_gets_the_base_and_the_update(self):
+        self.remove_old_city()
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, GET_UPDATE + GET_BASE)
+        site = "https://github.com/bemcho/aetherfall/releases/download"
+        self.assertEqual(run.addresses, [f"{site}/city-r2/{UPDATE}", f"{site}/city-r1/{BASE}.1",
+                                         f"{site}/city-r1/{BASE}.2"])
+        self.assertFalse(self.old.exists(), "the base was only needed for a moment")
+        self.assertEqual({path.stat().st_nlink for path in (self.data / NEW).rglob("*") if path.is_file()}, {1})
+        self.assertEqual(self.install().requests, [], "an installed city needs no network")
+
+    def test_another_address_is_used_for_both(self):
+        self.remove_old_city()
+        run = self.install(AETHERFALL_CITY_URL="http://127.0.0.1:9/city")
+        self.assert_installed(run)
+        self.assertEqual({address.rsplit("/", 1)[0] for address in run.addresses}, {"http://127.0.0.1:9/city"})
+
+    def test_the_owner_of_the_base_gets_only_the_update(self):
+        (self.home / "Downloads").mkdir()
+        for name, prepare in (("nothing is here", lambda: None),
+                              ("the base archive is here too",
+                               lambda: shutil.copy(self.base, self.home / "Downloads"))):
+            with self.subTest(name):
+                prepare()
+                run = self.install()
+                self.assert_installed(run)
+                self.assertEqual(run.requests, GET_UPDATE)
+                self.assertEqual(contents(self.old), OLD_FILES)
+                shutil.rmtree(self.data / NEW)
+                shutil.rmtree(self.data / "downloads")
+
+    def test_a_damaged_old_city_stays_and_the_base_is_downloaded(self):
+        (self.old / "city/modules/wall.glb").write_bytes(b"mine")
+        before = contents(self.old)
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, GET_UPDATE + GET_BASE, "the update is not downloaded twice")
+        self.assertEqual(contents(self.old), before)
+
+    def test_what_is_here_of_the_base_is_used(self):
+        self.remove_old_city()
+        (self.home / "Downloads").mkdir()
+
+        def keep_the_pieces():
+            for number in (1, 2):
+                shutil.copy(self.server / f"{BASE}.{number}", self.data / "downloads")
+
+        for name, prepare in (("both pieces", keep_the_pieces),
+                              ("the joined archive", lambda: shutil.copy(self.base, self.data / "downloads")),
+                              ("the player's own copy", lambda: shutil.copy(self.base, self.home / "Downloads"))):
+            with self.subTest(name):
+                (self.data / "downloads").mkdir()
+                prepare()
+                run = self.install()
+                self.assert_installed(run)
+                self.assertEqual(run.requests, GET_UPDATE)
+                shutil.rmtree(self.data / NEW)
+                shutil.rmtree(self.data / "downloads")
+
+    def test_an_interrupted_base_goes_on_where_it_stopped(self):
+        self.remove_old_city()
+        (self.home / "Downloads").mkdir()
+        shutil.copy(self.update, self.home / "Downloads")
+        self.assert_refused(self.install(BREAK_AFTER="100"), "it goes on where it stopped")
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, [f"GET {BASE}.1 from 100", f"GET {BASE}.2 from 0"])
+
+    def test_without_the_update_the_large_base_is_not_downloaded(self):
+        self.remove_old_city()
+        self.update.unlink()
+        run = self.install()
+        self.assert_refused(run, "cannot be installed without")
+        self.assertEqual(run.requests, GET_UPDATE)
+
+    def test_room_is_needed_for_the_base_as_well(self):
+        self.remove_old_city()
+        self.list_archive([line.replace(" 4000", " 4000000000000000") for line in self.archive_lines])
+        run = self.install()
+        self.assert_refused(run, "not enough free space")
+        self.assertEqual(run.requests, GET_UPDATE)
+
+    def test_an_update_from_an_even_older_city_still_works(self):
+        older = "release-test-r0"
+        self.old.rename(self.data / older)
+        first = self.server / "aetherfall-city-r0-to-r2.zip"
+        shutil.copy(self.update, first)
+        self.list_updates(f"{OLD} {NEW} {list_line(self.update)}", f"{older} {NEW} {list_line(first)}")
+        run = self.install()
+        self.assert_installed(run)
+        self.assertEqual(run.requests, [f"GET {first.name} from 0"])
+
+    def test_a_damaged_list_is_named_before_anything_is_downloaded(self):
+        self.remove_old_city()
+        release, size, *rest = self.archive_lines
+        for name, lines in (("no size of the base", [release, *rest]),
+                            ("another base archive", [line.replace(BASE, "aetherfall-city-r7.zip")
+                                                      for line in self.archive_lines]),
+                            ("no base for the size", [size, *rest]),
+                            ("an empty base", [release, "base-unpacked-bytes 0", *rest]),
+                            ("a size in words", [release, "base-unpacked-bytes many", *rest]),
+                            ("two bases", [release, release, size, *rest]),
+                            ("a path for a base", [f"base-release release-x/../{OLD}", size, *rest]),
+                            ("the city itself as base", [f"base-release {NEW}", size, *rest]),
+                            ("a base without an update", ["base-release release-test-r9", size, *rest])):
+            with self.subTest(name):
+                self.list_archive(lines)
+                run = self.install()
+                self.assert_refused(run, "damaged")
+                self.assertEqual(run.requests, [])
+                self.assert_refused(self.apply_with_base(), "damaged")
+
+    # ---- tools/install_city.ps1 UPDATE -BaseArchive BASE ----
+
+    def test_both_archives_by_hand_make_the_city(self):
+        (self.old / "city/modules/wall.glb").write_bytes(b"mine")
+        before = contents(self.old)
+        self.assert_installed(self.apply_with_base())
+        self.assertEqual(contents(self.old), before)
+        self.assertEqual(self.base.read_bytes()[:2], b"PK", "the archive stays")
+
+    def test_a_base_archive_that_is_not_the_listed_one_is_refused(self):
+        data = bytearray(self.base.read_bytes())
+        data[40] ^= 1
+        changed = self.home / "changed.zip"
+        changed.write_bytes(data)
+        for name, base in (("changed", changed), ("the update itself", self.update)):
+            with self.subTest(name):
+                self.assert_refused(self.apply_with_base(base), "city_archive.txt")
+        self.assert_refused(self.apply_with_base(self.home / "nowhere.zip"), "no archive at")
+
+    def test_a_base_archive_only_goes_with_an_update_from_it(self):
+        self.assert_refused(self.apply_with_base(update=self.base), "-BaseArchive")
+        other = self.home / "aetherfall-city-other.zip"
+        other.write_bytes(b"another update")
+        self.list_updates(f"release-test-r0 {NEW} {list_line(self.update)}", f"{OLD} {NEW} {list_line(other)}")
+        self.assert_refused(self.apply_with_base(), "-BaseArchive")
+        self.publish_whole()
+        self.assert_refused(self.apply_with_base(), "-BaseArchive")
+
+    def test_a_listed_base_with_wrong_contents_is_refused(self):
+        without_wall = {name: data for name, data in OLD_FILES.items() if name != "city/modules/wall.glb"}
+        for name, files, folder, message in (
+                ("another city", OLD_FILES, "release-test-r9", "base archive is damaged"),
+                ("a way out", OLD_FILES | {"../../home/save.ron": b"evil"}, OLD, "base archive is damaged"),
+                ("a file is missing", without_wall, OLD, "city/modules/wall.glb"),
+                ("a file is changed", OLD_FILES | {"city/modules/wall.glb": b"evil"}, OLD, "city/modules/wall.glb")):
+            with self.subTest(name):
+                self.assert_refused(self.apply_with_base(self.publish_base(files, folder)), message)
 
 
 if __name__ == "__main__":

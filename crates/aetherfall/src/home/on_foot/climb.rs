@@ -259,6 +259,16 @@ impl Climb {
         }
     }
 
+    /// The compact pull tucks the limbs in and plants both boots on the
+    /// lip. A moving panel behind it must still clear the standing body.
+    fn crossing_body(&self, rules: &WalkRules) -> BodySize {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.short_pull() {
+            return rules.body();
+        }
+        Self::envelope(rules)
+    }
+
     fn clear_ahead(
         &self,
         from: Vec3,
@@ -266,7 +276,7 @@ impl Climb {
         rules: &WalkRules,
         check: ClimbCheck,
     ) -> bool {
-        let wide = Self::envelope(rules);
+        let wide = self.crossing_body(rules);
         let far = self.exit + self.forward * self.reach_past(rules);
         solid.free_for_climb(from, far, wide, check)
             && solid.free_for_climb(self.exit, self.landing, wide, check)
@@ -293,7 +303,7 @@ impl Climb {
         }
         // The back of the wider check starts at the back of the capsule.
         // Rechecking the original takeoff would let a passer-by pull us back.
-        let inset = Self::envelope(rules).radius_m - body.radius_m;
+        let inset = self.crossing_body(rules).radius_m - body.radius_m;
         // A short foot-led step ends at the far check. Near its end the
         // shoulder inset can otherwise point *past* the checked exit and
         // ask for an unloaded tile the actual path will never enter.
@@ -449,6 +459,10 @@ impl Climb {
 
     /// A step plants both boots on the tread. Only a vault swings beyond it.
     fn reach_past(&self, rules: &WalkRules) -> f32 {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.short_pull() {
+            return 0.;
+        }
         if self.is_high_step() {
             0.
         } else {

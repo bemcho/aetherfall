@@ -2,6 +2,8 @@
 //! including the frame that changes the walker's posture.
 use super::*;
 
+mod grip_fit;
+
 const WALL: f32 = 2.28;
 
 /// Check the visible body through contact and the full fade to idle. The

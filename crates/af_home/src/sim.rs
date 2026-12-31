@@ -13,7 +13,7 @@ use crate::{
     summary::{self, Aim, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
-    weighing,
+    trial, weighing,
 };
 use af_cards::{
     pack::{PackStamp, SlicePack},
@@ -128,6 +128,7 @@ impl HomeSim {
             pending: vec![],
             events_done: vec![],
             quiet_says: vec![],
+            trial_manners: Default::default(),
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state, pack))
@@ -279,6 +280,9 @@ impl HomeSim {
             HomeAction::NameQuietArea { area } => {
                 covenant::name_quiet_area(&mut self.state, &self.data, &mut self.events, *area)?
             }
+            HomeAction::ChooseTrial { discovery, manner } => {
+                trial::choose(&mut self.state, &mut self.events, discovery, *manner)?
+            }
         }
         Ok(())
     }
@@ -297,6 +301,7 @@ impl HomeSim {
         covenant::echo_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
         question::default_pick_at_dawn(&mut self.state, &mut self.events);
+        trial::close_all_unanswered(&mut self.state, &mut self.events);
         jobs::trial_check_at_dawn(
             &mut self.state,
             &self.data,
@@ -358,6 +363,10 @@ impl HomeSim {
             HomeAction::NameQuietArea { area } => {
                 self.check_not_held(action)?;
                 covenant::check_quiet_say(&self.state, &self.data, *area)
+            }
+            HomeAction::ChooseTrial { discovery, .. } => {
+                self.check_not_held(action)?;
+                trial::check_choice(&self.state, discovery)
             }
             _ if self.answers_an_open_prompt(action) => Ok(()),
             _ if self.blocked() => Err(HomeRefusal::Blocked),

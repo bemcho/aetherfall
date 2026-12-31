@@ -37,7 +37,7 @@ mod art {
     pub(super) mod metal;
     pub(super) mod motion;
     mod orbit_rails;
-    mod people_places;
+    pub(super) mod people_places;
     #[cfg(test)]
     #[expect(
         dead_code,
@@ -135,6 +135,7 @@ mod reading;
 mod refusal;
 mod row_conditions;
 mod tree_wall;
+pub(crate) mod trial_card;
 mod ui_toggle;
 mod walkers;
 mod watch;
@@ -279,6 +280,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     crate::ui_theme::whole_rows::add_bottom_fades(app);
     tree_wall::add_tree_wall(app);
     library::add_library(app, flags);
+    trial_card::add_trial_card(app);
     watch::add_watch(app);
     app.init_resource::<city_scale::CityScale>();
     walkers::add_walkers(app);
@@ -404,6 +406,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::hall_lights::add(app);
     art::lamp_light::add(app);
     art::turning::add(app);
+    art::people_places::play::add(app);
     art::levels::add(app);
     art::windows::add(app);
     art::barrel_roofs::add(app);

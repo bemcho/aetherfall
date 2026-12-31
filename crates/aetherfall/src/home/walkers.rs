@@ -32,6 +32,8 @@ pub(super) mod actors;
 pub mod clothes;
 pub mod figures;
 pub(super) mod gives_way;
+mod playground;
+mod visits;
 
 // Mounted here because the walkers run it.
 #[path = "life.rs"]
@@ -42,7 +44,8 @@ use clothes::{ClothesRules, CoatColour, Outfit};
 use figures::ResidentRules;
 use gives_way::{GivesWay, Player, Surroundings};
 use life::{
-    Activity, Headcount, LifeState, Moment, Role, StreetLife, Walker, crew_member, crew_state,
+    Activity, Headcount, LifeState, Moment, Role, StreetLife, Walker, WalkerId, crew_member,
+    crew_state, playground::PlayPlan,
 };
 
 // The stair-street strips' height, `STAIR_STRIP_HEIGHT_M` in `scene.rs`.
@@ -213,9 +216,11 @@ pub fn add_walkers(app: &mut App) {
                 (
                     (
                         choose_shown_parties,
-                        bring_the_streets_on,
+                        visits::bring_the_streets_on.after(OnFootSystems::Step),
+                        playground::bring_the_children_on,
                         give_way_on_foot.after(OnFootSystems::Step),
                         place_street_walkers,
+                        playground::place_the_riders,
                     )
                         .chain(),
                     place_hall_walkers,
@@ -269,6 +274,10 @@ fn spawn_walkers(
                 .map_err(|error| format!("no room to stand, nobody spawned: {error}"))
         });
     let streets = match street_life {
+        // The playgrounds stand in the city alone.
+        Ok(streets) if table.street_grid.is_some() => {
+            streets.with_playgrounds(PlayPlan::shipped(), &residents)
+        }
         Ok(streets) => streets,
         Err(why) => {
             error!("Home life: {why}");
@@ -400,10 +409,6 @@ fn share_of_picture(camera: &Camera, eye: Vec3, feet: Vec3, height_m: f32) -> f3
     height_m * picture_heights_per_m_at_1_m / eye.distance(feet)
 }
 
-fn bring_the_streets_on(clock: Res<WalkClock>, mut streets: ResMut<StreetLife>) {
-    streets.advance(clock.0);
-}
-
 /// Lets people step aside for whoever is on foot.
 fn give_way_on_foot(
     clock: Res<WalkClock>,
@@ -446,12 +451,20 @@ fn place_street_walkers(
     >,
 ) {
     let table = &look.table;
-    let altitude_m = |at| walker_altitude_m(table, at, || STREET_TOP_M * streets.strip_rise(at));
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
+        if let Some((visit, altitude)) = streets.visit_pose(walker.id) {
+            state.set_if_neq(visit.state);
+            visibility.set_if_neq(shown_if(parties.shown[streets.party_of(walker.id)]));
+            transform.set_if_neq(
+                stood_at(*transform, visit.at, altitude).with_rotation(facing(visit.facing)),
+            );
+            continue;
+        }
         let planned = streets.moment(walker.id, clock.0);
         let moment = gives_way.beside(walker.id, planned, residents.pace_m_s);
         state.set_if_neq(moment.state);
-        let Some(altitude) = altitude_m(moment.at).or_else(|| altitude_m(planned.at)) else {
+        let places = [moment.at, planned.at];
+        let Some(altitude) = street_altitude_m(table, &streets, walker.id, places) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
@@ -476,6 +489,21 @@ fn place_street_walkers(
         };
         transform.set_if_neq(stood);
     }
+}
+
+/// The altitude of `walker`'s ground: that of their group's own floor, or else of the first of
+/// `places` with ground. None where there is none.
+fn street_altitude_m(
+    table: &TableLayout,
+    streets: &StreetLife,
+    walker: WalkerId,
+    places: [[f32; 2]; 2],
+) -> Option<f32> {
+    if let Some(floor_m) = streets.own_floor_m(walker) {
+        return Some(table.root_height_m() + floor_m);
+    }
+    let mut places = places.into_iter();
+    places.find_map(|at| walker_altitude_m(table, at, || STREET_TOP_M * streets.strip_rise(at)))
 }
 
 fn place_hall_walkers(
@@ -723,10 +751,7 @@ mod tests {
     use bevy::camera::CameraProjection;
     use gt_settings::SettingsOpen;
 
-    use super::{
-        life::{MAX_GROUP, WalkerId},
-        *,
-    };
+    use super::{life::MAX_GROUP, *};
     use crate::{
         home::{
             crowd::PhaseCounts, driver::HomeSpeed, ground::StreetGrid, home_app_mounting,

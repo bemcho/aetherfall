@@ -7,6 +7,7 @@ use crate::{
     purse,
     question::{self, QuestionJob},
     time::BenchDays,
+    trial,
 };
 use af_cards::{
     pack::SlicePack,
@@ -359,7 +360,8 @@ pub(crate) fn complete_at_dusk(
                 state
                     .ledger
                     .discoveries
-                    .insert(discovery, DiscoveryState::Proved);
+                    .insert(discovery.clone(), DiscoveryState::Proved);
+                trial::settle_at_proof(state, data, events, &discovery);
                 crate::tender::open_at_proof(state, data, events);
             }
             Job::MendingNets => {
@@ -382,7 +384,7 @@ pub(crate) fn complete_at_dusk(
 }
 
 /// Holds each Trial that is due, once (H22). A question's Trial draws its leads from `pack`;
-/// while the pack has none to draw, that Trial waits (HA 3.11).
+/// while the pack has none to draw, that Trial waits (HA 3.11). A topic's Trial asks how it is held.
 pub(crate) fn trial_check_at_dawn(
     state: &mut HomeState,
     data: &HomeData,
@@ -390,11 +392,18 @@ pub(crate) fn trial_check_at_dawn(
     pack: Option<&SlicePack>,
 ) {
     for project in due_trials(&state.ledger) {
-        if state.ledger.projects[&project].job != Job::AskQuestion {
-            hold_trial(state, events, project);
-        } else if let Some(pack) = question::pack_with_a_lead(&data.jobs.question, pack) {
-            hold_trial(state, events, project);
-            question::draw_at_trial(state, data, events, pack);
+        match state.ledger.projects[&project].job.clone() {
+            Job::Research { discovery } => {
+                hold_trial(state, events, project);
+                trial::ask(state, data, events, &discovery);
+            }
+            Job::AskQuestion => {
+                if let Some(pack) = question::pack_with_a_lead(&data.jobs.question, pack) {
+                    hold_trial(state, events, project);
+                    question::draw_at_trial(state, data, events, pack);
+                }
+            }
+            Job::MendingNets | Job::ReadyUse { .. } => {}
         }
     }
 }

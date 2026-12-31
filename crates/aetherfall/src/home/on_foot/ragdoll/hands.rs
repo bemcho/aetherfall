@@ -57,13 +57,13 @@ fn follow_elbow(
     pose[hand].rotation = (forearm_roll.inverse() * pose[hand].rotation).normalize();
 }
 
-/// The lip as the pose sees it, each point forward and up from the feet in
-/// real metres: the face plane for the body, and each palm's own, +x first.
+/// The lip in actor metres. The face is forward and up from the feet.
+/// Each hand has its own lateral, vertical and forward target, +x first.
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct Lips {
     pub edge: Vec2,
     pub crouch_m: f32,
-    pub hands: [Vec2; 2],
+    pub hands: [Vec3; 2],
 }
 
 impl Skin {
@@ -77,6 +77,33 @@ impl Skin {
             half_m: (shoulders[0].0.x - shoulders[1].0.x).abs() * 0.5,
             length_m: shoulders[0].1.min(shoulders[1].1),
             glove_m: if self.roadside { 0.067 } else { 0.034 },
+        }
+    }
+
+    /// Fold the forearm in front of the chest on the side of a jamb.
+    /// Keep the clip's shoulder, wrist angle and leg motion. As the hand
+    /// comes in, lower the elbow instead of pushing it out sideways.
+    pub(in super::super) fn tuck_arms(
+        &self,
+        pose: &mut [Transform],
+        sides: [bool; 2],
+        weight: f32,
+    ) {
+        if weight <= 0. {
+            return;
+        }
+        for (i, arm) in self.layout().arms.into_iter().enumerate() {
+            if !sides[i] {
+                continue;
+            }
+            let [shoulder, elbow, wrist] = arm.map(|j| self.joint(pose, j));
+            let origin = shoulder.translation;
+            let side = if i == 0 { 1. } else { -1. };
+            let guard = Vec3::new(side * 0.17, origin.y - 0.13, origin.z + 0.31);
+            let goal = wrist.translation.lerp(guard, weight);
+            let bend = elbow.translation - origin;
+            let pole = bend.lerp(Vec3::NEG_Y * bend.length(), weight);
+            self.plant(pose, arm, goal, pole, wrist.rotation);
         }
     }
 
@@ -101,7 +128,7 @@ impl Skin {
         for (i, (arm, leg)) in rig.arms.into_iter().zip(rig.legs).enumerate() {
             let sign = if i == 0 { 1. } else { -1. };
             let lip = lips.hands[i];
-            let wrist = Vec3::new(sign * reach.half_m, lip.y + reach.glove_m, lip.x - 0.045);
+            let wrist = Vec3::new(lip.x, lip.y + reach.glove_m, lip.z - 0.045);
             self.grip_hand(local, arm, wrist, sign, weight, phase);
             let boot = self.joint(&self.bind, leg[2]);
             let stride = if i == 0 {

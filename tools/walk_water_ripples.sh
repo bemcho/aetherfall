@@ -35,7 +35,7 @@ cd "$tree"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 # Noon of day 8 (tick 1800) with no prompt open. It loads paused.
 fixture="$tree/data/home/saves/board_day8.ron"
-digest=ff1ac78a6bc92b18
+digest=fc46364c22de369c
 
 # One line per water shader, as sha256sum writes it.
 hash_shaders() {

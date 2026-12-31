@@ -317,8 +317,9 @@ mod tests {
     use af_home::{
         command::HomeEvent,
         data::HomeData,
+        ledger::TrialManner,
         rate::FIXED_STEPS_PER_HOME_TICK,
-        save::{SaveFile, read_save},
+        save::{SaveFile, read_save, write_save},
         sim::HomeSim,
         time::dawn_of,
         trace::{HomeLog, pack_for_log, replay_steps},
@@ -331,7 +332,13 @@ mod tests {
     use super::*;
     use crate::{
         camera::DeckRects,
-        home::cards::{CallBanner, StoryBox, WeighingNotFinishedCard},
+        home::{
+            cards::{CallBanner, StoryBox, WeighingNotFinishedCard},
+            trial_card::{
+                TrialCard,
+                trial_homes::{STORM_SALT, trial_and_call_sim},
+            },
+        },
         hud::TimeLeftText,
         tests::{Scratch, launch_app_with, tap},
     };
@@ -924,6 +931,72 @@ mod tests {
         frames(&mut app, 4 * FIXED_STEPS_PER_HOME_TICK);
         assert_eq!(home(&app).sim.ledger().day, 16);
         assert_eq!(result(&app), Some(ResultName::SetDown));
+    }
+
+    /// Home on the morning of the Call with a Trial to answer. The player puts it aside with
+    /// Escape and goes to the battle.
+    fn gone_to_the_battle_past_the_trial(scratch: &Scratch) -> App {
+        let save = scratch.0.join("save.ron");
+        let before = trial_and_call_sim();
+        write_save(&save, &before.save()).unwrap();
+        let mut app = continued_app(scratch, &save);
+        assert_eq!(home(&app).sim.state_hash(), before.state_hash());
+        assert_eq!(count::<TrialCard>(&mut app), 1);
+        tap(&mut app, KeyCode::Escape);
+        frames(&mut app, 3);
+        go_to_the_battle(&mut app);
+        app
+    }
+
+    fn assert_the_trial_was_closed(app: &mut App) {
+        let ledger = home(app).sim.ledger();
+        assert_eq!(
+            ledger.trial_manners.get(STORM_SALT),
+            Some(&TrialManner::Closed)
+        );
+        assert_eq!(count::<TrialCard>(app), 0);
+    }
+
+    fn lose_and_come_home(app: &mut App) {
+        surrender(app);
+        result_card_words(app);
+        tap(app, KeyCode::Enter);
+        until_state(app, AppState::Home);
+    }
+
+    /// The Month goes on by itself after the battle, and nobody asks about the Trial again.
+    fn assert_the_month_goes_on(app: &mut App) {
+        assert_eq!(home(app).speed, HomeSpeed::One);
+        frames(app, 4 * FIXED_STEPS_PER_HOME_TICK);
+        assert_eq!(home(app).sim.ledger().day, 16);
+        assert_the_trial_was_closed(app);
+    }
+
+    #[test]
+    fn a_trial_put_aside_for_the_battle_is_closed_and_the_month_goes_on_after_it() {
+        let scratch = Scratch::new("travel-trial-aside");
+        let mut app = gone_to_the_battle_past_the_trial(&scratch);
+
+        lose_and_come_home(&mut app);
+
+        assert_the_month_goes_on(&mut app);
+    }
+
+    #[test]
+    fn a_game_stopped_in_the_battle_opens_at_the_gate_with_the_trial_closed() {
+        let scratch = Scratch::new("travel-trial-reload");
+        let save = home(&gone_to_the_battle_past_the_trial(&scratch))
+            .save_path
+            .clone();
+
+        let mut app = continued_app(&scratch, &save);
+        assert_eq!(count::<WeighingNotFinishedCard>(&mut app), 1);
+        assert_the_trial_was_closed(&mut app);
+
+        tap(&mut app, KeyCode::Enter);
+        until_state(&mut app, AppState::Match);
+        lose_and_come_home(&mut app);
+        assert_the_month_goes_on(&mut app);
     }
 
     #[test]

@@ -344,6 +344,8 @@ mod tests {
             .join(INSTALLED.folder_in_data)
             .with_file_name("gardens");
         let release = read_release(&folder).unwrap();
+        // R25 moved 29 plants to clear the new entrances. Changing their
+        // eight-unit plots changes the sample, even with the same IDs.
         for (profile, count, details, close, far, expected) in [
             (
                 Minimum,
@@ -351,15 +353,15 @@ mod tests {
                 101,
                 0,
                 0,
-                "04fb0a4dcf66050d93be1cea4c3f9badf2d653f7a2da60f7a834619bd3d6c7b2",
+                "e9ebb513bd83c32409101591130084fbfb7d255bbce77622552f756ffae37dae",
             ),
             (
                 Compact,
                 26077,
                 212,
                 29,
-                343,
-                "ae9d464221912055035b30831bd8be2dbc859cc6bc2ba180820a51bc285b7146",
+                342,
+                "e95a38177f1e4d6bba8f60725afa26e039b76cdc348a163d7f1f3b91923f386a",
             ),
             (
                 Balanced,
@@ -367,7 +369,7 @@ mod tests {
                 212,
                 120,
                 554,
-                "eb7848601d02fbd4e2bc303cf70b57980fbbe6da1d0f323952165017bc64fe40",
+                "1efe5ded1b6c5d8be9552462c9c0cb0c45366e06b2220c8d8929be9deb506283",
             ),
             (
                 High,
@@ -375,7 +377,7 @@ mod tests {
                 212,
                 120,
                 927,
-                "86de2f4553bbb6aaad20ff8b905b6bb391cf935504163a708b14b89f6313d089",
+                "679832650621ee1be4af9e14c33651f9a3e2153a3095e158b21ea23798db331b",
             ),
             (
                 Full,

@@ -35,8 +35,9 @@ use super::{
     figure_scale,
     figures::{Figure, FigureRange, Kind, ResidentRules},
     life::{
-        Activity, Foot, GET_UP_S, Gait, HALT_LASTS, LifeState, PIECE_S, Role, SET_OFF_LASTS,
-        SIT_DOWN_S, Side, TURN_ROUND_S, Talk, TurnClip, Walker,
+        Activity, Foot, GET_UP_S, GETS_OFF_PIECE_S, GETS_ON_PIECE_S, Gait, HALT_LASTS, LifeState,
+        PIECE_S, Role, SET_OFF_LASTS, SIT_DOWN_S, Side, TURN_ROUND_S, Talk, TurnClip, Walker,
+        playground::OnPiece,
     },
 };
 use crate::home::{
@@ -72,6 +73,7 @@ pub(super) enum Clip {
     /// Half round to the left while stepping back to the seat of a bench.
     TurnRound,
     OnBench(BenchClip, Fit),
+    OnPiece(PieceClip),
     /// `Idle` held at its start, under whatever is mixed in: it breaks no seam.
     Rest,
 }
@@ -87,6 +89,14 @@ pub(super) enum BenchClip {
     TalkLeft,
     TalkRight,
     StandUp,
+}
+
+/// A child from standing before a seat to standing there again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PieceClip {
+    GetOn,
+    Ride,
+    GetOff,
 }
 
 /// Whom a clip on a bench is made for. A seat is as high for everybody, so the tall bend their knees
@@ -137,6 +147,7 @@ impl Clip {
             Self::HalfRight => "TurnR180",
             Self::TurnRound => "TurnRound",
             Self::OnBench(clip, fit) => return format!("{}.{}", clip.name(), fit.name()),
+            Self::OnPiece(clip) => clip.name(),
         };
         name.to_owned()
     }
@@ -147,6 +158,9 @@ impl Clip {
         if figure.kind != Kind::Dog {
             clips.extend(PEOPLES_CLIPS);
         }
+        if figure.kind == Kind::Child {
+            clips.extend(PieceClip::ALL.map(Self::OnPiece));
+        }
         if figure.sits_on_benches() {
             clips.push(Self::TurnRound);
             for fit in Fit::ALL {
@@ -154,6 +168,19 @@ impl Clip {
             }
         }
         clips
+    }
+}
+
+impl PieceClip {
+    const ALL: [Self; 3] = [Self::GetOn, Self::Ride, Self::GetOff];
+
+    /// The children's own clips, made for a low bench.
+    fn name(self) -> &'static str {
+        match self {
+            Self::GetOn => "BenchUp",
+            Self::Ride => "BenchSit",
+            Self::GetOff => "BenchDown",
+        }
     }
 }
 
@@ -205,6 +232,8 @@ impl Fit {
 /// How long the loops that every figure has last, in seconds.
 const IDLE_S: f32 = 3.0;
 const PLAY_S: f32 = 2.5;
+/// How long the children's loop on a seat lasts.
+const RIDE_S: f32 = 6.0;
 /// In every clip of people's steps, a cycle of the walk lasts this long.
 const CYCLE_S: f32 = 1.0;
 /// The strides in one loop of talk, a second each.
@@ -496,6 +525,7 @@ pub(super) fn pose(
         Gait::SitsDown { done } => on_the_bench(BenchClip::SitDown, done * SIT_DOWN_S, height_m),
         Gait::Sits { done } => on_the_bench(seated_clip(state), done * PIECE_S, height_m),
         Gait::GetsUp { done } => on_the_bench(BenchClip::StandUp, done * GET_UP_S, height_m),
+        Gait::OnPiece(on_piece) => riding(on_piece, reduced),
         Gait::SetsOff { first, done } => {
             let clip = match first {
                 Foot::Left => Clip::SetOffLeft,
@@ -562,6 +592,16 @@ fn turning(angle: f32, done: f32) -> [Played; 2] {
     };
     let share = (angle.abs() / turn.angle()).min(1.0);
     over_rest(clip, done * turn.lasts_s(), share)
+}
+
+fn riding(on_piece: OnPiece, reduced: bool) -> [Played; 2] {
+    let (clip, seconds) = match on_piece {
+        OnPiece::GetsOn { done } => (PieceClip::GetOn, done * GETS_ON_PIECE_S),
+        OnPiece::Rides { .. } if reduced => (PieceClip::Ride, 0.0),
+        OnPiece::Rides { for_s } => (PieceClip::Ride, for_s % RIDE_S),
+        OnPiece::GetsOff { done } => (PieceClip::GetOff, done * GETS_OFF_PIECE_S),
+    };
+    alone(Clip::OnPiece(clip), seconds)
 }
 
 /// What somebody does for a piece of their visit to a bench. Talking turns them to their companion.
@@ -1057,7 +1097,9 @@ mod tests {
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::life::{StreetLife, WalkerId, city_table, crew_state, planner_residents};
+    use super::super::life::{
+        StreetLife, WalkerId, city_table, crew_state, planner_residents, playground::PlayPlan,
+    };
     use super::{pose as pose_at_height, *};
     use crate::home::{
         city_scale::CityScale,
@@ -1385,7 +1427,8 @@ mod tests {
             let wanted = match figure.kind {
                 Kind::Dog => 3,
                 Kind::Woman | Kind::Man if !figure.never_sits => 15 + 1 + 3 * 7,
-                Kind::Woman | Kind::Man | Kind::Child => 15,
+                Kind::Child => 15 + 3,
+                Kind::Woman | Kind::Man => 15,
             };
             assert_eq!(names.len(), wanted, "{}", figure.file);
         }
@@ -1407,6 +1450,24 @@ mod tests {
             assert!((turn.share - share).abs() < 1e-5, "{turn:?}");
             if clip == Clip::TurnRound {
                 assert!((turn.seconds - 0.75).abs() < 1e-5, "{turn:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_child_on_a_piece_plays_its_own_clips_and_holds_still_with_reduced_motion() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        for (on_piece, clip, seconds, reduced_s) in [
+            (OnPiece::GetsOn { done: 0.5 }, PieceClip::GetOn, 1.0, 1.0),
+            (OnPiece::Rides { for_s: 7.5 }, PieceClip::Ride, 1.5, 0.0),
+            (OnPiece::GetsOff { done: 0.5 }, PieceClip::GetOff, 0.9, 0.9),
+        ] {
+            state.gait = Gait::OnPiece(on_piece);
+            for (reduced, seconds) in [(false, seconds), (true, reduced_s)] {
+                let [ride, rest] = pose(Role::Child, &state, 0.0, 0.0, reduced);
+                assert_eq!((ride.clip, ride.share), (Clip::OnPiece(clip), 1.0));
+                assert!((ride.seconds - seconds).abs() < 1e-5, "{ride:?}");
+                assert_eq!(rest.share, 0.0);
             }
         }
     }
@@ -1677,9 +1738,12 @@ mod tests {
         };
         let (rules, scale) = (ResidentRules::shipped(), CityScale::shipped());
         let ways = walking_ways(&table, &rules.berth).unwrap_or_else(|error| panic!("{error}"));
-        let mut streets =
+        let streets =
             StreetLife::on(&table, ways, &rules).unwrap_or_else(|error| panic!("{error}"));
+        let street_count = streets.walkers().count();
+        let mut streets = streets.with_playgrounds(PlayPlan::shipped(), &rules);
         let walkers: Vec<Walker> = streets.walkers().cloned().collect();
+        assert_eq!(walkers.len(), street_count + 28);
         let mut views = views_of_the_city(&table, scale);
         // Everybody shows, as at dawn and in the evening.
         for second in 0..=600_u16 {
@@ -1689,7 +1753,12 @@ mod tests {
                 .iter()
                 .filter_map(|walker| {
                     let [east, south] = streets.moment(walker.id, clock_s).at;
-                    let up = walker_altitude_m(&table, [east, south], || 0.0)?;
+                    let up = super::super::street_altitude_m(
+                        &table,
+                        &streets,
+                        walker.id,
+                        [[east, south]; 2],
+                    )?;
                     Some((walker.clone(), Vec3::new(east, up, south)))
                 })
                 .collect();

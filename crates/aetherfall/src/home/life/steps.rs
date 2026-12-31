@@ -51,6 +51,21 @@ impl Foot {
     }
 }
 
+/// How long children take to get onto a play piece and off it.
+pub const GETS_ON_PIECE_S: f32 = 2.0;
+pub const GETS_OFF_PIECE_S: f32 = 1.8;
+
+/// How somebody is on a play piece.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OnPiece {
+    /// From standing before the seat.
+    GetsOn { done: f32 },
+    /// Seated: how long already.
+    Rides { for_s: f32 },
+    /// To standing there again.
+    GetsOff { done: f32 },
+}
+
 /// How a walker's figure moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gait {
@@ -99,6 +114,8 @@ pub enum Gait {
         strides: f32,
         share: f32,
     },
+    /// On a swing, a seesaw or a roundabout.
+    OnPiece(OnPiece),
     /// Its stride follows the way it covers: players, a hall's crew.
     Follows,
 }

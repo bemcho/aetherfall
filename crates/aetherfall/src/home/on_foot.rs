@@ -1,9 +1,14 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
+pub(super) mod city_doors;
 mod climb;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod climb_mode;
+pub(super) mod compass_doors;
 mod crawl;
 mod edge;
 mod eye;
 mod figure;
+pub(super) mod fixtures;
 pub(crate) mod footsteps;
 mod gate;
 mod great_hall;
@@ -20,6 +25,7 @@ mod solid;
 mod stone;
 #[cfg(test)]
 mod tests;
+mod underside;
 mod walker;
 
 use std::path::PathBuf;
@@ -41,7 +47,7 @@ use gt_settings::{Actions, Binding, Bindings, Dialog, ReduceMotion, SettingsSyst
 
 use super::{
     HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, LiveHint,
-    art::city,
+    art::{city, people_places::pieces::Passer},
     bench::BenchInView,
     city_ready,
     cover_map::CoverMap,
@@ -57,6 +63,7 @@ use crate::{
     widgets,
 };
 use crawl::Slope;
+use fixtures::{AmongMoving, Carried, MovingBox, MovingSolids};
 #[cfg(test)]
 pub(super) use people::step_in_the_open;
 use people::{AmongPeople, People};
@@ -104,6 +111,87 @@ impl OnFoot {
         } else {
             Vec2::ZERO
         }
+    }
+
+    /// The player as what moves in the city meets them. Nobody while they lie after a fall.
+    pub(super) fn passer(&self) -> Option<Passer> {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.walker.balance.down() {
+            return None;
+        }
+        let rules = &self.rules;
+        let speed_m_s = match self.walker.posture {
+            _ if !self.active => 0.,
+            walker::Posture::Standing if self.steering.runs => rules.run_m_s,
+            walker::Posture::Standing => rules.walk_m_s,
+            walker::Posture::Crouched => rules.crouch_m_s,
+            _ => 0.,
+        };
+        let way = walker::heading(self.steering, self.eye.way_yaw());
+        Some(Passer {
+            feet: self.walker.feet,
+            size: rules.body_in(self.walker.posture),
+            goes: way * rules.scale.metres(speed_m_s),
+        })
+    }
+
+    /// Whether some of the body is in the box. Whoever lies reaches as far as their hands.
+    pub(super) fn is_in(&self, room: &MovingBox) -> bool {
+        let touches = |feet: Vec3, size: BodySize| {
+            room.is_beside(feet, size, 0.) && room.gap(feet.xz()).units < size.radius_m
+        };
+        let (walker, rules) = (&self.walker, &self.rules);
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if walker.balance.down() {
+            // Limbs lie any way round.
+            let post = rules.lying_post();
+            let sprawled = BodySize {
+                radius_m: post.radius_m + rules.scale.metres(rules.lying_ahead_m),
+                ..post
+            };
+            return touches(walker.feet, sprawled);
+        }
+        match &walker.posture {
+            walker::Posture::Lying(lying) => {
+                let mut posts = lying.posts().iter();
+                posts.any(|&post| touches(post, rules.lying_post()))
+            }
+            &posture => touches(walker.feet, rules.body_in(posture)),
+        }
+    }
+
+    /// Whoever is on something that moves goes along with it. A lying body is laid down anew, for
+    /// each of its supports has to find its floor there. In the air only a closed room takes it.
+    fn go_along(&mut self, solid: &AmongMoving<'_, impl Footing>) {
+        if let walker::Posture::InTheAir(jump) = &mut self.walker.posture {
+            if let Some(way) = solid.room_has_gone(self.walker.feet) {
+                jump.goes_along(way);
+                self.walker.feet += way;
+            }
+            return;
+        }
+        let Some(Carried { feet, turned_rad }) = solid.carried(self.walker.feet) else {
+            return;
+        };
+        let walker = &mut self.walker;
+        let facing = walker.facing + turned_rad;
+        match walker.posture {
+            walker::Posture::Standing | walker::Posture::Crouched => {}
+            walker::Posture::Rolling(mut roll) => {
+                roll.goes_round(turned_rad);
+                walker.posture = walker::Posture::Rolling(roll);
+            }
+            walker::Posture::Lying(_) => {
+                match crawl::room_to_lie(feet, facing, solid, &self.rules) {
+                    Some(lying) => walker.posture = walker::Posture::Lying(lying),
+                    // Rather on the floor with less than its whole length checked than left behind.
+                    None => walker.posture = walker::Posture::Crouched,
+                }
+            }
+            walker::Posture::InTheAir(_) | walker::Posture::Climbing(_) => return,
+        }
+        walker.feet = feet;
+        walker.facing = facing;
     }
 
     /// Somebody at `feet` who goes `goes_m_s`, for tests of what the city does about them.
@@ -180,10 +268,16 @@ pub(super) fn add(app: &mut App) {
         .or_eager(resource_removed::<OnFoot>)
         .or_eager(resource_exists_and_changed::<Bindings<Action>>);
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-    let update_guide = update_guide.or_eager(grip_changed);
+    let update_guide = {
+        climb_mode::add(app);
+        update_guide
+            .or_eager(grip_changed)
+            .or_eager(resource_exists_and_changed::<gt_settings::Settings>)
+    };
     app.init_resource::<Trial>()
         // The camera makes it too, but a Home without one can offer the walk as well.
         .init_resource::<CoverMap>()
+        .init_resource::<MovingSolids>()
         .configure_sets(
             Update,
             (Read, Step, Pose)
@@ -208,6 +302,7 @@ pub(super) fn add(app: &mut App) {
                     .chain()
                     .in_set(Read),
                 step.in_set(Step).run_if(walking),
+                forget_where_boxes_stood.in_set(Step).after(step),
                 pose.in_set(Pose).run_if(walking),
                 name_the_keys.in_set(Pose).run_if(update_guide),
             ),
@@ -233,7 +328,10 @@ pub(super) fn add(app: &mut App) {
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     ragdoll::add(app);
     rooms::add(app);
+    city_doors::add(app);
+    compass_doors::add(app);
     great_hall::add(app);
+    underside::add(app);
 }
 
 /// Whoever reads an action before `Update` comes after this, or one press does two things.
@@ -331,6 +429,8 @@ fn add_button(
 
 #[derive(SystemParam)]
 struct Access<'w, 's> {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    settings: Option<Res<'w, gt_settings::Settings>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     dialogs: Query<'w, 's, (), With<Dialog>>,
     covers: Query<'w, 's, (), With<crate::scene::HomeCover>>,
@@ -506,6 +606,9 @@ impl Trial {
         match result {
             Ok(stone) => {
                 show_in_notice(notices, stone.point_words());
+                if matches!(&stone, Stone::City(ground) if ground.moving_lift) {
+                    commands.insert_resource(underside::LiftAccess);
+                }
                 commands.insert_resource(stone);
             }
             Err(error) => {
@@ -640,6 +743,10 @@ fn read(
     walk.active = access.open();
     *was_at_the_bench = access.bench.is_in_view();
     walk.steering = Steering::default();
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    if !walk.active || *was_at_the_bench {
+        walk.walker.balance.climbing = default();
+    }
     if !walk.active {
         walk.walker.halt();
         if !access.windows.single().is_ok_and(|win| win.focused) {
@@ -667,6 +774,19 @@ fn read(
     // A press in the picture that starts the walk or ends a menu belonged to what was there before.
     let pressed = |action| was_steered && actions.just_pressed(action);
     walk.steering.jumps = pressed(Action::FootJump);
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    {
+        let automatic = climb_mode::automatic(access.settings.as_deref());
+        // S must still release a grip while W and Jump are held together.
+        if automatic && hanging(walk) && keys.pressed(walker::BACK) {
+            walk.steering.forward = -1.;
+        }
+        walk.walker.balance.climbing.read(
+            automatic,
+            walk.steering.jumps,
+            actions.pressed(Action::FootJump),
+        );
+    }
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     walk.walker
         .balance
@@ -765,7 +885,7 @@ impl Footing for AsTheGateStands<'_> {
 
 fn step(
     mut person: ResMut<OnFoot>,
-    (stone, people): (Res<Stone>, People),
+    (stone, people, moving): (Res<Stone>, People, Res<MovingSolids>),
     house: Res<rooms::House>,
     look: Res<HomeLook>,
     time: Res<Time<Real>>,
@@ -786,6 +906,8 @@ fn step(
         is_open: gate_is_open,
         root: Vec3::Y * look.table.root_height_m(),
     };
+    let solid = moving.around(walk.walker.feet, &solid);
+    walk.go_along(&solid);
     let mut among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     if ragdoll::takes_over(walk, &among_people, seconds.min(0.25)) {
@@ -793,9 +915,14 @@ fn step(
     }
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     let before_step = walk.walker;
-    if walk.walker.has_climb
-        && (walk.steering.jumps || matches!(walk.walker.posture, walker::Posture::Climbing(_)))
-    {
+    let planning =
+        walk.steering.jumps || matches!(walk.walker.posture, walker::Posture::Climbing(_));
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let planning = planning
+        || (walk.walker.balance.climbing.held()
+            && walk.steering.forward > 0.
+            && walk.walker.posture == walker::Posture::Standing);
+    if walk.walker.has_climb && planning {
         among_people.include_climb_route(walk.walker.feet, &people, &walk.rules);
     }
     walk.walker.follow_keys(
@@ -831,6 +958,10 @@ fn step(
         show_in_notice(&mut notices, NOT_WALKED_YET);
     }
     *was_lost_ahead = is_lost_ahead;
+}
+
+fn forget_where_boxes_stood(mut moving: ResMut<MovingSolids>) {
+    moving.settle();
 }
 
 fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
@@ -915,16 +1046,23 @@ fn grip_changed(walk: Option<Res<OnFoot>>, mut before: Local<bool>) -> bool {
 /// The line in the corner that names the city's keys names the walk's while somebody walks.
 fn name_the_keys(
     walk: Option<Res<OnFoot>>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))] settings: Option<
+        Res<gt_settings::Settings>,
+    >,
     bindings: Res<Bindings<Action>>,
     hints: Query<&Children, With<LiveHint>>,
     mut texts: Query<&mut Text>,
 ) {
     let words = match walk {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        Some(walk) if hanging(&walk) => format!(
-            "Hanging · W pull up · S let go · {} kick away · G leave · Esc Menu",
-            key_cap(bindings.binding(Action::FootJump))
-        ),
+        Some(walk) if hanging(&walk) => {
+            let jump = key_cap(bindings.binding(Action::FootJump));
+            if climb_mode::automatic(settings.as_deref()) {
+                format!("Hanging · W or {jump} pull up · S let go · G leave · Esc Menu")
+            } else {
+                format!("Hanging · W pull up · S let go · {jump} kick away · G leave · Esc Menu")
+            }
+        }
         Some(_) => keys_while_walking(&bindings),
         None => LIVE_TO_BATTLE.to_owned(),
     };

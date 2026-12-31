@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bake what stops a walking body in the whole city, in cells that the game loads around the walker.
 
-    python3 -B tools/bake_walk_tiles.py CITY OUT --gardens GARDENS --greenhouse GREENHOUSE [--rooms Walking.glb]
+    python3 -B tools/bake_walk_tiles.py CITY OUT --gardens GARDENS --greenhouse GREENHOUSE [--rooms Walking.glb] [--moving-lift]
     python3 -B tools/bake_walk_tiles.py CITY OUT --only-water
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
@@ -189,10 +189,10 @@ class House:
             asked_low=self.asked.low.tolist(), asked_high=self.asked.high.tolist())
 
 
-def heap_up(city, parts, heaps, house=None, gardens=None):
+def heap_up(city, parts, heaps, house=None, gardens=None, *, moving_lift=False):
     """All solid triangles of the city's parts into their cells."""
     everywhere = Box(np.full(3, -np.inf), np.full(3, np.inf))
-    obstacles = Obstacles(with_rooms=house is not None)
+    obstacles = Obstacles(with_rooms=house is not None, moving_lift=moving_lift)
     for part in parts:
         try:
             raw = gardens.standing(city, part) if gardens else read_detail(city, part)
@@ -204,6 +204,7 @@ def heap_up(city, parts, heaps, house=None, gardens=None):
                     house.add(faces)
         except (ValueError, KeyError, TypeError, IndexError, struct.error) as error:
             raise BakeError(f"{part['id']}: {error}") from error
+    obstacles.check_lift()
     if not heaps.cells:
         raise BakeError("nothing in this city is solid")
     if house and not obstacles.hidden_nodes:
@@ -247,7 +248,7 @@ def add_water(city, out):
     return raw
 
 
-def bake(city, out, walking=None, gardens_folder=None, greenhouse=None):
+def bake(city, out, walking=None, gardens_folder=None, greenhouse=None, *, moving_lift=False):
     """`out` appears only when all of it is there. `gardens_folder` and `greenhouse` are the folders of the city's
     gardens and of its greenhouse."""
     require(not out.exists(), f"{out} exists already")
@@ -257,7 +258,8 @@ def bake(city, out, walking=None, gardens_folder=None, greenhouse=None):
         baked, plain = (Path(folder) / name for name in ("baked", "plain"))
         baked.mkdir()
         plain.mkdir()
-        index = bake_into(city, baked, Heaps(plain), house, gardens_folder, greenhouse)
+        index = bake_into(city, baked, Heaps(plain), house, gardens_folder, greenhouse,
+                          moving_lift=moving_lift)
         baked.rename(out)
     return index
 
@@ -270,14 +272,14 @@ def write_greenhouse(folder, faces, out, digest):
                                                 high=corners.max(0).tolist())
 
 
-def bake_into(city, out, heaps, house=None, gardens_folder=None, greenhouse=None):
+def bake_into(city, out, heaps, house=None, gardens_folder=None, greenhouse=None, *, moving_lift=False):
     digest, parts = registered_parts(city)
     gardens = Gardens(gardens_folder, digest) if gardens_folder else None
     if gardens:
         gardens.check_parts(parts)
     # Before the long work, so that a wrong folder is told at once.
     greenhouse_stone = greenhouse_faces(greenhouse, digest) if greenhouse else None
-    heap_up(city, parts, heaps, house, gardens)
+    heap_up(city, parts, heaps, house, gardens, moving_lift=moving_lift)
     rim = rim_of_the_water(city, heaps)
     for faces in (rim, gardens.trunks()) if gardens else (rim,):
         heaps.add(faces)
@@ -291,6 +293,8 @@ def bake_into(city, out, heaps, house=None, gardens_folder=None, greenhouse=None
         files.append(written(out, file_name(cell), raw) | dict(east=cell[0], south=cell[1]))
     index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), flow_sha256=flow_sum(city), cell_units=CELL,
                  border_units=BORDER, steps_per_unit=STEPS_PER_UNIT, rim_triangles=len(rim), cells=files)
+    if moving_lift:
+        index["moving_lift"] = True
     if gardens:
         index["gardens"] = gardens.entry()
     if house:
@@ -309,9 +313,11 @@ def main(argv=None):
     parser.add_argument("--gardens", type=Path, help="the folder of the city's gardens")
     parser.add_argument("--greenhouse", type=Path, help="the folder of the city's greenhouse")
     parser.add_argument("--rooms", type=Path, help="Walking.glb: the rooms of the Weigh House")
+    parser.add_argument("--moving-lift", action="store_true",
+                        help="leave the working cabin and its doors to the game's moving solids")
     parser.add_argument("--only-water", action="store_true", help=f"only write {WATER_FILE} beside finished cells")
     args = parser.parse_args(argv)
-    if args.only_water == any((args.gardens, args.greenhouse, args.rooms)):
+    if args.only_water == any((args.gardens, args.greenhouse, args.rooms, args.moving_lift)):
         parser.error("either --only-water or the folders of the gardens and the greenhouse")
     if not args.only_water and not (args.gardens and args.greenhouse):
         parser.error("--gardens and --greenhouse are both needed")
@@ -320,7 +326,8 @@ def main(argv=None):
             raw = add_water(args.city, args.out)
             print(f"{WATER_FILE}: {len(raw)} bytes, SHA-256 {hashlib.sha256(raw).hexdigest()}")
             return 0
-        index = bake(args.city, args.out, args.rooms, args.gardens, args.greenhouse)
+        index = bake(args.city, args.out, args.rooms, args.gardens, args.greenhouse,
+                     moving_lift=args.moving_lift)
     except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
         print(f"Cannot bake the walking tiles: {error}", file=sys.stderr)
         return 1

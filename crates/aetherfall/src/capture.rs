@@ -58,7 +58,7 @@ use writer::{FrameSink, PngFolder, Writer, frame_name};
 
 const SHOT_COPY: &str = "shot.ron";
 const REPORT: &str = "capture.txt";
-/// The revision is known only to a build that was told it.
+/// The commit this program is built from, from `build.rs`: `unknown` for a copy without Git.
 pub(crate) const REVISION: Option<&str> = option_env!("AETHERFALL_REVISION");
 /// Updates in a row with nothing left to load before the clock starts.
 const READY_UPDATES: u32 = 3;

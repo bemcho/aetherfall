@@ -32,7 +32,10 @@ MARKED_PRIMITIVES = {"city-marked": 3, "city-seams": 16}
 SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153,
                      "release-2c4e6706-r18": 282, "release-2c4e6706-r19": 286,
                      "release-2c4e6706-r20": 312, "release-2c4e6706-r21": 312,
-                     "release-2c4e6706-r22": 313}
+                     "release-2c4e6706-r22": 313,
+                     "release-2c4e6706-r23": 313,
+                     "release-2c4e6706-r24": 313,
+                     "release-2c4e6706-r25": 313}
 # The two modules that carry marks, with the materials they have without marks (R6).
 UNMARKED_MODELS = {ISLAND: ["Warm paving", "Sunwarmed rift"], SLOPES: ["Warm paving"]}
 RELEASES = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "aetherfall"
@@ -43,7 +46,7 @@ STONE_MAPS = RELEASES / "release-2c4e6706-r4c/city/modules/maps"
 SURROUND_PX, JOINT_DARKNESS, JOINT_SHARE = 12, 20, 0.5
 # How far a drawn joint may lie off the grid, in blocks: what city_stone.wesl softens (JOINT_SOFT).
 JOINT_TOLERANCE = 0.02
-DIGEST = "ff1ac78a6bc92b18"
+DIGEST = "fc46364c22de369c"
 # The game's graphics memory lines as walk 58 logged them, at quit also with the mark of an early
 # reading. "memory" holds every allowed form; each other case holds one line that must stay an event.
 SHOWN_MEMORY = ("Home: graphics memory moment=home-shown use_mib=1745 first_budget_mib=14706 "

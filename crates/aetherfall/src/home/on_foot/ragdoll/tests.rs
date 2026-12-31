@@ -290,6 +290,7 @@ fn street(stone: &Stone) -> Street<'_> {
         rules: WalkRules::in_metres(),
         posts: vec![],
         closed_gate: None,
+        moving: vec![],
     }
 }
 

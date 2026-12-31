@@ -95,6 +95,7 @@ struct Launch {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Balance {
+    pub(super) climbing: super::climb_mode::ClimbInput,
     pub(super) reach: super::climb::ArmReach,
     pub(super) forward_held: bool,
     pub(super) ready: bool,
