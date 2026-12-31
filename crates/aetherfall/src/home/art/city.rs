@@ -154,12 +154,14 @@ struct FilePin<'a> {
 /// railings outward from the great stair's lowest lanterns are gone (owner, the same day: "remove
 /// those railings").
 /// Streets, heights, water, maps and plants still match R25.
+/// R27 adds six of the square's benches beside narrow ways, and the side stairs' low walls end inside
+/// the four lantern pillars. Streets, heights, water, maps, plants and table still match R26.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r26/city",
+    folder_in_data: "release-2c4e6706-r27/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "45578b8d1631abca9e6f0928715434b24fc81c441c2242ea489136cdc4fa40db",
-        register_pin: "4db11c652b3011e6fded57be1432eee719696af11a98eadccaccd75d92a04c72",
+        placement_pin: "64b2d15bab35ba5f1a053ebc965612c643b5612502b531d8701273b46fce04a8",
+        register_pin: "d3b092c661fa6859ccd948981376bf4d13fb4dabfaebc9e05afe6fe9417f17ef",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

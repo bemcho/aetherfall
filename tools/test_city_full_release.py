@@ -845,6 +845,11 @@ RETIRED_R25 = {"5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5
                "0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6",
                "3554a6e0d5d90f1ff7dce4699083c8dd1580b56c11505dfb4691e57e090a863f",
                "bcec2b518db22c4ced87287647ad3e7bde44a581a6abbdcb2e48a2a33f254d44"}
+# R26 pins replaced by the six benches and the walls that end in the pillars.
+RETIRED_R26 = {"45578b8d1631abca9e6f0928715434b24fc81c441c2242ea489136cdc4fa40db",
+               "4db11c652b3011e6fded57be1432eee719696af11a98eadccaccd75d92a04c72",
+               "53e0f991f8056a87a95c13e81db126dbc28c762446308f4af152893fa12059f2",
+               "099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1"}
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -2287,8 +2292,8 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(field=field):
                 self.assertEqual(getattr(r25, field), getattr(r24, field))
 
-    def test_the_r26_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
-        r25, r26 = release.R25_KTX2, release.INSTALLED
+    def test_the_r26_ktx2_pins_are_fixed(self):
+        r25, r26 = release.R25_KTX2, release.R26_KTX2
         self.assertEqual(r26.name, "2c4e6706-r26-ktx2")
         self.assertIs(release.COMPRESSED[r26.name], r26)
         self.assertEqual(r26.pins, dict(r25.pins) | {
@@ -2304,6 +2309,24 @@ class R6Ktx2Release(SyntheticCity):
         for field in set(r26._fields) - {"name", "pins", *own}:
             with self.subTest(field=field):
                 self.assertEqual(getattr(r26, field), getattr(r25, field))
+
+    def test_the_r27_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
+        r26, r27 = release.R26_KTX2, release.INSTALLED
+        self.assertEqual(r27.name, "2c4e6706-r27-ktx2")
+        self.assertIs(release.COMPRESSED[r27.name], r27)
+        self.assertEqual(r27.pins, dict(r26.pins) | {
+            release.PLACEMENT: "64b2d15bab35ba5f1a053ebc965612c643b5612502b531d8701273b46fce04a8",
+        })
+        own = {"register": "d3b092c661fa6859ccd948981376bf4d13fb4dabfaebc9e05afe6fe9417f17ef",
+               "register_size": 170821,
+               "distance_bounds": "155f2307e042a91c7cfa35c18015f2ab70e742c6992438e123b7e4b424be284d",
+               "sums": "a6516d7f33c9fc95ba1419785089844c0950f23096b011ddbf65c3585cb2ee1d"}
+        for field, pin in own.items():
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r27, field), pin)
+        for field in set(r27._fields) - {"name", "pins", *own}:
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r27, field), getattr(r26, field))
 
     def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
@@ -2374,7 +2397,13 @@ class R6Ktx2Release(SyntheticCity):
                                   | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15
                                   | RETIRED_R16 | RETIRED_R18 | RETIRED_R19 | RETIRED_R20 | RETIRED_R21
                                   | RETIRED_R22 | RETIRED_R23 | RETIRED_R24
-                                  | RETIRED_R25)):
+                                  | RETIRED_R25),
+                                 (release.R27_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
+                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
+                                  | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15
+                                  | RETIRED_R16 | RETIRED_R18 | RETIRED_R19 | RETIRED_R20 | RETIRED_R21
+                                  | RETIRED_R22 | RETIRED_R23 | RETIRED_R24
+                                  | RETIRED_R25 | RETIRED_R26)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
                     with self.subTest(field=field):
@@ -2398,7 +2427,7 @@ class R6Ktx2Release(SyntheticCity):
                         release.R12_KTX2, release.R13_KTX2, release.R14_KTX2,
                         release.R15_KTX2, release.R16_KTX2, release.R18_KTX2, release.R19_KTX2,
                         release.R20_KTX2, release.R21_KTX2, release.R22_KTX2, release.R23_KTX2, release.R24_KTX2, release.R25_KTX2,
-                        release.R26_KTX2):
+                        release.R26_KTX2, release.R27_KTX2):
             with self.subTest(version=version.name):
                 with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
                         patch("sys.argv", ["check", "city", "--version", version.name]), \
@@ -5243,7 +5272,7 @@ class HouseDomes(DomesCity):
         for later in (release.R12_KTX2, release.R13_KTX2, release.R14_KTX2, release.R15_KTX2,
                       release.R16_KTX2, release.R18_KTX2, release.R19_KTX2,
                       release.R20_KTX2, release.R21_KTX2, release.R22_KTX2, release.R23_KTX2, release.R24_KTX2, release.R25_KTX2,
-                        release.R26_KTX2):
+                        release.R26_KTX2, release.R27_KTX2):
             self.assertEqual(earlier.pop(later.name).dome_parts, frozenset(release.DOME_KINDS))
         for version in (release.original(), *earlier.values(), release.R8_FORM,
                         release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
@@ -5830,7 +5859,7 @@ class IslandSeams(unittest.TestCase):
         self.assertEqual([name for name, version in release.COMPRESSED.items() if version.seam_part],
                          [release.R18_KTX2.name, release.R19_KTX2.name, release.R20_KTX2.name,
                           release.R21_KTX2.name, release.R22_KTX2.name, release.R23_KTX2.name, release.R24_KTX2.name, release.R25_KTX2.name,
-                          release.R26_KTX2.name])
+                          release.R26_KTX2.name, release.R27_KTX2.name])
 
     def test_one_file_of_the_seams_makes_a_draft_an_r18(self):
         for tier in release.TIERS:
@@ -6400,12 +6429,29 @@ class InstalledR26Ktx2(SealedCompressedRelease, unittest.TestCase):
                 self.assertEqual(hashlib.sha256(sums).hexdigest(), expected)
 
 
+class InstalledR27Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R27_KTX2
+    PACKAGE = "release-2c4e6706-r27"
+    LABEL = "R27"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 369 maps are more files than the original has.
+
+    def test_the_gardens_greenhouse_and_walking_ground_match_the_six_benches(self):
+        for folder, expected in (
+            ("gardens", "f66591fc14a9dd7aeb169847891671fce24d4b7461bcd69f6a3e6800750051e0"),
+            ("greenhouse", "3d1c7cb055cdc5de76a23b509fbcbefe896dcfd678ded0c3d07f28116328e982"),
+            ("walk", "e17c5914805968cfc1f46f504dfa96e9246ff02a199fc66bbe10c32cb67c2bc9"),
+        ):
+            with self.subTest(folder=folder):
+                sums = (self.city.parent / folder / release.SUMS).read_bytes()
+                self.assertEqual(hashlib.sha256(sums).hexdigest(), expected)
+
+
 class InstalledOthers(unittest.TestCase):
     """The retired releases on disk stay distinct inputs: the installed Version refuses them."""
 
-    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r25(self):
+    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r26(self):
         for other in ("r8e1", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18",
-                      "r19", "r20", "r21", "r22", "r23", "r24", "r25"):
+                      "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26"):
             city = Path(os.environ.get(f"AETHERFALL_{other.upper()}_CITY_DIR",
                                        data_home() / f"release-2c4e6706-{other}/city"))
             with self.subTest(other=other):
