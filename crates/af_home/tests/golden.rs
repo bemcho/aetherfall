@@ -464,6 +464,32 @@ fn assert_golden(name: &str, until: HomeTick, hash_lines: usize) {
         &run_log(HomeData::builtin().unwrap(), pack, &log, until),
     );
 }
+fn recorded_months() -> Vec<String> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let files = fs::read_dir(folder).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    names
+        .filter_map(|name| Some(name.strip_suffix(".log")?.to_owned()))
+        .collect()
+}
+
+/// The hash lines are of the state alone. So this holds for new data that changes nothing in the
+/// first Month, before its hash stands in the headers.
+#[test]
+fn every_recorded_month_plays_to_its_hashes_under_the_loaded_data() {
+    let names = recorded_months();
+    assert_eq!(names.len(), 21);
+    for name in names {
+        let log = HomeLog::from_text(&fixture(&format!("{name}.log"))).unwrap();
+        let (_, recorded) = read_fixture(&fixture(&format!("{name}.hashes"))).unwrap();
+        let (last_tick, _) = recorded.last().unwrap().split_once(' ').unwrap();
+        let pack = pack_for_log(&log, Some(test_pack())).unwrap();
+        let until = last_tick.parse().unwrap();
+        let played = run_log(HomeData::builtin().unwrap(), pack, &log, until);
+        assert_eq!(played, recorded, "{name}");
+    }
+}
+
 fn golden(area: Area) {
     assert_golden(&tender_fixture(area), gate_tick(), TENDER_HASH_LINES);
 }

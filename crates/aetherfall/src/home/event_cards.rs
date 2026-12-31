@@ -764,7 +764,7 @@ mod tests {
                     let hit = parts(app, pair[1])[0];
                     let gap = if index == 0 { ACTION_HEIGHT_PX } else { 25. };
                     WindowCase {
-                        name: &id,
+                        name: id.clone().leak(),
                         panel,
                         first: parts(app, panel)[0],
                         content: pair[0],
