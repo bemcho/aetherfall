@@ -17,10 +17,11 @@ use crate::{
     jobs::{self, JobChoice},
     ledger::HomeState,
     sim::HomeSim,
+    tender,
     time::{Day, dusk_of},
 };
 use af_sim::fixed::{Aether60, aether};
-use forecast::{loses_an_aim, purse_aim, short_aim_helped};
+use forecast::{loses_an_aim, most_points_for_short_aims, purse_aim, short_aim_helped};
 use open_order::open_order;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -224,7 +225,8 @@ fn work_of_kind(open: &[Work], kind: JobKind) -> Option<&Work> {
 }
 
 /// Every job that the rules allow on a free Bench now. One that keeps the purse Aim goes first, then
-/// one that was stopped, which is paid for, and then they go Bench by Bench as the halls offer them.
+/// one that was stopped, which is paid for. A finding better kept from the Weighing goes behind the
+/// other, and then they go Bench by Bench as the halls offer them.
 fn open_work(sim: &HomeSim) -> Vec<Work> {
     let benches = sim.ledger().benches.iter();
     let mut open: Vec<_> = benches
@@ -233,9 +235,28 @@ fn open_work(sim: &HomeSim) -> Vec<Work> {
         .collect();
     open.sort_by_key(|work| {
         let costs_the_aim = work.purse_aim != PurseAim::Kept;
-        (costs_the_aim, work.start == WorkStart::Begin)
+        (
+            costs_the_aim,
+            work.start == WorkStart::Begin,
+            points_left_to_the_weighing(sim, work),
+        )
     });
     open
+}
+
+/// The points for short Aims that `work` would leave to the Weighing, where the winner names the
+/// use of the finding. The Quiet Say of a later finding lets the player name it.
+fn points_left_to_the_weighing(sim: &HomeSim, work: &Work) -> i32 {
+    let (JobChoice::Research { discovery }, WorkEnd::OnDay(proof_day)) = (&work.job, work.end)
+    else {
+        return 0;
+    };
+    let state = state_of(sim);
+    if tender::weighing_takes(&state, sim.data(), proof_day) {
+        most_points_for_short_aims(&state, sim.data(), discovery)
+    } else {
+        0
+    }
 }
 
 /// `job` on `bench`; `None` where the rules refuse it.

@@ -10,7 +10,7 @@ use crate::{
     ledger::{Bench, EchoState, HomeState, Job, Project},
     purse,
     summary::{Aim, purse_target},
-    tender,
+    tender::{self, TenderOption},
     time::{Day, dusk_of},
 };
 use af_cards::use_row::Measure;
@@ -80,13 +80,16 @@ impl Outlook {
     }
 }
 
-/// How the measures with an Aim end in the home as it is `now`, and once a use is `built`.
-pub(super) fn outlooks(now: &HomeState, built: &HomeState, data: &HomeData) -> [Outlook; 2] {
-    let aims = [
+fn measures_with_an_aim(data: &HomeData) -> [(Aim, Measure, i32); 2] {
+    [
         (Aim::Hearth, Measure::Hearth, data.aims.hearth),
         (Aim::Guard, Measure::Guard, data.aims.guard),
-    ];
-    aims.map(|(aim, measure, target)| Outlook {
+    ]
+}
+
+/// How the measures with an Aim end in the home as it is `now`, and once a use is `built`.
+pub(super) fn outlooks(now: &HomeState, built: &HomeState, data: &HomeData) -> [Outlook; 2] {
+    measures_with_an_aim(data).map(|(aim, measure, target)| Outlook {
         aim,
         target,
         without: measure_at_the_close(now, data, measure),
@@ -120,11 +123,33 @@ pub(super) fn loses_an_aim(now: &HomeState, built: &HomeState, data: &HomeData) 
 
 /// Whether Hearth, Guard and the purse each come to their Aim.
 fn aims_met_at_the_close(state: &HomeState, data: &HomeData) -> [bool; 3] {
-    [
-        measure_at_the_close(state, data, Measure::Hearth) >= data.aims.hearth,
-        measure_at_the_close(state, data, Measure::Guard) >= data.aims.guard,
-        purse_aim(state, data) == PurseAim::Kept,
-    ]
+    let [hearth, guard] = measures_with_an_aim(data)
+        .map(|(_, measure, target)| measure_at_the_close(state, data, measure) >= target);
+    [hearth, guard, purse_aim(state, data) == PurseAim::Kept]
+}
+
+/// The points by which the best use of `discovery`, built at a Say, brings Hearth and Guard nearer
+/// to the Aims they are short of.
+pub(super) fn most_points_for_short_aims(
+    state: &HomeState,
+    data: &HomeData,
+    discovery: &str,
+) -> i32 {
+    let lacks = measures_with_an_aim(data).map(|(_, measure, target)| {
+        let lack = target - measure_at_the_close(state, data, measure);
+        (measure, lack.max(0))
+    });
+    let points_of = |option: TenderOption| -> i32 {
+        let moves = option.effect.measures.into_iter();
+        moves
+            .flat_map(|(moved, by)| {
+                let lacks = lacks.iter().filter(move |(measure, _)| *measure == moved);
+                lacks.map(move |(_, lack)| by.clamp(0, *lack))
+            })
+            .sum()
+    };
+    let options = tender::options_of(data, discovery).into_iter();
+    options.map(points_of).max().unwrap_or(0)
 }
 
 /// What `measure` comes to by the changes that the ledger already holds: those of events, of a
