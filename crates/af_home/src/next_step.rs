@@ -1270,9 +1270,13 @@ mod tests {
 
     // Every rule, in every state of a played Month.
 
+    fn copy_of(sim: &HomeSim) -> HomeSim {
+        with_purse(sim, sim.ledger().aether)
+    }
+
     /// `sim` after `action`, with `sim` left as it is.
     fn after(sim: &HomeSim, action: HomeAction) -> HomeSim {
-        let mut copy = with_purse(sim, sim.ledger().aether);
+        let mut copy = copy_of(sim);
         copy.apply_held(&[crate::command::HomeCommand {
             tick: copy.tick(),
             action,
@@ -1302,7 +1306,7 @@ mod tests {
     /// Runs a copy of `sim` to the dawn of `until`, or to the first card that holds the clock.
     fn assert_nothing_known_comes_before(sim: &HomeSim, until: Option<Day>) {
         let after_the_month = sim.data().clock.month_days + 1;
-        let mut copy = with_purse(sim, sim.ledger().aether);
+        let mut copy = copy_of(sim);
         while copy.tick() < dawn_of(until.unwrap_or(after_the_month)) && !copy.blocked() {
             copy.step(&[]);
             let mut events = copy.events().iter();
@@ -1396,6 +1400,18 @@ mod tests {
         })
     }
 
+    /// At the dawn after the Weighing the gate opens before the next command is taken, though
+    /// `sim.check` still allows that command. The hint then turns to the gate.
+    fn gate_opens_before_a_command(sim: &HomeSim) -> bool {
+        let mut copy = copy_of(sim);
+        copy.apply_held(&[]);
+        let opens = copy.ledger().prompts != sim.ledger().prompts;
+        if opens {
+            assert_eq!(next_step(&copy), NextStep::Answer(Prompt::AwaitResult));
+        }
+        opens
+    }
+
     #[test]
     fn what_is_offered_holds_in_every_state_of_the_recorded_months() {
         for (log, mut sim) in recorded_months() {
@@ -1403,7 +1419,9 @@ mod tests {
             replay_steps(&mut sim, &log, dawn_of(47), |_, sim| {
                 let step = next_step(sim);
                 if last.as_ref() != Some(&step) {
-                    assert_offer_holds(sim, &step);
+                    if !gate_opens_before_a_command(sim) {
+                        assert_offer_holds(sim, &step);
+                    }
                     last = Some(step);
                 }
             });
