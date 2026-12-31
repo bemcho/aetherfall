@@ -1319,10 +1319,10 @@ mod tests {
             .map(|battle| [home_with_the_pack(), home()].map(|sim| reached(sim, battle)));
         // Hearth, Guard, purse and question: with a card pack, and without one.
         let expected = [
-            [[56, 62, 1_000, 1], [56, 62, 1_200, 0]],
-            [[56, 62, 700, 1], [56, 62, 900, 0]],
-            [[56, 62, 955, 1], [56, 62, 1_155, 0]],
-            [[56, 62, 655, 1], [56, 62, 855, 0]],
+            [[59, 60, 990, 1], [59, 60, 1_170, 0]],
+            [[59, 60, 690, 1], [59, 60, 870, 0]],
+            [[59, 60, 990, 1], [59, 60, 1_170, 0]],
+            [[59, 60, 690, 1], [59, 60, 870, 0]],
         ];
         assert_eq!(by_battle, expected);
     }

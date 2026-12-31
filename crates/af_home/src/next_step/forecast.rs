@@ -140,16 +140,17 @@ pub(super) fn most_points_for_short_aims(
         (measure, lack.max(0))
     });
     let points_of = |option: TenderOption| -> i32 {
-        let moves = option.effect.measures.into_iter();
-        moves
-            .flat_map(|(moved, by)| {
-                let lacks = lacks.iter().filter(move |(measure, _)| *measure == moved);
-                lacks.map(move |(_, lack)| by.clamp(0, *lack))
-            })
-            .sum()
+        let points = lacks.map(|(measure, lack)| gain_of(&option, measure).clamp(0, lack));
+        points.iter().sum()
     };
     let options = tender::options_of(data, discovery).into_iter();
     options.map(points_of).max().unwrap_or(0)
+}
+
+fn gain_of(option: &TenderOption, measure: Measure) -> i32 {
+    let moves = option.effect.measures.iter();
+    let moves = moves.filter(|(moved, _)| *moved == measure);
+    moves.map(|(_, by)| by).sum()
 }
 
 /// What `measure` comes to by the changes that the ledger already holds: those of events, of a

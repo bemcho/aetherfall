@@ -1,7 +1,10 @@
 //! A search for orders that serve the player better than the hint. Months are played with varied
 //! orders. On some of their dawns and dusks each order that is open is given in a copy, which then
-//! obeys the hint to the close. A copy that obeys the hint from the start must meet as many Aims as
-//! the best of them.
+//! obeys the hint to the close. Where the best of them meets more Aims than a copy that obeys the
+//! hint from the start, that is a case.
+//!
+//! The hint has a rule against two kinds of case, and of those none may be left. It is no perfect
+//! player: of each other kind there may be as many as there were when its rules were chosen.
 //!
 //! The hint names no answer to a card, so all copies of a Month answer their cards by the same rule.
 //! To stop a job is no open order (`OpenOrder`), and is not tried; the Months themselves do stop jobs.
@@ -30,7 +33,7 @@ use af_sim::{
     ids::Faction,
     outcome::EndReason,
 };
-use std::{collections::BTreeMap, fmt, ops::Range};
+use std::{cmp::Ordering, collections::BTreeMap, fmt, ops::Range, sync::LazyLock};
 
 /// So many Months are searched with the other tests, and so many by `--ignored`.
 const FEW_MONTHS: Range<u64> = 0..600;
@@ -40,6 +43,16 @@ const MANY_MONTHS: Range<u64> = 0..12_000;
 const MOMENTS_FOR_A_LOOK: usize = 12;
 
 const HIGHEST_PURSE_AETHER: usize = 1_200;
+
+/// The cases in `FEW_MONTHS` of each kind that no rule of the hint is against.
+const CEILINGS: [(Kind, usize); 6] = [
+    (Kind::UseWithAnotherGain, 1),
+    (Kind::Finding, 30),
+    (Kind::Readying, 12),
+    (Kind::Nets, 0),
+    (Kind::LuckyWork, 15),
+    (Kind::Shelf, 308),
+];
 
 /// The same row of numbers for the same seed.
 struct Random {
@@ -266,7 +279,7 @@ enum Kind {
     /// Tables shorten the question until it ends in the Month.
     UseWithAnotherGain,
     /// The question, while it could still end in the Month.
-    Question,
+    LateQuestion,
     /// Research of a finding, while it could still end in the Month.
     Finding,
     /// A use to ready, while it could still end in the Month.
@@ -299,7 +312,7 @@ impl Kind {
         }
         match work.job.kind() {
             JobKind::Research => Self::Finding,
-            JobKind::AskQuestion => Self::Question,
+            JobKind::AskQuestion => Self::LateQuestion,
             JobKind::ReadyUse => Self::Readying,
             JobKind::MendingNets => Self::Nets,
         }
@@ -417,8 +430,43 @@ impl Found {
         self.cases.extend(better_order(sim, month, others));
     }
 
+    fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Case> {
+        self.cases.iter().filter(move |case| case.kind == kind)
+    }
+
     fn count(&self, kind: Kind) -> usize {
-        self.cases.iter().filter(|case| case.kind == kind).count()
+        self.of_kind(kind).count()
+    }
+
+    fn list(&self, kind: Kind) -> String {
+        let cases = self.of_kind(kind).map(Case::to_string);
+        cases.collect::<Vec<_>>().join("\n")
+    }
+
+    /// What to do where the cases of `kind` are not as many as its `ceiling`.
+    fn complaint(&self, kind: Kind, ceiling: usize) -> Option<String> {
+        let count = self.count(kind);
+        match count.cmp(&ceiling) {
+            Ordering::Equal => None,
+            Ordering::Less => Some(format!(
+                "{kind:?}: {count} cases, fewer than the {ceiling} in CEILINGS. The hint is better: \
+                 put the ceiling down to {count}."
+            )),
+            Ordering::Greater => Some(format!(
+                "{kind:?}: {count} cases, more than the {ceiling} in CEILINGS. The hint is worse:\n{}",
+                self.list(kind)
+            )),
+        }
+    }
+
+    fn assert_none_of(&self, kind: Kind) {
+        let count = self.count(kind);
+        assert_eq!(
+            count,
+            0,
+            "{kind:?}: orders that beat the hint\n{}",
+            self.list(kind)
+        );
     }
 
     fn tell(&self) {
@@ -490,20 +538,30 @@ fn search(months: Range<u64>) -> Found {
     found
 }
 
-/// The hint has a rule for each of these, so that no such order may beat it.
-fn assert_the_rules_leave_no_case(found: &Found) {
-    for kind in [Kind::RefusedUse, Kind::Question] {
-        assert_eq!(found.count(kind), 0, "{kind:?}: orders that beat the hint");
-    }
+/// One search for all the tests that read it.
+static IN_FEW_MONTHS: LazyLock<Found> = LazyLock::new(|| search(FEW_MONTHS));
+
+#[test]
+fn no_use_is_refused_that_would_bring_its_aim() {
+    IN_FEW_MONTHS.assert_none_of(Kind::RefusedUse);
 }
 
 #[test]
-fn no_use_and_no_question_beats_the_hint() {
-    assert_the_rules_leave_no_case(&search(FEW_MONTHS));
+fn no_question_comes_too_late() {
+    IN_FEW_MONTHS.assert_none_of(Kind::LateQuestion);
+}
+
+#[test]
+fn the_other_kinds_of_case_are_as_many_as_their_ceilings() {
+    let complaints = CEILINGS.map(|(kind, ceiling)| IN_FEW_MONTHS.complaint(kind, ceiling));
+    let complaints: Vec<_> = complaints.into_iter().flatten().collect();
+    assert!(complaints.is_empty(), "{}", complaints.join("\n"));
 }
 
 #[test]
 #[ignore = "takes minutes"]
-fn no_use_and_no_question_beats_the_hint_in_many_months() {
-    assert_the_rules_leave_no_case(&search(MANY_MONTHS));
+fn no_use_is_refused_and_no_question_comes_too_late_in_many_months() {
+    let found = search(MANY_MONTHS);
+    found.assert_none_of(Kind::RefusedUse);
+    found.assert_none_of(Kind::LateQuestion);
 }
