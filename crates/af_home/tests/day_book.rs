@@ -759,7 +759,7 @@ const EVERY_FACT: &str = r#"
 (fact:MeasureMoved(measure:Hearth,delta:1,cause:Shelf(plot:1)))
 (fact:TrustMoved(faction:Ironcrown,delta:-2))
 (fact:MonthClosed)
-(fact:Income)
+(fact:Income())
 (fact:SayRead(holder:None,area:Planet))
 (fact:TrialChosen(discovery:"PLA-2c",manner:Closed,by_default:true))
 (fact:UseBuilt(use_id:"PLA-2c.Science",from:Say))

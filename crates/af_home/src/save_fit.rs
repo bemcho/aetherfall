@@ -268,7 +268,7 @@ fn names_in(ledger: &Ledger) -> Names<'_> {
         names.job(&project.job);
         project.bench.into_iter().for_each(|id| names.bench(id));
     }
-    for covenant in &ledger.covenant {
+    if let Some(covenant) = &ledger.covenant {
         names.discovery(&covenant.discovery);
         names.use_id(&covenant.use_id);
     }
@@ -311,7 +311,7 @@ fn names_in(ledger: &Ledger) -> Names<'_> {
     for mark in &ledger.marks {
         names.mark(mark);
     }
-    for question in &ledger.question {
+    if let Some(question) = &ledger.question {
         names.question_tags.push(&question.tag);
     }
     for bench in &ledger.benches {
