@@ -235,11 +235,12 @@ fn independent_reach_from_the_rail_to_the_raised_door() {
 fn the_raised_door_opens_during_a_pull_and_allows_the_next_step() {
     use crate::home::on_foot::{city_doors, fixtures::MovingSolids};
     let rules = WalkRules::trial();
-    let stone = installed_stone(SILL);
-    let feet = feet_under(&stone, SILL, &rules);
     for source in [Source::Tidewarden, Source::Missing] {
         let (app, _file) = loaded(source);
         let ready = app.world().resource::<OnFoot>().walker;
+        // Opening tiles uses the task pool installed by MinimalPlugins.
+        let stone = installed_stone(SILL);
+        let feet = feet_under(&stone, SILL, &rules);
         for rate in [20_u16, 60, 144] {
             let mut world = city_doors::tests::installed("detail", ROOT);
             assert!(!world.resource::<city_doors::CityDoors>().is_open(16));

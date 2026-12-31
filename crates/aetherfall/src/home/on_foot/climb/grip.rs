@@ -6,7 +6,7 @@ use super::super::{
     walker::{Posture, Walker, direction_of},
 };
 use super::{
-    holds::{FIRST_PALM_M, Finish, finish, nearest_face, palm},
+    holds::{FIRST_PALM_M, Finish, Pull, finish, nearest_face, palm},
     *,
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
@@ -55,7 +55,7 @@ pub(super) struct Grip {
     caught: Vec3,
     back_first: bool,
     crouch_m: f32,
-    compact: bool,
+    pull: Pull,
     age: f32,
     pulling: bool,
     wait_for_w: bool,
@@ -587,14 +587,14 @@ impl Climb {
         let Finish {
             exit,
             landing,
-            compact,
+            pull,
         } = finish(stone, edge, forward, rules)?;
         Some(Self {
             lead_foot: None,
             grip: Some(Grip {
                 edge,
                 palms: [left, right],
-                compact,
+                pull,
                 caught: w.feet,
                 crouch_m,
                 back_first,
@@ -744,7 +744,7 @@ impl Climb {
             return feet;
         }
         let grip = self.grip.unwrap();
-        if grip.compact {
+        if grip.pull == Pull::Sill {
             // Press up outside the sill before bringing the boots in.
             let t = self.phase();
             let rise = smooth(t / 0.88);
@@ -774,7 +774,7 @@ impl Climb {
         // While blending into the sill stance the trailing toe can still
         // swing forward with the clip. Probe it until the targets own both feet.
         self.grip.is_some_and(|grip| {
-            let until = if grip.compact {
+            let until = if grip.pull == Pull::Sill {
                 JOIN + SILL_BLEND
             } else {
                 0.52
@@ -791,11 +791,11 @@ impl Climb {
     }
 
     pub(super) fn short_pull(&self) -> bool {
-        self.grip.is_some_and(|grip| grip.compact)
+        self.grip.is_some_and(|grip| grip.pull == Pull::Sill)
     }
 
     pub(in super::super) fn against_panel(&self) -> bool {
-        self.short_pull() && self.phase() >= 0.63
+        self.grip.is_some_and(|grip| grip.pull != Pull::Stride) && self.phase() >= 0.63
     }
 
     pub(super) fn pull_pose(&self, rules: &WalkRules) -> ClimbPose {
@@ -805,15 +805,15 @@ impl Climb {
         let landing_s = self.landed_s.unwrap_or_default();
         let arrive = smooth(landing_s / FADE_S);
         let mut up = smooth((self.phase() - 0.30) / 0.24) * (1. - arrive);
-        if self.grip.is_some_and(|g| g.compact) {
-            // The authored stride extends through a wall behind the sill.
+        if self.grip.is_some_and(|g| g.pull != Pull::Stride) {
+            // Withdraw the wide arm swing before it reaches the frame.
             up *= 1. - smooth((self.phase() - JOIN) / 0.21);
         }
         let falling_s = (self.elapsed_s - self.approach_s - self.rise_s).max(0.);
         // Settling from the crest onto a supported sill is a step.
         // JumpLand would swing the head and hands into the back wall.
         // The fall sweep still owns contact, including on an uneven top.
-        let step = self.against_panel() && self.exit.y - self.landing.y <= rules.limits().down_m;
+        let step = self.short_pull() && self.exit.y - self.landing.y <= rules.limits().down_m;
         let drop = self.drops(rules) && !step;
         let air = if drop { smooth(falling_s / FADE_S) } else { 0. };
         let land = if drop {
@@ -879,7 +879,7 @@ impl Climb {
         let phase = self.phase();
         let weight = smooth(grip.age / REACH_S) * (1. - smooth((phase - 0.50) / 0.13));
         let shown = self.shown(feet, rules);
-        if grip.compact && phase > JOIN {
+        if grip.pull == Pull::Sill && phase > JOIN {
             self.plant_on_sill(skin, pose, shown, grip.edge, rules);
         }
         if weight <= 0. {
