@@ -57,6 +57,23 @@ def model(height, base=0.0, radius=2.0):
     return {"detail": {"base": base, "height": height, "radius": radius}}
 
 
+class GamesStepTests(unittest.TestCase):
+    def source(self, text):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name, "city.rs")
+        path.write_text(text)
+        return path
+
+    def test_the_games_source_says_how_high_a_step_may_be(self):
+        source = self.source("const COLUMNS: u32 = 985;\nconst MAX_STEP_CM: u32 = 41;\n")
+        self.assertEqual(ways.games_max_step_cm(source), 41)
+
+    def test_a_source_without_the_step_is_an_error(self):
+        with self.assertRaisesRegex(ways.CannotFindWays, "MAX_STEP_CM"):
+            ways.games_max_step_cm(self.source("// const MAX_STEP_CM: u32 = 41;\n"))
+
+
 class GroundTests(unittest.TestCase):
     def test_runs_are_straight_joined_and_on_whole_ground(self):
         land = ground(rows=45, columns=45)

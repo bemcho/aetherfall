@@ -52,6 +52,7 @@ import csv
 import itertools
 import json
 import math
+import re
 import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
@@ -65,11 +66,25 @@ from check_garden_layout import glb_json, sha256_of
 from walk_clearance import Body, have_room
 from walk_water import PROBE, RUN, WATER_HEADER, WATER_MAGIC, Square, surfaces
 
-# The city's walk map as crates/aetherfall/src/home/crowd/city.rs has it.
+
+class CannotFindWays(Exception):
+    """The input cannot be used, or an area has no way."""
+
+
+def games_max_step_cm(source: Path) -> int:
+    """The highest step between two cells of the walk map that the game lets its people take."""
+    found = re.search(r"^const MAX_STEP_CM: u32 = (\d+);", source.read_text(encoding="utf-8"), re.M)
+    if not found:
+        raise CannotFindWays(f"{source} names no MAX_STEP_CM")
+    return int(found[1])
+
+
+CROWD_SOURCE = Path(__file__).resolve().parents[1] / "crates/aetherfall/src/home/crowd/city.rs"
+# The city's walk map as CROWD_SOURCE has it.
 NORTH_WEST = (-492, -380)
 COLUMNS = 985
 MISSING = -32768
-MAX_STEP_CM = 36
+MAX_STEP_CM = games_max_step_cm(CROWD_SOURCE)
 # City units for one real metre, as in data/home/city_scale.ron.
 UNITS_PER_M = 3.0
 # From a way's middle to its side: HALF_WIDTH_M in city.rs, and the widest an area may have.
@@ -109,10 +124,6 @@ CIRCLES_IN_A_LINE = 4
 Cell = tuple[int, int]
 Point = tuple[float, float]
 Run = tuple[Cell, Cell]
-
-
-class CannotFindWays(Exception):
-    """The input cannot be used, or an area has no way."""
 
 
 @dataclass(frozen=True)
@@ -303,16 +314,10 @@ class Stone:
             max(0, west - column) : min(columns, east - column + 1),
         ]
         blocked[inside] = ground.heights_cm[inside] != MISSING
-        for free_east, free_south, _ in self.free_floors(ground, box):
-            blocked[free_south - row, free_east - column] = False
-        return blocked | (self.deep_water(ground) & (ground.heights_cm != MISSING))
-
-    def free_floors(
-        self, ground: Ground, box: tuple[int, int, int, int]
-    ) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-        """East, south and height of the free floors at the walk map's height, tile by tile."""
         for faces, square in self._tiles_in(box):
-            yield floors_with_room(faces, square, ground)
+            free_east, free_south = floors_with_room(faces, square, ground)
+            blocked[free_south - row, free_east - column] = False
+        return blocked | (self._deep_water(ground) & (ground.heights_cm != MISSING))
 
     def _tiles_in(self, box: tuple[int, int, int, int]) -> Iterator[tuple[np.ndarray, Square]]:
         index = json.loads((self.tiles / "cells.json").read_text(encoding="utf-8"))
@@ -332,7 +337,7 @@ class Stone:
                 raw = (self.tiles / entry["file"]).read_bytes()
                 yield unpacked(raw, digest, cell).astype(float), square
 
-    def deep_water(self, ground: Ground) -> np.ndarray:
+    def _deep_water(self, ground: Ground) -> np.ndarray:
         raw = (self.tiles / "deep.water").read_bytes()
         magic, _, _, fine, probe, _, count, _ = WATER_HEADER.unpack_from(raw)
         if magic != WATER_MAGIC:
@@ -351,8 +356,8 @@ class Stone:
 
 def floors_with_room(
     faces: np.ndarray, square: Square, ground: Ground
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """East, south and height of the free floors of the square's columns at the walk map's height.
+) -> tuple[np.ndarray, np.ndarray]:
+    """East and south of the columns of the square with a free floor at the walk map's height.
     A floor with another at most a step over it is not stood on."""
     east, south, up = surfaces(faces, square, STEEPEST)
     order = np.lexsort((up, south, east))
@@ -371,7 +376,7 @@ def floors_with_room(
     # `surfaces` probes a column a little past its north-west corner.
     feet = np.stack([east + PROBE, up, south + PROBE], 1)
     free = have_room(faces, feet, CELL_BODY)
-    return east[free], south[free], up[free]
+    return east[free], south[free]
 
 
 def stone_circles(blocked: np.ndarray, ground: Ground) -> list[Circle]:
