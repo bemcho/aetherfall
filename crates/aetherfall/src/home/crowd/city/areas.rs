@@ -21,6 +21,14 @@ pub(super) const REACHES_M: f32 = 15.0;
 /// there in single file.
 const NARROWEST_HALF_WIDTH: u8 = 2;
 
+/// A way that is narrower than the others of its area.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NarrowRun {
+    pub run: Run,
+    pub half_width: u8,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AreaPlan {
@@ -32,6 +40,9 @@ pub(super) struct AreaPlan {
     #[serde(default = "full_half_width")]
     pub half_width: u8,
     pub runs: Vec<Run>,
+    /// Ways with less room than the others. A party walks these alone in single file.
+    #[serde(default)]
+    pub narrow_runs: Vec<NarrowRun>,
     /// What stands so near to the ways that somebody who waits could touch it.
     #[serde(default)]
     pub in_the_way: Vec<Circle>,
@@ -99,6 +110,8 @@ pub(super) enum AreaFault {
     NoPeople,
     NoWays,
     HalfWidth(u8),
+    /// A narrow way is not narrower than the others, or too narrow for anybody.
+    NarrowHalfWidth(u8),
     NotStraight(Run),
     BlocksAWay(Circle),
 }
@@ -112,6 +125,11 @@ impl fmt::Display for AreaFault {
                 f,
                 "has ways {width} to a side, not {NARROWEST_HALF_WIDTH} to {}",
                 full_half_width()
+            ),
+            Self::NarrowHalfWidth(width) => write!(
+                f,
+                "has a narrow way {width} to a side, not {NARROWEST_HALF_WIDTH} or more and less \
+                 than its others"
             ),
             Self::NotStraight([from, to]) => write!(
                 f,
@@ -271,6 +289,39 @@ mod tests {
         for width in [1, 6] {
             assert_eq!(fault(&narrow(width)), AreaFault::HalfWidth(width));
         }
+    }
+
+    /// The meadow with a way of `half_width` that leads south from its middle.
+    fn meadow_with_a_narrow_way(half_width: u8) -> String {
+        let narrow = format!("(run: ((20, 0), (20, 40)), half_width: {half_width})");
+        MEADOW.replace("])", &format!("], narrow_runs: [{narrow}])"))
+    }
+
+    #[test]
+    fn one_way_of_an_area_may_be_narrower_than_the_others() {
+        assert!(parse(&format!("(areas: [{}])", meadow_with_a_narrow_way(3))).is_ok());
+        for width in [1, 5, 6] {
+            let area = meadow_with_a_narrow_way(width);
+            assert_eq!(fault(&area), AreaFault::NarrowHalfWidth(width));
+        }
+    }
+
+    #[test]
+    fn a_narrow_way_counts_like_the_others_for_what_stands_near_it() {
+        let with = |things: &str| meadow_with_a_narrow_way(3).replace("])", things);
+        let beside = with("], in_the_way: [(24.5, 30.0, 1.5)])");
+        assert!(parse(&format!("(areas: [{beside}])")).is_ok());
+        let inside = with("], in_the_way: [(24.0, 30.0, 1.5)])");
+        assert!(matches!(fault(&inside), AreaFault::BlocksAWay(_)));
+        let near = MEADOW
+            .replace("meadow", "pasture")
+            .replace("(0, 0), (40, 0)", "(0, 60), (40, 60)");
+        assert!(matches!(
+            refusal(&[&meadow_with_a_narrow_way(3), &near]),
+            AreasError::TooNear(_)
+        ));
+        let slanting = meadow_with_a_narrow_way(3).replace("(20, 40)", "(24, 40)");
+        assert!(matches!(fault(&slanting), AreaFault::NotStraight(_)));
     }
 
     #[test]

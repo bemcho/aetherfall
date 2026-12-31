@@ -4,6 +4,8 @@
 //! stair and nobody long on one spot. The city's ways lead to no plaza, so no game is played on
 //! them.
 
+mod narrow_tests;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
