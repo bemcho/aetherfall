@@ -198,7 +198,18 @@ AREAS = (
     ),
     Area("the west field", 15, (-450, 30, -300, 170)),
     # The next three have so few places that a few more people would stand for minutes, or find none.
-    Area("the north-east terrace", 6, (226, -336, 405, -251)),
+    # The terrace's link leads round the corner to the yard west of it.
+    Area(
+        "the north-east terrace",
+        6,
+        (226, -336, 405, -251),
+        links=(
+            (((341, -302), (341, -289)), Width(2)),
+            (((317, -289), (341, -289)), Width(2)),
+            (((317, -289), (317, -283)), Width(2)),
+            (((303, -283), (317, -283)), Width(2)),
+        ),
+    ),
     Area("the court before the Cradle", 3, (137, -42, 345, 60)),
     Area("the south-west water side", 7, (-215, 214, -110, 310)),
     # Narrow ground where only a few spots have room to wait, found on the real stone. A few too
@@ -216,7 +227,7 @@ AREAS = (
         on_stone=True,
     ),
     Area("the far south-east lane", 2, (392, 135, 425, 162), width=Width(2), on_stone=True),
-    Area("the north-east yard", 2, (296, -292, 317, -275), width=Width(2), on_stone=True),
+    Area("the north-east yard", 2, lives_with="the north-east terrace"),
     Area("the north-west passage", 1, (-170, -212, -136, -192), width=Width(2), on_stone=True),
     Area("the far west yard", 2, (-410, -156, -378, -128), width=Width(2), on_stone=True),
     Area("the lane below the north-west field", 1, lives_with="the north-west field"),

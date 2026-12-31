@@ -313,7 +313,8 @@ mod tests {
             ("the north walk west", 2, 2),
             ("the lane west of the Compass Vault", 2, 2),
             ("the far south-east lane", 2, 2),
-            ("the north-east yard", 2, 2),
+            // They live with the terrace.
+            ("the north-east yard", 2, 5),
             ("the north-west passage", 1, 2),
             ("the far west yard", 2, 2),
             // They live with the field, and its link has the lane's width.
