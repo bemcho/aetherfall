@@ -202,10 +202,14 @@ impl HomeSim {
         } else {
             save.state
         };
-        let _ = refused_day_book;
+        let mut day_book = match &refused_day_book {
+            Some(_) => DayBook::default(),
+            None => save.day_book,
+        };
+        day_book.turn_to_today(&state.ledger, &data);
         Ok(Self {
-            day_book: DayBook::default(),
-            refused_day_book: None,
+            day_book,
+            refused_day_book,
             ..Self::standing_at(data, save.setup, state, pack, schedule)
         })
     }
@@ -322,14 +326,13 @@ impl HomeSim {
     /// Writes into the day book what the moment since `before` did: an accepted `command`, or a
     /// tick of the clock. The moment raised the events after the first `told`.
     fn write_down(&mut self, before: Before, command: Option<&HomeAction>, told: usize) {
-        let _ = Moment {
+        self.day_book.record(&Moment {
             before,
             command,
             events: &self.events[told..],
             after: &self.state.ledger,
             data: &self.data,
-        };
-        self.day_book.turn_to_today(&self.state.ledger, &self.data);
+        });
     }
 
     fn apply(&mut self, action: &HomeAction) -> Result<(), HomeRefusal> {

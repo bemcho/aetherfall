@@ -15,7 +15,7 @@ pub(super) fn keep_before_replacing(save_path: &Path, rules: &HomeData) -> Resul
     let Some(text) = text_at(save_path).map_err(SaveError::NotWritten)? else {
         return Ok(());
     };
-    let Some(misfit) = misfit_in(&text, rules).filter(|_| false) else {
+    let Some(misfit) = misfit_in(&text, rules) else {
         return Ok(());
     };
     let kept = keep_a_copy_aside(save_path, &text).map_err(|cause| {
