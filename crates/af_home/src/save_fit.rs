@@ -388,7 +388,8 @@ mod tests {
         command::Prompt,
         data::HomeData,
         ids::{BenchId, PlotId, ProjectId},
-        ledger::{Ledger, QuietSay, Shelf, TrialManner},
+        ledger::{BuiltUse, Ledger, QuietSay, Shelf, TrialManner},
+        measures::BuildFrom,
         save::SaveFile,
         sim::{HomeSetupError, HomeSim},
         testkit,
@@ -558,6 +559,25 @@ mod tests {
             ask_the_trial_of(&mut save.state.ledger, "PLA-2d");
             let kept = save.state.ledger.clone();
             assert_eq!(load(save).unwrap().ledger(), &kept);
+        }
+    }
+
+    #[test]
+    fn a_use_built_twice_is_refused_in_a_running_and_in_a_closed_month() {
+        for closed in [false, true] {
+            let mut save = testkit::home().save();
+            save.state.ledger.closed = closed;
+            for (from, day) in [(BuildFrom::Say, 16), (BuildFrom::Button, 46)] {
+                save.state.ledger.built.push(BuiltUse {
+                    use_id: "PLA-2c.People".into(),
+                    from,
+                    day,
+                });
+            }
+            assert_eq!(
+                refusal(save),
+                "the save holds use PLA-2c.People more than once"
+            );
         }
     }
 

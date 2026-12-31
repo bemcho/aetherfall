@@ -13,7 +13,7 @@ use af_home::{
     events::{self, EventChoice, EventEffect, running_projects},
     ids::BenchId,
     jobs::JobChoice,
-    ledger::{DiscoveryState, EchoState},
+    ledger::{DiscoveryState, EchoState, QuestionJob},
     measures::{BuildFrom, Measures},
     save::{SaveFile, save_text},
     schedule::{DayWindow, EventDay},
@@ -417,6 +417,37 @@ fn a_later_month_keeps_its_drawn_days_when_the_rules_change() {
     }
 }
 
+/// Rules by which only events of `last_events` are over in time for the last window, so that no
+/// Month after them can be drawn.
+fn rules_that_leave_no_event_after(last_events: &[String]) -> HomeData {
+    let mut data = builtin();
+    let others = data.events.iter_mut();
+    for event in others.filter(|event| !last_events.contains(&event.id)) {
+        event.choices[0].effects.push(EventEffect::IncomeFor {
+            aether_per_day: 0,
+            days: 9,
+        });
+    }
+    data
+}
+
+#[test]
+fn a_month_loads_again_and_again_under_rules_that_could_not_have_drawn_it() {
+    let sim = month_after(&second_month());
+    let later_rules = rules_that_leave_no_event_after(&sim.setup().carried.last_events);
+    let undrawn = HomeSetup {
+        event_days: None,
+        ..sim.setup().clone()
+    };
+    assert!(HomeSim::new(later_rules.clone(), &undrawn, None).is_err());
+
+    // The first load is from a save of the older rules, the second from one of the later rules.
+    let once = reloaded_under(later_rules.clone(), &sim);
+    let twice = reloaded_under(later_rules, &once);
+    assert_eq!(scheduled(&twice), scheduled(&sim));
+    assert_eq!(twice.state_hash(), sim.state_hash());
+}
+
 #[test]
 fn a_later_month_is_refused_by_name_when_its_event_is_gone() {
     let sim = month_after(&first_month());
@@ -640,23 +671,25 @@ fn a_first_month_is_saved_and_logged_as_before() {
 
 /// Both a new Month and a save that begin with `carried` are refused with `message`.
 fn assert_refused(carried: CarriedOver, message: &str) {
+    assert_not_begun(carried.clone(), message);
+    let loaded = HomeSim::from_save(builtin(), save_begun_with(carried), Some(test_pack()));
+    assert_eq!(loaded.err().expect("refused").message, message);
+}
+
+fn assert_not_begun(carried: CarriedOver, message: &str) {
     let setup = HomeSetup {
         carried,
         ..HomeSetup::first_month(1)
     };
     let new_month = HomeSim::new(builtin(), &setup, Some(test_pack()));
     assert_eq!(new_month.err().expect("refused").message, message);
+}
 
-    let drawn = month_after(&day_46_closed_on_the_test_pack());
-    let save = SaveFile {
-        setup: HomeSetup {
-            event_days: drawn.setup().event_days.clone(),
-            ..setup
-        },
-        ..drawn.save()
-    };
-    let loaded = HomeSim::from_save(builtin(), save, Some(test_pack()));
-    assert_eq!(loaded.err().expect("refused").message, message);
+/// The save of a drawn second Month, changed to have begun with `carried`.
+fn save_begun_with(carried: CarriedOver) -> SaveFile {
+    let mut save = month_after(&day_46_closed_on_the_test_pack()).save();
+    save.setup.carried = carried;
+    save
 }
 
 fn day_46_closed_on_the_test_pack() -> HomeSim {
@@ -746,13 +779,34 @@ fn a_use_or_a_card_handed_on_twice_is_refused() {
 }
 
 #[test]
-fn a_month_before_that_leaves_no_event_to_draw_is_refused() {
+fn a_save_whose_question_may_prove_a_proved_card_again_is_refused() {
+    let mut sim = day_16_with_proved_cards(&["test:w1"]);
+    let (bench, job) = (BENCH_1, ask_about_weather());
+    act_accepted(&mut sim, HomeAction::Assign { bench, job });
+    run_to_close(&mut sim);
+    let holds_it: [fn(&mut QuestionJob); 2] = [
+        |question| question.pick = Some("test:w1".into()),
+        |question| question.leads[0] = "test:w1".into(),
+    ];
+    for hold in holds_it {
+        let mut save = sim.save();
+        hold(save.state.ledger.question.as_mut().expect("a question"));
+        let loaded = HomeSim::from_save(builtin(), save, Some(test_pack()));
+        assert_eq!(
+            loaded.err().expect("refused").message,
+            "the save holds card test:w1 more than once"
+        );
+    }
+}
+
+#[test]
+fn no_month_begins_after_one_that_leaves_no_event_to_draw() {
     let events = builtin().events;
     let had_every_event = CarriedOver {
         last_events: events.into_iter().map(|event| event.id).collect(),
         ..only_month_2()
     };
-    assert_refused(
+    assert_not_begun(
         had_every_event,
         "the events of the last Month leave none for days 37 to 41 of the new one",
     );
