@@ -399,11 +399,19 @@ fn dismiss_the_echo(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use af_home::{
         command::HomeEvent,
         data::HomeData,
         save::{read_save, save_text, write_save_text},
-        testkit::{from_state, open_event, refusal, state_of, with_purse},
+        schedule::EventDay,
+        testkit::{
+            act_accepted, dismiss_start_card, from_state, home, month_after, open_event, refusal,
+            run_quietly_to_tick, run_to_close, state_of, with_purse,
+        },
+        time::{Day, dawn_of},
+        trace::HomeLog,
     };
     use af_news::date::day_of;
     use bevy::{
@@ -431,6 +439,7 @@ mod tests {
                 now_s,
             },
             news_panel::{NewsClose, add_news},
+            reach_tick,
             tree_wall::{TreeWallOpen, add_tree_wall},
         },
         tests::{Scratch, tap},
@@ -671,20 +680,80 @@ mod tests {
     }
 
     const SMALL_SCREEN: UVec2 = UVec2::new(720, 400);
-    const EVENT_IDS: [&str; 5] = [
-        "proof-hall-failure",
-        FEVER,
-        "mist-net-tear",
-        "lantern-bloom",
-        "old-script-found",
-    ];
+
+    fn every_event() -> Vec<String> {
+        let events = HomeData::builtin().unwrap().events.into_iter();
+        events.map(|event| event.id).collect()
+    }
+
+    /// Steps the Home of `app` through the dawn of `day` with its clock running, as play does, and
+    /// checks that the dawn opens the card of event `id` and tells of it.
+    fn meet_the_event(app: &mut App, id: &str, day: Day) {
+        let mut game_mut = app.world_mut().resource_mut::<HomeGame>();
+        run_quietly_to_tick(&mut game_mut.sim, dawn_of(day));
+        game_mut.speed = HomeSpeed::One;
+        reach_tick(app, dawn_of(day) + 1);
+        frames(app, 3);
+
+        let title = title_of(id);
+        assert_eq!(texts_under::<EventCard>(app)[0], title);
+        let told = format!("{title}, day {day}");
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        assert!(alerts.iter().any(|alert| alert.text == told), "{told}");
+    }
+
+    fn title_of(event: &str) -> String {
+        let text = HomeText::builtin().unwrap();
+        text.line(&format!("events.{event}.title")).to_owned()
+    }
+
+    fn answer_the_event(app: &mut App, id: &str) {
+        let choices = choices(app);
+        let mut open = choices.into_iter().filter(|row| !is_disabled(app, *row));
+        let choice = open.next().expect("a choice the player can take");
+        press(app, choice);
+        frames(app, 3);
+        assert!(all::<EventCard>(app).is_empty(), "{id} stays open");
+        let answered = game(app).sim.ledger().events_done.last();
+        assert_eq!(answered.map(|(event, _)| event.as_str()), Some(id));
+    }
+
+    /// Plays the Month of `app` to its close and begins the next.
+    fn begin_the_next_month(app: &mut App) {
+        let mut game_mut = app.world_mut().resource_mut::<HomeGame>();
+        run_to_close(&mut game_mut.sim);
+        act_accepted(&mut game_mut.sim, HomeAction::CloseMonth);
+        let mut next = month_after(&game_mut.sim);
+        dismiss_start_card(&mut next);
+        game_mut.log = HomeLog::new(next.data().hash(), None, next.setup().clone());
+        game_mut.sim = next;
+    }
+
+    #[test]
+    fn every_event_opens_is_shown_and_is_answered_in_some_later_month() {
+        const MOST_MONTHS: usize = 12;
+        let mut first = home();
+        dismiss_start_card(&mut first);
+        let mut app = app_on(first);
+        let mut met = BTreeSet::new();
+        for _ in 0..MOST_MONTHS {
+            begin_the_next_month(&mut app);
+            for EventDay { id, day } in game(&app).sim.schedule().events().to_vec() {
+                meet_the_event(&mut app, &id, day);
+                answer_the_event(&mut app, &id);
+                met.insert(id);
+            }
+        }
+        assert_eq!(met, BTreeSet::from_iter(every_event()));
+        assert_eq!(met.len(), 12);
+    }
 
     #[test]
     fn event_card_insets() {
         use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts};
         for (size, ui_scale) in WINDOW_VIEWS {
-            for id in EVENT_IDS {
-                let mut shown = Shown::with_the_card(View { size, ui_scale }, id);
+            for id in every_event() {
+                let mut shown = Shown::with_the_card(View { size, ui_scale }, &id);
                 let app = &mut shown.app;
                 let panel = the_one::<EventCard>(app);
                 let column = the_one::<CardColumn>(app);
@@ -695,7 +764,7 @@ mod tests {
                     let hit = parts(app, pair[1])[0];
                     let gap = if index == 0 { ACTION_HEIGHT_PX } else { 25. };
                     WindowCase {
-                        name: id,
+                        name: &id,
                         panel,
                         first: parts(app, panel)[0],
                         content: pair[0],
@@ -901,8 +970,8 @@ mod tests {
 
     #[test]
     fn the_event_card_fits_the_screen_and_holds_its_words() {
-        for id in EVENT_IDS {
-            let mut shown = Shown::with_the_card(FULL_VIEW, id);
+        for id in every_event() {
+            let mut shown = Shown::with_the_card(FULL_VIEW, &id);
             let card = shown.rect_of::<EventCard>();
             assert!(inside(FULL_VIEW.window(), card), "{id}: {card:?}");
             for part in parts_of::<EventCard>(&mut shown.app) {
@@ -917,13 +986,13 @@ mod tests {
 
     #[test]
     fn the_fever_card_is_the_tallest() {
-        let height = |id| {
+        let height = |id: &str| {
             let mut shown = Shown::with_the_card(FULL_VIEW, id);
             shown.rect_of::<EventCard>().height()
         };
         let fever = height(FEVER);
-        for id in EVENT_IDS {
-            assert!(height(id) <= fever, "{id}");
+        for id in every_event() {
+            assert!(height(&id) <= fever, "{id}");
         }
     }
 

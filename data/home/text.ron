@@ -31,7 +31,7 @@
     "clock.speed_3x": (text: "3x"),
     "clock.fast_locked": (text: "3x works from day {day}", draft: true, source: "owner 2026-12-23, time buttons"),
 
-    "placeholder.start_card": (text: "Month {month} begins at the Table.", draft: true, source: "home M9 placeholder; replaced by M18's start card"),
+    "placeholder.start_card": (text: "A new Month begins at the Table.", draft: true, source: "home M9 placeholder; replaced by M18's start card"),
     "placeholder.begin": (text: "Begin", draft: true, source: "home M9 placeholder; replaced by M18's start card"),
 
     "measures.hearth": (text: "Hearth", source: "V2 L1537"),
@@ -210,7 +210,7 @@
     // M16 Task 11's question tile on the tree wall (V3 L6054, L6060; MOCK TreeWall, its dots and
     // signs in ASCII). Every figure is filled from home.ron.
     "tile_subtitle": (text: "One tier-{tier} Planetary line", draft: true, source: "V3 L6054; MOCK TreeWall"),
-    "tile_opens": (text: "Opens on day {day} for a free Bench. Once per save.", draft: true, source: "V3 L6054; MOCK TreeWall"),
+    "tile_opens": (text: "Opens on day {day} for a free Bench. Once a Month.", draft: true, source: "V3 L6054; MOCK TreeWall"),
     "tile_last_day": (text: "Last day to ask and still be answered inside the Month: day {day} (day {tables_day} under Season Tables). (slice only)", draft: true, source: "V3 L6060; MOCK TreeWall"),
     "tile_cost": (text: "{aether} Aether, {days} bench-days, one Bench", draft: true, source: "V3 L6054; MOCK TreeWall"),
     "tile_tables": (text: "{days} bench-days under Season Tables", draft: true, source: "V3 L6054; MOCK TreeWall"),
@@ -233,7 +233,7 @@
     "science_bench.assign": (text: "Assign a job", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
     "science_bench.assign_help": (text: "Opens the jobs and prices of both Benches. The clock waits.", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
     "science_bench.findings": (text: "Findings", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
-    "science_bench.no_finding": (text: "No finding yet. What your Benches prove shows here.", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
+    "science_bench.no_finding": (text: "No finding this Month yet. What your Benches prove shows here.", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
     "science_bench.proved": (text: "Proved: {names}.", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
     "science_bench.leads_wait": (text: "The Trial: two leads wait for your pick.", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
     "science_bench.leads": (text: "See the leads", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
@@ -567,7 +567,7 @@
     "bench_panel.changed": (text: "The jobs or prices have changed. Look again, then press Assign.", draft: true, source: "agent2 30/12/2026, H6 Science Bench"),
     "bench_panel.notes.mending_nets": (text: "Mending nets pays {aether} Aether a round and can be repeated.", draft: true, source: "MOCK SayCard"),
     "bench_panel.notes.ready_use": (text: "A readied use is free when it opens; otherwise {aether} Aether.", draft: true, source: "MOCK SayCard; V2 L1550"),
-    "bench_panel.notes.ask_question": (text: "Ask a question costs {aether} Aether, once per save; it changes no measure.", draft: true, source: "V3 L6054, L6092 test 4; M16 Task 11"),
+    "bench_panel.notes.ask_question": (text: "Ask a question costs {aether} Aether, once a Month; it changes no measure.", draft: true, source: "V3 L6054, L6092 test 4; M16 Task 11"),
 
     // M14 Task 9: the Ready a use rows on the Bench panel (MOCK SayCard), the free-use panel once
     // the lamp is out (no mockup; V2 L1550, L1578) and the lamp's plate when it is out (HA 4.7).

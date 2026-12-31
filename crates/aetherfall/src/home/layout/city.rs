@@ -669,9 +669,6 @@ mod tests {
         let (id, place) = table.use_props.pop_first().unwrap();
         assert!(table.validate().unwrap_err().to_string().contains(&id));
         table.use_props.insert(id, place);
-        let (id, place) = table.event_places.pop_first().unwrap();
-        assert!(table.validate().unwrap_err().to_string().contains(&id));
-        table.event_places.insert(id, place);
         let (id, prop) = table.covenant_props.pop_first().unwrap();
         assert!(table.validate().unwrap_err().to_string().contains(&id));
         table.covenant_props.insert(id, prop);

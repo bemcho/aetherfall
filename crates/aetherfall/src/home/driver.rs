@@ -151,7 +151,7 @@ pub struct HomeEventMsg {
 
 /// What `build_home` found when it opened the save, told on the first entry to Home: the loaded
 /// or set-aside save, and whether `--home-record` and `--age-seed` were ignored because a saved
-/// Month was loaded.
+/// Month was loaded, or the seed because a closed one goes on.
 #[derive(Resource, Debug)]
 pub struct OpenedNotice {
     pub opened: Opened,
@@ -324,6 +324,7 @@ fn prepare_home(
 ) -> Result<HomeStart, HomeStartError> {
     table
         .check_plot_count(data.shelf.plots)
+        .and_then(|()| table.check_event_places(&data.events))
         .map_err(|error| error.to_string())?;
     let save_path = save_path_in_use(flags);
     match &flags.home_replay {
@@ -385,10 +386,11 @@ fn open_month(
         return Ok(resume_month(flags, sim, opened, save_path));
     }
     let game = new_game(flags, sim, save_path, new_recording(flags)?);
+    let keeps_its_seed = opened == Opened::NewAfterClosed;
     let notice = reads_the_save(flags).then_some(OpenedNotice {
         opened,
         record_ignored: false,
-        seed_ignored: false,
+        seed_ignored: keeps_its_seed && flags.age_seed.is_some(),
     });
     Ok(HomeStart {
         game,
@@ -397,7 +399,8 @@ fn open_month(
     })
 }
 
-/// The setup of a new Month, on `--age-seed`'s seed or one of its own; a film's is always the same.
+/// The setup of a home's first Month, on `--age-seed`'s seed or one of its own; a film's is always
+/// the same. A later Month keeps the seed of the one before (`month_after`).
 fn new_setup(flags: &Flags) -> Result<HomeSetup, String> {
     let film_seed = flags.capture.is_some().then_some(FILM_AGE_SEED);
     let chosen_seed = flags.age_seed.or(film_seed);
@@ -444,6 +447,9 @@ fn next_month(
     let sim = month_after(closed, home_data(flags)?, new_setup(flags)?, pack)?;
     if flags.home_record.is_some() {
         info!("{NEXT_MONTH_NOT_RECORDED_LINE}");
+    }
+    if flags.age_seed.is_some() {
+        info!("{}", seed_ignored_line(sim.setup().age_seed));
     }
     Ok(HomeStart {
         game: new_game(flags, sim, save_path_in_use(flags), None),
@@ -1422,7 +1428,6 @@ mod tests {
 
     use af_cards::testkit::test_pack;
     use af_home::{
-        carried::CarriedOver,
         command::HomeRefusal,
         ids::{BenchId, PlotId, ProjectId},
         jobs::JobChoice,
@@ -3283,31 +3288,71 @@ mod tests {
         assert!(closed(&save));
     }
 
-    /// The Month `app` begins with, after its first step.
-    fn begun(app: &mut App) -> (CarriedOver, u64) {
+    /// The Month `app` begins with, after its first step: its seed, what it was handed on and the
+    /// days of its events, and the hash of its state.
+    fn begun(app: &mut App) -> (HomeSetup, u64) {
         reach_tick(app, 1);
         let sim = &game(app).sim;
-        (sim.setup().carried.clone(), sim.state_hash())
+        (sim.setup().clone(), sim.state_hash())
+    }
+
+    fn start_on(save: &Path, scratch: &Scratch) -> App {
+        home_app_at(save, scratch, &["--home", "--continue"], &[])
     }
 
     #[test]
     fn the_summary_button_and_a_start_on_the_closed_save_open_the_same_month() {
         let scratch = Scratch::new("home-new-month-both-ways");
-        let seed = ["--age-seed", "7"];
-        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &seed);
+        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &[]);
         until_the_writer_is_idle(&mut app);
         press_the_new_month_button(&mut app);
         let by_the_button = begun(&mut app);
 
         assert!(closed(&save));
-        let start = ["--home", "--continue", "--age-seed", "7"];
-        let by_the_start = begun(&mut home_app_at(&save, &scratch, &start, &[]));
+        let by_the_start = begun(&mut start_on(&save, &scratch));
 
         assert_eq!(by_the_button, by_the_start);
-        let (carried, _) = by_the_start;
-        assert_eq!(carried, loaded(&save).carried_over().unwrap());
-        assert_eq!(carried.month.get(), 2);
-        assert!(carried.findings.contains("PLA-2c"));
+        let (setup, _) = by_the_start;
+        let before = loaded(&save);
+        assert_eq!(setup.age_seed, before.setup().age_seed);
+        assert_eq!(setup.carried, before.carried_over().unwrap());
+        assert_eq!(setup.carried.month.get(), 2);
+        assert!(setup.carried.findings.contains("PLA-2c"));
+        assert_eq!(setup.event_days.map(|days| days.len()), Some(6));
+    }
+
+    #[test]
+    fn a_new_month_quit_at_its_start_card_is_the_same_month_at_the_next_start() {
+        let scratch = Scratch::new("home-new-month-quit-at-the-card");
+        let save = closed_save(&scratch);
+        let mut app = start_on(&save, &scratch);
+        let at_the_card = begun(&mut app);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::StartCard));
+
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert!(!closed(&save));
+
+        assert_eq!(begun(&mut start_on(&save, &scratch)), at_the_card);
+    }
+
+    #[test]
+    fn a_new_month_keeps_the_seed_of_the_closed_one_whatever_age_seed_says() {
+        let scratch = Scratch::new("home-new-month-seed-ignored");
+        let save = closed_save(&scratch);
+        let seed_before = loaded(&save).setup().age_seed;
+        let continued = [
+            "--home",
+            "--continue",
+            "--age-seed",
+            "7",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let start = prepared(&continued).unwrap();
+        assert_ne!(seed_before, 7);
+        assert_eq!(start.game.sim.setup().age_seed, seed_before);
+        assert!(start.notice.is_some_and(|notice| notice.seed_ignored));
     }
 
     #[test]

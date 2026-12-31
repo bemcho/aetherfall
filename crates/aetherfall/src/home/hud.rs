@@ -2412,7 +2412,7 @@ mod tests {
         let (words, begin) = (children[0], children[1]);
         assert_eq!(
             world.get::<Text>(words).unwrap().0,
-            "Month 1 begins at the Table."
+            "A new Month begins at the Table."
         );
         assert!(world.get::<PlaceholderBegin>(begin).is_some());
         assert!(world.get::<Button>(begin).is_some());

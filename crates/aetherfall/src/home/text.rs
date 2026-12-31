@@ -608,7 +608,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("echo_line", &[]),
     ("echo_dismiss", &[]),
     // The card a Month begins with; its later lines are H8's.
-    ("placeholder.start_card", &["month"]),
+    ("placeholder.start_card", &[]),
     ("month_begins.findings", &["names"]),
     ("month_begins.uses", &["names"]),
     ("month_begins.cards", &["names"]),
@@ -2461,11 +2461,10 @@ pub fn summary_v3_lines(s: &Summary, pack: Option<&SlicePack>, text: &HomeText) 
     lines
 }
 
-/// What the card at the start of `sim`'s Month says: which Month begins, what stayed of the Months
-/// before and, with no topic left to research, what the player can do instead (H8).
+/// What the card at the start of `sim`'s Month says: that it begins, what stayed of the Months before
+/// and, with no topic left to research, what the player can do instead (H8).
 pub fn month_begins_lines(sim: &HomeSim, text: &HomeText) -> Vec<String> {
-    let title = text.line("placeholder.start_card");
-    let mut lines = vec![title.replace("{month}", &sim.month().to_string())];
+    let mut lines = vec![text.line("placeholder.start_card").to_owned()];
     lines.extend(kept_lines(sim, text));
     if !has_an_open_topic(sim) {
         lines.extend(without_a_topic_lines(sim, text));
@@ -3880,14 +3879,10 @@ mod tests {
     #[test]
     fn an_opened_event_raises_an_alert_with_its_title() {
         let text = HomeText::builtin().unwrap();
-        for (id, words) in [
-            ("proof-hall-failure", "Proof Hall failure, day 19"),
-            ("fever-on-a-terrace", "Fever on a terrace, day 24"),
-            ("mist-net-tear", "Mist-net tear, day 30"),
-            ("lantern-bloom", "Lantern bloom, day 38"),
-            ("old-script-found", "Old script found, day 42"),
-        ] {
-            let sim = home_at_event(id, |_| {});
+        assert_eq!(text.line("events.cutter-race.title"), "Cutter race");
+        for event in HomeData::builtin().unwrap().events {
+            let title = text.line(&format!("events.{}.title", event.id));
+            let sim = home_with_the_card(&event.id, 20, |_| {});
             let alerts: Vec<String> = sim
                 .events()
                 .iter()
@@ -3897,7 +3892,7 @@ mod tests {
                 })
                 .map(|alert| alert.text)
                 .collect();
-            assert_eq!(alerts, [words]);
+            assert_eq!(alerts, [format!("{title}, day 20")]);
         }
     }
 
@@ -4614,7 +4609,7 @@ mod tests {
 
     #[test]
     fn each_question_on_the_bench_panel_states_its_cost() {
-        const COST: &str = "Ask a question costs 200 Aether, once per save; it changes no measure.";
+        const COST: &str = "Ask a question costs 200 Aether, once a Month; it changes no measure.";
         let t = HomeText::builtin().unwrap();
 
         let offered = bench_panel(&day16(Some(test_pack())), &t).unwrap();
@@ -5093,7 +5088,10 @@ mod tests {
 
     #[test]
     fn the_first_month_begins_with_one_line() {
-        assert_eq!(begins(&testkit::home()), ["Month 1 begins at the Table."]);
+        assert_eq!(
+            begins(&testkit::home()),
+            ["A new Month begins at the Table."]
+        );
     }
 
     #[test]
@@ -5104,7 +5102,7 @@ mod tests {
         assert_eq!(
             begins(&sim),
             [
-                "Month 2 begins at the Table.",
+                "A new Month begins at the Table.",
                 "Findings you keep: Long Count",
                 "Uses that stand: Season Board",
                 &format!("Proved cards in the Library: {name}"),
@@ -5118,7 +5116,7 @@ mod tests {
         assert_eq!(
             begins(&sim),
             [
-                "Month 3 begins at the Table.",
+                "A new Month begins at the Table.",
                 "Findings you keep: Long Count, Storm Salt",
                 "Uses that stand: Season Board, Salt-packed Seals",
                 "No topic is left to research, so there is no Weighing this Month.",
@@ -5558,7 +5556,7 @@ mod tests {
         });
         assert_eq!(
             words_of(&panel.rows[0], &weather).meta.as_deref(),
-            Some("Ask a question costs 180 Aether, once per save; it changes no measure.")
+            Some("Ask a question costs 180 Aether, once a Month; it changes no measure.")
         );
 
         let purse = sim.ledger().aether;

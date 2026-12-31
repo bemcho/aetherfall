@@ -838,7 +838,7 @@ fn prompt_parts<'a>(
         Prompt::Echo => return None,
         Prompt::Close => ("close", Some(Place::WeighHouse), None),
         Prompt::FreeUse => ("free_use", Some(Place::CovenantLamp), None),
-        Prompt::Event { id } => ("event", Some(event_place(id, layout)), Some(id.as_str())),
+        Prompt::Event { id } => ("event", Some(layout.event_place(id)), Some(id.as_str())),
         Prompt::Leads { project } => ("leads", project_hall(ledger, *project), None),
         Prompt::QuietSay { discovery } => {
             let key = match manner_of(ledger, discovery) {
@@ -850,14 +850,6 @@ fn prompt_parts<'a>(
         Prompt::Trial { discovery } => ("trial", research_hall(ledger, discovery), None),
     };
     Some(parts)
-}
-
-/// Where an event's card stands.
-fn event_place(id: &str, layout: &TableLayout) -> Place {
-    *layout
-        .event_places
-        .get(id)
-        .unwrap_or_else(|| panic!("table.ron: event_places: missing {id}"))
 }
 
 /// The hall of the Bench that works a project; a project with no Bench has no hall.

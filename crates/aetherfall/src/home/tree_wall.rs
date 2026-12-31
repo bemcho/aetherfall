@@ -2190,7 +2190,7 @@ mod tests {
             [
                 "Ask a question",
                 "One tier-2 Planetary line",
-                "Opens on day 16 for a free Bench. Once per save."
+                "Opens on day 16 for a free Bench. Once a Month."
             ]
         );
         assert!(tag_buttons(&mut app).is_empty());

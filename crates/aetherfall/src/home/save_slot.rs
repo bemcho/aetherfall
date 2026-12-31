@@ -108,8 +108,8 @@ fn first_month(
     HomeSim::new(data, setup, pack).map_err(|error| error.to_string())
 }
 
-/// The Month that follows `closed`, on `setup`'s seed, with what `closed` hands on. Both ways into it,
-/// the summary's button and a start on a closed save, come through here.
+/// The Month that follows `closed`, on its Age seed, with what it hands on; all else is `setup`'s.
+/// Both ways into it, the summary's button and a start on a closed save, come through here.
 ///
 /// # Errors
 /// When `closed` is not closed, or hands on something that `data` or `pack` does not have.
@@ -122,7 +122,11 @@ pub fn month_after(
     let carried = closed
         .carried_over()
         .ok_or("the Month before the new one is not closed")?;
-    let setup = HomeSetup { carried, ..setup };
+    let setup = HomeSetup {
+        age_seed: closed.setup().age_seed,
+        carried,
+        ..setup
+    };
     HomeSim::new(data, &setup, pack).map_err(|error| error.to_string())
 }
 
@@ -193,17 +197,22 @@ pub fn written_line(job: &SaveJob, result: &Result<(), SaveError>) -> String {
 mod tests {
     use af_cards::pack::builtin_slice;
     use af_home::{
+        command::HomeAction,
         ids::ProjectId,
         save::{SaveFile, save_text, write_save_text},
         testkit::{self, replay_events},
         time::dusk_of,
         trace::HomeLog,
     };
+    use bevy::{prelude::*, ui_widgets::ButtonPlugin};
 
     use super::*;
     use crate::{
         home::{driver::HomeGame, hud_alerts::HomeAlerts},
         tests::{Scratch, launch_app_with},
+        widgets::ui_fixtures::{
+            SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen,
+        },
     };
 
     const STAGED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
@@ -306,6 +315,62 @@ mod tests {
         );
         let alerts = app.world().resource::<HomeAlerts>().0.list();
         assert!(alerts.iter().any(|alert| alert.text == notice));
+    }
+
+    /// The Month after the staged `free_use_d46`, saved at `path` with an event no game has.
+    fn save_a_second_month_with_an_unknown_event(scratch: &Scratch) -> PathBuf {
+        let path = staged_copy(scratch, "free_use_d46");
+        let mut first = load(&path, data(), installed()).unwrap();
+        testkit::act_accepted(&mut first, HomeAction::CloseMonth);
+        let second = testkit::month_after(&first);
+        write_save_text(&path, &save_text(&second.save())).unwrap();
+        edit_save(&path, |save| {
+            let days = save.setup.event_days.as_mut().expect("drawn days");
+            days[0].id = "flood".into();
+        });
+        path
+    }
+
+    fn is_on_the_screen(app: &mut App, words: &str) -> bool {
+        let world = app.world_mut();
+        let mut texts = world.query::<(Entity, &Text, &InheritedVisibility)>();
+        let shown = texts
+            .iter(world)
+            .filter(|(_, text, seen)| text.0 == words && seen.get());
+        let shown: Vec<Entity> = shown.map(|(text, ..)| text).collect();
+        let screen = Rect::from_corners(Vec2::ZERO, SCREEN.as_vec2());
+        shown.into_iter().any(|text| {
+            let words = rect_on_screen(app, text);
+            !words.is_empty() && screen.contains(words.min) && screen.contains(words.max)
+        })
+    }
+
+    #[test]
+    fn a_refused_later_month_is_kept_whole_and_the_screen_says_where() {
+        let scratch = Scratch::new("save-slot-later-month-refused");
+        let path = save_a_second_month_with_an_unknown_event(&scratch);
+        let refused = fs::read(&path).unwrap();
+
+        let args = ["--home", "--home-save", path.to_str().unwrap()];
+        let mut app = launch_app_with(&scratch, &args, |app| {
+            add_ui_layout(app);
+            app.add_plugins(ButtonPlugin);
+        });
+        open_the_screen(&mut app);
+        load_theme_fonts(&mut app);
+        for _ in 0..6 {
+            app.update();
+        }
+
+        let bad = scratch.0.join("save.bad.ron");
+        assert_eq!(fs::read(&bad).unwrap(), refused);
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert!(sim.tick() <= 1 && sim.setup().carried.is_nothing());
+        let line = format!(
+            "Your save could not be read and was kept as {}. A new Month has begun.",
+            bad.display()
+        );
+        assert!(is_on_the_screen(&mut app, &line), "{line}");
     }
 
     #[test]
