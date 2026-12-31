@@ -1404,9 +1404,8 @@ fn raise_alert(alerts: &mut HomeAlerts, text: String, day: Day) {
 }
 
 /// Logs the loaded save, alerts a list of past days that could not be read with it and marks a gate
-/// save for the "Weighing was not finished" card, logs a
-/// closed save that started a new Month, alerts a set-aside save and logs an ignored
-/// `--home-record` or `--age-seed`, once.
+/// save for the "Weighing was not finished" card, logs a closed save that started a new Month,
+/// alerts a set-aside save and logs an ignored `--home-record` or `--age-seed`, once.
 fn tell_what_opening_found(
     mut commands: Commands,
     notice: Res<OpenedNotice>,
