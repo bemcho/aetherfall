@@ -1455,6 +1455,9 @@ mod tests {
     #[test]
     fn a_readying_stopped_on_one_bench_goes_on_on_the_other() {
         let mut sim = with_purse(&covenant_month_at(home(), 39), aether(1_000));
+        // Both far above their Aims, so that no use is worth building.
+        let measures = &mut sim.state_mut().ledger.measures;
+        (measures.hearth, measures.guard) = (65, 65);
         act_accepted(&mut sim, assign(BENCH_1, ready_use("PLA-2c.Planet")));
         run_quietly_to_tick(&mut sim, dawn_of(40) + 1);
         act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
@@ -1793,20 +1796,20 @@ mod tests {
             ..rich.clone()
         };
         let poor_long = won(EndReason::CommandCore);
-        for (sim, battle, reached) in [
-            (home_with_the_pack(), &rich, [56, 62, 1_000, 1]),
-            (home_with_the_pack(), &poor, [55, 63, 755, 1]),
-            (home(), &rich, [56, 62, 1_200, 0]),
-            (home(), &poor, [56, 62, 900, 0]),
-            (home_with_the_pack(), &rich_long, [0, 0, 0, 0]),
-            (home_with_the_pack(), &poor_long, [0, 0, 0, 0]),
-            (home(), &rich_long, [0, 0, 0, 0]),
-            (home(), &poor_long, [0, 0, 0, 0]),
-        ] {
+        let reached = |sim: HomeSim, battle: &WeighingReport| -> Vec<i64> {
             let (sim, _) = obeyed_to_the_close(sim, battle);
             let aims = sim.summary().unwrap().aims;
-            let values: Vec<i64> = aims.iter().map(|aim| aim.value).collect();
-            assert_eq!(values, reached, "Hearth, Guard, purse and question");
-        }
+            aims.iter().map(|aim| aim.value).collect()
+        };
+        let by_battle = [&rich, &poor, &rich_long, &poor_long]
+            .map(|battle| [home_with_the_pack(), home()].map(|sim| reached(sim, battle)));
+        // Hearth, Guard, purse and question: with a card pack, and without one.
+        let expected = [
+            [[56, 62, 1_000, 1], [56, 62, 1_200, 0]],
+            [[55, 63, 755, 1], [56, 62, 900, 0]],
+            [[0, 0, 0, 0], [0, 0, 0, 0]],
+            [[0, 0, 0, 0], [0, 0, 0, 0]],
+        ];
+        assert_eq!(by_battle, expected);
     }
 }
