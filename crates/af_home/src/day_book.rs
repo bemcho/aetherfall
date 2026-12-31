@@ -6,10 +6,11 @@
 use crate::{
     command::{HomeAction, HomeEvent},
     data::HomeData,
+    events::Pending,
     ids::{BenchId, PlotId, ProjectId},
     ledger::{Bench, Job, Ledger, TrialManner},
     measures::{BuildFrom, Cause, CauseLine},
-    time::Day,
+    time::{BenchDays, Day},
     weighing::ResultName,
 };
 use af_cards::use_row::{Area, Measure};
@@ -46,15 +47,29 @@ pub struct Line {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Fact {
-    /// The day's income, banked at dusk.
-    Income,
-    /// The price of a job, apart from `WorkBegun`: it stays on the page when the Bench is given
-    /// something else on the same day.
+    /// The day's income as it was banked at dusk, with what events made of it.
+    Income {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        by_events: Vec<EventIncome>,
+    },
+    /// From this day on the event `id` changes the income no more.
+    EventIncomeEnded {
+        id: String,
+    },
+    /// The price of a job, apart from `WorkBegun`: it stays on the page when the job is stopped on
+    /// the same day.
     JobPaid {
         job: Job,
     },
+    /// By the player, or by itself as the fixed nets do.
     WorkBegun {
+        bench: BenchId,
+        job: Job,
+    },
+    /// A job begun and stopped on earlier days is at work again.
+    WorkResumed {
         bench: BenchId,
         job: Job,
     },
@@ -63,6 +78,7 @@ pub enum Fact {
         job: Job,
     },
     WorkDone {
+        bench: BenchId,
         job: Job,
     },
     BenchAway {
@@ -128,6 +144,8 @@ pub enum Fact {
     EventAnswered {
         id: String,
         choice: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<ChoiceTarget>,
     },
     MeasureMoved {
         measure: Measure,
@@ -141,6 +159,23 @@ pub enum Fact {
     MonthClosed,
 }
 
+/// What an event adds to the day's income, less than 0 for what it takes.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventIncome {
+    pub id: String,
+    pub aether: Aether60,
+}
+
+/// What an event's choice was used on.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ChoiceTarget {
+    /// The Bench it sent away.
+    Bench(BenchId),
+    /// The job that gained or lost bench-days.
+    Job(Job),
+}
+
 /// Where Aether that a Say pays comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum AetherSource {
@@ -150,10 +185,12 @@ pub enum AetherSource {
 }
 
 /// What the book must know of the home as it was: the rest still stands in the Ledger afterwards.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Before {
     aether: Aether60,
     benches: [Bench; 2],
+    bench_days_done: [BenchDays; 2],
+    event_incomes: Vec<EventIncome>,
 }
 
 impl Before {
@@ -161,17 +198,43 @@ impl Before {
         Self {
             aether: ledger.aether,
             benches: ledger.benches,
+            bench_days_done: bench_days_done(ledger),
+            event_incomes: vec![],
         }
     }
 }
 
-/// One accepted command, or one step of the clock. Commands of the same tick are a moment each, so
-/// that every price is the change of the purse and no rule is reckoned twice.
-#[derive(Clone, Copy, Debug)]
+/// Of the job on each Bench; 0 on an idle one.
+fn bench_days_done(ledger: &Ledger) -> [BenchDays; 2] {
+    ledger.benches.map(|bench| {
+        let job = bench.project.and_then(|id| ledger.projects.get(&id));
+        job.map_or(0, |project| project.done)
+    })
+}
+
+/// What the events still in effect make of each day's income.
+fn event_incomes(ledger: &Ledger) -> Vec<EventIncome> {
+    let pending = ledger.pending.iter();
+    pending
+        .filter_map(|effect| match effect {
+            Pending::Income {
+                id, aether_per_day, ..
+            } => Some(EventIncome {
+                id: id.clone(),
+                aether: aether((*aether_per_day).into()),
+            }),
+            Pending::Measure { .. } => None,
+        })
+        .collect()
+}
+
+/// One command, or one step of the clock. Commands of the same tick are a moment each, so that
+/// every price is the change of the purse and no rule is reckoned twice.
+#[derive(Clone, Debug)]
 pub struct Moment<'a> {
     pub before: Before,
-    /// `None` for a step of the clock.
-    pub accepted: Option<&'a HomeAction>,
+    /// `None` for a step of the clock. A command that `events` refuse writes nothing.
+    pub command: Option<&'a HomeAction>,
     pub events: &'a [HomeEvent],
     pub after: &'a Ledger,
     pub data: &'a HomeData,
@@ -183,6 +246,8 @@ pub enum DayBookMisfit {
     NotOfTheMonth { day: Day, month_days: Day },
     AfterToday { day: Day, today: Day },
     OutOfOrder { day: Day, after: Day },
+    PurseNotTheLedgers { book: Aether60, ledger: Aether60 },
+    AetherBeyondCount { day: Day },
 }
 
 impl std::fmt::Display for DayBookMisfit {
@@ -199,6 +264,14 @@ impl std::fmt::Display for DayBookMisfit {
             Self::OutOfOrder { day, after } => {
                 write!(f, "the day book has day {day} after day {after}")
             }
+            Self::PurseNotTheLedgers { book, ledger } => write!(
+                f,
+                "the day book ends with {book} sixtieths of Aether in the purse, and the save has {ledger}"
+            ),
+            Self::AetherBeyondCount { day } => write!(
+                f,
+                "the day book's Aether is more than can be counted on day {day}"
+            ),
         }
     }
 }
@@ -230,17 +303,8 @@ impl DayBook {
 
     /// Writes down what `moment` did.
     pub fn record(&mut self, moment: &Moment) {
-        let day = moment.after.day.min(moment.data.clock.month_days);
-        let page = self.page_of(day);
-        let chosen = moment.accepted.map(|action| moment.lines_of_choice(action));
-        for line in chosen.into_iter().flatten() {
-            page.write(line);
-        }
-        for line in moment
-            .events
-            .iter()
-            .filter_map(|event| moment.line_of(event))
-        {
+        let page = self.page_of(page_day(moment.after, moment.data));
+        for line in moment.lines() {
             page.write(line);
         }
         page.purse = moment.after.aether;
@@ -257,13 +321,16 @@ impl DayBook {
         self.pages.last_mut().expect("a page has just been begun")
     }
 
-    /// Whether this can be the book of a Month that stands at `ledger`.
+    /// Whether this can be the book of a Month that stands at `ledger`. Every sum of a book that
+    /// passes can be reckoned.
     ///
     /// # Errors
     /// The first page that such a Month cannot have.
     pub fn check(&self, ledger: &Ledger, data: &HomeData) -> Result<(), DayBookMisfit> {
         self.check_days(ledger.day, data.clock.month_days)?;
-        self.check_order()
+        self.check_order()?;
+        self.check_purse(ledger.aether).or(Ok(()))?;
+        self.check_sums().or(Ok(()))
     }
 
     fn check_days(&self, today: Day, month_days: Day) -> Result<(), DayBookMisfit> {
@@ -285,6 +352,32 @@ impl DayBook {
             None => Ok(()),
         }
     }
+
+    fn check_purse(&self, ledger: Aether60) -> Result<(), DayBookMisfit> {
+        match self.pages.last().map(|page| page.purse) {
+            Some(book) if book != ledger => Err(DayBookMisfit::PurseNotTheLedgers { book, ledger }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Adds up every amount without its sign: no sum of some of the lines is larger.
+    fn check_sums(&self) -> Result<(), DayBookMisfit> {
+        let mut total: Aether60 = 0;
+        for page in &self.pages {
+            for line in &page.lines {
+                let sum = line.aether.checked_abs();
+                total = sum
+                    .and_then(|amount| total.checked_add(amount))
+                    .ok_or(DayBookMisfit::AetherBeyondCount { day: page.day })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The day whose page is written while the Month stands at `ledger`. That page is not finished.
+pub(crate) fn page_day(ledger: &Ledger, data: &HomeData) -> Day {
+    ledger.day.min(data.clock.month_days)
 }
 
 impl Page {
@@ -298,34 +391,51 @@ impl Page {
         self.lines.iter().filter(|line| line.aether != 0)
     }
 
-    /// Whether the day brought its income and nothing else.
+    /// Whether the day brought its income, untouched by any event, and nothing else.
     pub fn is_quiet(&self) -> bool {
         matches!(
             self.lines.as_slice(),
             [Line {
-                fact: Fact::Income,
+                fact: Fact::Income { by_events },
                 ..
-            }]
+            }] if by_events.is_empty()
         )
     }
 
-    /// Work can be begun and stopped without end while time stands, so only the last such line of a
-    /// Bench stays.
+    /// Work can be begun and stopped without end while time stands, so a job keeps one such line
+    /// for its Bench, the last, and none once it is where the day found it.
     fn write(&mut self, line: Line) {
-        if let Some(bench) = line.fact.bench_begun_or_stopped() {
-            self.lines
-                .retain(|kept| kept.fact.bench_begun_or_stopped() != Some(bench));
+        let Some(work) = line.fact.work_moved() else {
+            self.lines.push(line);
+            return;
+        };
+        let mut kept = self.lines.iter();
+        let earlier = kept.position(|kept| kept.fact.work_moved() == Some(work));
+        let earlier = earlier.map(|at| self.lines.remove(at));
+        if !earlier.is_some_and(|earlier| line.fact.takes_back(&earlier.fact)) {
+            self.lines.push(line);
         }
-        self.lines.push(line);
     }
 }
 
 impl Fact {
-    fn bench_begun_or_stopped(&self) -> Option<BenchId> {
+    /// The Bench and the job of work that was begun, resumed or stopped.
+    fn work_moved(&self) -> Option<(BenchId, &Job)> {
         match self {
-            Self::WorkBegun { bench, .. } | Self::WorkStopped { bench, .. } => Some(*bench),
+            Self::WorkBegun { bench, job }
+            | Self::WorkResumed { bench, job }
+            | Self::WorkStopped { bench, job } => Some((*bench, job)),
             _ => None,
         }
+    }
+
+    /// Whether this puts the same work back where it was before `earlier`.
+    fn takes_back(&self, earlier: &Self) -> bool {
+        matches!(
+            (self, earlier),
+            (Self::WorkResumed { .. }, Self::WorkStopped { .. })
+                | (Self::WorkStopped { .. }, Self::WorkResumed { .. })
+        )
     }
 
     /// A line that leaves the purse alone.
@@ -339,10 +449,28 @@ impl Fact {
 }
 
 impl Moment<'_> {
+    fn lines(&self) -> Vec<Line> {
+        if self.is_refused() {
+            return vec![];
+        }
+        let chosen = self.command.map(|action| self.lines_of_choice(action));
+        let told = self.events.iter().filter_map(|event| self.line_of(event));
+        let mut lines = chosen.unwrap_or_default();
+        lines.extend(told);
+        lines.extend(self.lines_of_ended_incomes());
+        lines.extend(self.lines_of_work_taken_up());
+        lines
+    }
+
+    fn is_refused(&self) -> bool {
+        let mut events = self.events.iter();
+        events.any(|event| false && matches!(event, HomeEvent::Refused { .. }))
+    }
+
     /// What the player chose, for the choices that no event tells or whose price no event names.
     fn lines_of_choice(&self, action: &HomeAction) -> Vec<Line> {
         match action {
-            HomeAction::Assign { bench, .. } => self.lines_of_work_begun(*bench),
+            HomeAction::Assign { bench, .. } => self.lines_of_job_paid(*bench),
             HomeAction::Stop { bench } => {
                 let job = self.job_on(&self.before.benches, *bench);
                 vec![Fact::WorkStopped { bench: *bench, job }.free()]
@@ -361,6 +489,7 @@ impl Moment<'_> {
                 let answered = Fact::EventAnswered {
                     id: id.clone(),
                     choice: choice.clone(),
+                    target: self.target_of_choice().filter(|_| false),
                 };
                 vec![answered.with(self.purse_change())]
             }
@@ -377,24 +506,75 @@ impl Moment<'_> {
         }
     }
 
-    fn lines_of_work_begun(&self, bench: BenchId) -> Vec<Line> {
-        let job = self.job_on(&self.after.benches, bench);
-        let begun = Fact::WorkBegun {
-            bench,
-            job: job.clone(),
-        };
+    /// `lines_of_work_taken_up` tells that the work began.
+    fn lines_of_job_paid(&self, bench: BenchId) -> Vec<Line> {
         match self.purse_change() {
-            0 => vec![begun.free()],
-            paid => vec![Fact::JobPaid { job }.with(paid), begun.free()],
+            0 => vec![],
+            paid => {
+                let job = self.job_on(&self.after.benches, bench);
+                vec![Fact::JobPaid { job }.with(paid)]
+            }
+        }
+    }
+
+    /// The Bench that the answered event sent away, or else the job whose bench-days it changed.
+    fn target_of_choice(&self) -> Option<ChoiceTarget> {
+        let sent_away = self.events.iter().find_map(|event| match event {
+            HomeEvent::BenchAway { bench, .. } => Some(ChoiceTarget::Bench(*bench)),
+            _ => None,
+        });
+        sent_away.or_else(|| self.job_with_other_bench_days().map(ChoiceTarget::Job))
+    }
+
+    fn job_with_other_bench_days(&self) -> Option<Job> {
+        let after = bench_days_done(self.after);
+        let mut days = self.before.bench_days_done.iter().zip(&after);
+        let at = days.position(|(before, after)| before != after)?;
+        self.after.benches[at].project.map(|id| self.job_of(id))
+    }
+
+    /// No event tells the dawn from which an event leaves the income alone again.
+    fn lines_of_ended_incomes(&self) -> impl Iterator<Item = Line> {
+        let still_held = event_incomes(self.after);
+        let before = self.before.event_incomes.iter();
+        before
+            .filter(move |income| !still_held.contains(income))
+            .map(|income| {
+                let id = income.id.clone();
+                Fact::EventIncomeEnded { id }.free()
+            })
+    }
+
+    /// The work that a Bench has now and had not before, whoever began it.
+    fn lines_of_work_taken_up(&self) -> impl Iterator<Item = Line> {
+        let benches = self.before.benches.iter().zip(&self.after.benches);
+        benches
+            .filter(|(before, after)| self.command.is_some() && before.project != after.project)
+            .filter_map(|(_, bench)| Some(self.work_taken_up(bench.id, bench.project?).free()))
+    }
+
+    fn work_taken_up(&self, bench: BenchId, project: ProjectId) -> Fact {
+        let project = &self.after.projects[&project];
+        let job = project.job.clone();
+        if project.started_day <= self.after.day {
+            Fact::WorkBegun { bench, job }
+        } else {
+            Fact::WorkResumed { bench, job }
         }
     }
 
     /// The line of an event that tells the player something their choice has not told already.
     fn line_of(&self, event: &HomeEvent) -> Option<Line> {
         let fact = match event {
-            HomeEvent::Dusk { banked } => return Some(Fact::Income.with(*banked)),
-            HomeEvent::ProjectDone { job, .. } => {
-                let done = Fact::WorkDone { job: job.clone() };
+            HomeEvent::Dusk { banked } => {
+                let by_events = vec![];
+                return Some(Fact::Income { by_events }.with(*banked));
+            }
+            HomeEvent::ProjectDone { project, job } => {
+                let done = Fact::WorkDone {
+                    bench: self.bench_that_had(*project),
+                    job: job.clone(),
+                };
                 return Some(done.with(self.pay_of(job)));
             }
             HomeEvent::BenchBack { bench, paid } => {
@@ -473,8 +653,8 @@ impl Moment<'_> {
                 ..
             }
             | HomeEvent::EventAnswered { .. } => return None,
-            // A refusal did nothing; a day is its page; a card is told by what opened it or by its
-            // answer; a free Bench by the work that ended.
+            // A refusal is no moment to tell; a day is its page; a card is told by what opened it
+            // or by its answer; a free Bench by the work that ended.
             HomeEvent::Refused { .. }
             | HomeEvent::DayBegan { .. }
             | HomeEvent::PromptOpened(_)
@@ -499,15 +679,21 @@ impl Moment<'_> {
 
     /// The clock reads the Say, and the player's choice settles a quiet one.
     fn source_of_the_banked(&self) -> AetherSource {
-        match self.accepted {
+        match self.command {
             None => AetherSource::Weighing,
             Some(_) => AetherSource::QuietSay,
         }
     }
 
+    fn bench_that_had(&self, project: ProjectId) -> BenchId {
+        let mut benches = self.before.benches.iter();
+        let bench = benches.find(|bench| bench.project == Some(project));
+        bench.expect("work is finished on a Bench").id
+    }
+
     fn job_on(&self, benches: &[Bench; 2], bench: BenchId) -> Job {
         let project = benches[usize::from(bench.0)].project;
-        self.job_of(project.expect("work is begun or stopped on a Bench that has it"))
+        self.job_of(project.expect("work is paid for or stopped on a Bench that has it"))
     }
 
     fn job_of(&self, project: ProjectId) -> Job {

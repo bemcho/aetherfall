@@ -6,19 +6,22 @@ use af_cards::{
     use_row::{Area, Measure},
 };
 use af_home::{
-    calendar::{DayKind, calendar},
+    calendar::{DayKind, ListEntry, calendar, day_list, next_marked_day},
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
-    day_book::{AetherSource, Before, DayBook, DayBookMisfit, Fact, Line, Moment, Page},
+    day_book::{
+        AetherSource, Before, ChoiceTarget, DayBook, DayBookMisfit, EventIncome, Fact, Line,
+        Moment, Page,
+    },
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
     ledger::{Job, Ledger, TrialManner},
     measures::{BuildFrom, Cause, CauseLine},
     sim::HomeSim,
     testkit::{
-        Staged, carried, home, home_with, refusal, run_quietly_to_tick, staged, to_gate,
-        weighing_report,
+        Staged, carried, home, home_with, open_event, refusal, run_quietly_to_tick, run_to_dawn,
+        staged, to_covenant, to_gate, weighing_report,
     },
-    time::{Day, dawn_of},
+    time::{Day, HomeTick, dawn_of, dusk_of},
     trace::{HomeLog, hash_line_after},
     weighing::ResultName,
 };
@@ -28,6 +31,7 @@ use af_sim::{
     outcome::EndReason,
     trace::{assert_lines_match, read_fixture},
 };
+use std::mem::{Discriminant, discriminant};
 
 const BENCH_1: BenchId = BenchId(0);
 const BENCH_2: BenchId = BenchId(1);
@@ -49,13 +53,12 @@ impl Player {
     }
 
     fn choose(&mut self, action: HomeAction) {
-        let before = Before::of(self.sim.ledger());
-        self.sim.apply_held(&[HomeCommand {
-            tick: self.sim.tick(),
-            action: action.clone(),
-        }]);
-        let is_accepted = refusal(self.sim.events()).is_none();
-        self.record(before, is_accepted.then_some(&action));
+        self.live(Some(&action), |sim| {
+            sim.apply_held(&[HomeCommand {
+                tick: sim.tick(),
+                action: action.clone(),
+            }]);
+        });
     }
 
     fn choose_accepted(&mut self, action: HomeAction) {
@@ -64,19 +67,39 @@ impl Player {
     }
 
     fn run_clock(&mut self) {
-        let before = Before::of(self.sim.ledger());
-        self.sim.step(&[]);
-        self.record(before, None);
+        self.live(None, |sim| sim.step(&[]));
     }
 
-    fn record(&mut self, before: Before, accepted: Option<&HomeAction>) {
+    fn run_clock_to(&mut self, tick: HomeTick) {
+        while self.sim.tick() < tick {
+            assert!(!self.sim.blocked());
+            self.run_clock();
+        }
+    }
+
+    /// Does `happen` to the home as one moment of the book, and checks that the lines it wrote add
+    /// up to what it did to the purse.
+    fn live(&mut self, command: Option<&HomeAction>, happen: impl FnOnce(&mut HomeSim)) {
+        let before = Before::of(self.sim.ledger());
+        let (purse, told) = (self.sim.ledger().aether, self.aether_told());
+        happen(&mut self.sim);
         self.book.record(&Moment {
             before,
-            accepted,
+            command,
             events: self.sim.events(),
             after: self.sim.ledger(),
             data: self.sim.data(),
         });
+        let day = self.sim.day();
+        assert_eq!(
+            self.aether_told() - told,
+            self.sim.ledger().aether - purse,
+            "day {day}: {command:?}"
+        );
+    }
+
+    fn aether_told(&self) -> Aether60 {
+        self.book.pages().iter().map(Page::aether).sum()
     }
 
     /// Plays `log` to its end and returns the hash lines of the Month.
@@ -102,9 +125,12 @@ impl Player {
 }
 
 fn played(log: &str, pack: Option<SlicePack>) -> (Player, Vec<String>) {
-    let log = HomeLog::from_text(log).unwrap();
+    played_log(&HomeLog::from_text(log).unwrap(), pack)
+}
+
+fn played_log(log: &HomeLog, pack: Option<SlicePack>) -> (Player, Vec<String>) {
     let mut player = Player::new(home_with(home().data().clone(), log.setup.clone(), pack));
-    let hashes = player.replay(&log);
+    let hashes = player.replay(log);
     (player, hashes)
 }
 
@@ -126,10 +152,37 @@ fn with(fact: Fact, whole_aether: i64) -> Line {
     }
 }
 
+/// A day's income that no event touched.
+fn income() -> Fact {
+    Fact::Income { by_events: vec![] }
+}
+
 fn long_count() -> Job {
     Job::Research {
         discovery: "PLA-2c".into(),
     }
+}
+
+fn storm_salt() -> Job {
+    Job::Research {
+        discovery: "PLA-2d".into(),
+    }
+}
+
+fn begun(bench: BenchId, job: Job) -> Line {
+    free(Fact::WorkBegun { bench, job })
+}
+
+fn resumed(bench: BenchId, job: Job) -> Line {
+    free(Fact::WorkResumed { bench, job })
+}
+
+fn stopped(bench: BenchId, job: Job) -> Line {
+    free(Fact::WorkStopped { bench, job })
+}
+
+fn stop(bench: BenchId) -> HomeAction {
+    HomeAction::Stop { bench }
 }
 
 fn assign(discovery: &str) -> HomeAction {
@@ -142,7 +195,7 @@ fn assign(discovery: &str) -> HomeAction {
 }
 
 /// The lines of one moment on day 1, both Benches at work, that took `cost` from the purse.
-fn lines_of(accepted: Option<&HomeAction>, events: &[HomeEvent], cost: Aether60) -> Vec<Line> {
+fn lines_of(command: Option<&HomeAction>, events: &[HomeEvent], cost: Aether60) -> Vec<Line> {
     let sim = staged(Staged::DayOneWork);
     let after = Ledger {
         aether: sim.ledger().aether - cost,
@@ -151,7 +204,7 @@ fn lines_of(accepted: Option<&HomeAction>, events: &[HomeEvent], cost: Aether60)
     let mut book = DayBook::default();
     book.record(&Moment {
         before: Before::of(sim.ledger()),
-        accepted,
+        command,
         events,
         after: &after,
         data: sim.data(),
@@ -164,16 +217,6 @@ fn lines_of(accepted: Option<&HomeAction>, events: &[HomeEvent], cost: Aether60)
 fn a_command_that_no_event_tells_writes_its_line_with_its_price() {
     let id = || "fever-on-a-terrace".to_owned();
     let cases = [
-        (
-            assign("PLA-2c"),
-            vec![
-                with(Fact::JobPaid { job: long_count() }, -40),
-                free(Fact::WorkBegun {
-                    bench: BENCH_1,
-                    job: long_count(),
-                }),
-            ],
-        ),
         (
             HomeAction::PlaceShelf { plot: PlotId(1) },
             vec![with(Fact::ShelfPlaced { plot: PlotId(1) }, -40)],
@@ -201,6 +244,7 @@ fn a_command_that_no_event_tells_writes_its_line_with_its_price() {
                 Fact::EventAnswered {
                     id: id(),
                     choice: "courier".into(),
+                    target: None,
                 },
                 -40,
             )],
@@ -212,18 +256,29 @@ fn a_command_that_no_event_tells_writes_its_line_with_its_price() {
 }
 
 #[test]
-fn work_begun_for_nothing_and_work_stopped_write_one_line_without_aether() {
-    let begun = free(Fact::WorkBegun {
+fn a_paid_job_writes_its_price_and_that_it_began() {
+    let mut player = day_one();
+    let already = player.page(1).lines.len();
+    player.choose_accepted(assign("PLA-2c"));
+    let paid = with(Fact::JobPaid { job: long_count() }, -200);
+    let lines = &player.page(1).lines[already..];
+    assert_eq!(lines, [paid, begun(BENCH_1, long_count())]);
+}
+
+#[test]
+fn a_job_for_nothing_writes_only_that_it_began_and_then_that_it_was_stopped() {
+    let mut sim = home();
+    to_covenant(&mut sim, Area::Planet, carried(Faction::Tidewardens));
+    let mut player = Player::new(sim);
+    let use_id = || "PLA-2c.People".to_owned();
+    player.choose_accepted(HomeAction::Assign {
         bench: BENCH_1,
-        job: long_count(),
+        job: JobChoice::ReadyUse { use_id: use_id() },
     });
-    assert_eq!(lines_of(Some(&assign("PLA-2c")), &[], 0), [begun]);
-    let stopped = free(Fact::WorkStopped {
-        bench: BENCH_1,
-        job: long_count(),
-    });
-    let stop = HomeAction::Stop { bench: BENCH_1 };
-    assert_eq!(lines_of(Some(&stop), &[], 0), [stopped]);
+    let readying = || Job::ReadyUse { use_id: use_id() };
+    assert_eq!(player.page(16).lines, [begun(BENCH_1, readying())]);
+    player.choose_accepted(stop(BENCH_1));
+    assert_eq!(player.page(16).lines, [stopped(BENCH_1, readying())]);
 }
 
 #[test]
@@ -251,8 +306,8 @@ fn a_command_that_its_event_tells_or_that_changes_nothing_writes_no_line_itself(
 
 /// Every event that writes a line, with that line.
 fn told_events() -> Vec<(HomeEvent, Line)> {
-    let bench_1_work = staged(Staged::DayOneWork).ledger().benches[0].project;
-    let project = bench_1_work.unwrap();
+    let benches = staged(Staged::DayOneWork).ledger().benches;
+    let [project, nets] = benches.map(|bench| bench.project.unwrap());
     let hearth = CauseLine {
         measure: Measure::Hearth,
         delta: 1,
@@ -260,24 +315,25 @@ fn told_events() -> Vec<(HomeEvent, Line)> {
         cause: Cause::Echo,
     };
     vec![
-        (
-            HomeEvent::Dusk { banked: aether(15) },
-            with(Fact::Income, 15),
-        ),
+        (HomeEvent::Dusk { banked: aether(15) }, with(income(), 15)),
         (
             HomeEvent::ProjectDone {
                 project,
                 job: long_count(),
             },
-            free(Fact::WorkDone { job: long_count() }),
+            free(Fact::WorkDone {
+                bench: BENCH_1,
+                job: long_count(),
+            }),
         ),
         (
             HomeEvent::ProjectDone {
-                project,
+                project: nets,
                 job: Job::MendingNets,
             },
             with(
                 Fact::WorkDone {
+                    bench: BENCH_2,
                     job: Job::MendingNets,
                 },
                 60,
@@ -490,21 +546,34 @@ fn aether_banked_by_the_players_choice_comes_from_the_quiet_say() {
 #[test]
 fn a_refused_command_writes_no_line() {
     let mut player = Player::new(staged(Staged::DayOneWork));
-    player.choose(assign("PLA-2d"));
-    assert_eq!(refusal(player.sim.events()), Some(HomeRefusal::BenchBusy));
-    assert_eq!(player.page(1).lines, []);
+    let unknown = || "unknown".to_owned();
+    for refused in [
+        assign("PLA-2d"),
+        // The fixed nets.
+        stop(BENCH_2),
+        HomeAction::PlaceShelf { plot: PlotId(9) },
+        HomeAction::BuildUse { use_id: unknown() },
+        HomeAction::AnswerEvent {
+            id: unknown(),
+            choice: unknown(),
+            bench: None,
+            project: None,
+        },
+    ] {
+        player.choose(refused.clone());
+        assert_ne!(refusal(player.sim.events()), None, "{refused:?}");
+        assert_eq!(player.page(1).lines, [], "{refused:?}");
+    }
 }
 
-/// Checks a whole Month: a page a day, whose parts are the change of the purse.
+/// Checks a whole Month: a page a day, whose sum is the change of the purse.
 fn assert_books_the_whole_month(player: &Player) {
     let days: Vec<_> = player.book.pages().iter().map(|page| page.day).collect();
     assert_eq!(days, (1..=MONTH_DAYS).collect::<Vec<_>>());
     let mut purse = home().ledger().aether;
     for page in player.book.pages() {
-        let parts: Aether60 = page.parts().map(|part| part.aether).sum();
-        assert_eq!(parts, page.aether(), "day {}", page.day);
-        assert_eq!(purse + parts, page.purse, "day {}: {page:?}", page.day);
-        purse = page.purse;
+        purse += page.aether();
+        assert_eq!(purse, page.purse, "day {}: {page:?}", page.day);
     }
     assert_eq!(purse, player.sim.ledger().aether);
 }
@@ -527,8 +596,68 @@ fn a_whole_month_has_a_page_a_day_and_every_aether_has_its_source() {
     }
 }
 
+/// `TWO_TOPICS` with the commands no recorded Month has: both Trials chosen, a lead picked, the
+/// battle started again, the nets stopped and assigned again, and a use built.
+fn month_of_every_command() -> HomeLog {
+    let mut log = HomeLog::from_text(TWO_TOPICS).unwrap();
+    let first_lead = two_topics_month()
+        .sim
+        .ledger()
+        .question
+        .as_ref()
+        .unwrap()
+        .leads[0]
+        .clone();
+    let trial = |discovery: &str, manner| HomeAction::ChooseTrial {
+        discovery: discovery.into(),
+        manner,
+    };
+    let nets = HomeAction::Assign {
+        bench: BENCH_2,
+        job: JobChoice::MendingNets,
+    };
+    let build = HomeAction::BuildUse {
+        use_id: "PLA-2c.Planet".into(),
+    };
+    let more = [
+        (dawn_of(5) + 1, trial("PLA-2c", TrialManner::Closed)),
+        (dawn_of(15) + 1, trial("PLA-2d", TrialManner::Open)),
+        (dawn_of(16), HomeAction::StartWeighing),
+        (dawn_of(21) + 2, stop(BENCH_2)),
+        (dawn_of(21) + 3, nets),
+        (dawn_of(25) + 1, HomeAction::PickLead { card: first_lead }),
+        (dawn_of(46) + 1, build),
+    ];
+    let more = more.map(|(tick, action)| HomeCommand { tick, action });
+    // Of commands on one tick the new ones go first: the sort is stable.
+    let mut commands = more.to_vec();
+    commands.append(&mut log.commands);
+    commands.sort_by_key(|command| command.tick);
+    log.commands = commands;
+    log
+}
+
 #[test]
-fn a_month_with_a_book_has_the_state_hashes_it_was_recorded_with_without_one() {
+fn every_kind_of_command_tells_what_it_did_to_the_purse() {
+    let log = month_of_every_command();
+    let mut kinds: Vec<Discriminant<HomeAction>> = vec![];
+    for command in &log.commands {
+        let kind = discriminant(&command.action);
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    assert_eq!(kinds.len(), 14, "all of them");
+    // `Player::live` checks each of them and each step of the clock.
+    let (player, _) = played_log(&log, Some(test_pack()));
+    assert!(player.sim.ledger().closed);
+    assert_books_the_whole_month(&player);
+}
+
+/// The book takes each command as a moment of its own. This shows that a home may be run so; that
+/// the book leaves the state alone is for the test of the home that holds one.
+#[test]
+fn commands_applied_one_at_a_time_give_the_recorded_state_hashes() {
     for (log, hashes, pack) in [
         (
             TWO_TOPICS,
@@ -554,15 +683,13 @@ fn the_day_of_the_fever_reads_as_the_player_lived_it() {
     let answered = Fact::EventAnswered {
         id: id(),
         choice: "courier".into(),
+        target: None,
     };
-    assert_eq!(
-        page.lines,
-        [
-            free(Fact::EventOpened { id: id() }),
-            with(answered, -40),
-            with(Fact::Income, 15)
-        ]
-    );
+    let paid = with(answered, -40);
+    let banked = with(income(), 15);
+    let opened = free(Fact::EventOpened { id: id() });
+    assert_eq!(page.lines, [opened, paid.clone(), banked.clone()]);
+    assert_eq!(page.parts().collect::<Vec<_>>(), [&paid, &banked]);
     assert_eq!(page.aether(), aether(-25));
 }
 
@@ -617,10 +744,10 @@ fn a_book_begun_within_the_month_leaves_the_days_before_empty() {
     assert!(days[22].purse.is_some());
 }
 
-fn book_with_pages_for(days: &[Day]) -> DayBook {
+fn book_with(days: &[Day], purse: Aether60, lines: &str) -> DayBook {
     let pages: Vec<_> = days
         .iter()
-        .map(|day| format!("(day:{day},purse:0,lines:[])"))
+        .map(|day| format!("(day:{day},purse:{purse},lines:[{lines}])"))
         .collect();
     ron::from_str(&format!("(pages:[{}])", pages.join(","))).unwrap()
 }
@@ -629,42 +756,61 @@ fn book_with_pages_for(days: &[Day]) -> DayBook {
 fn a_book_that_does_not_fit_its_month_is_refused_with_a_message() {
     let sim = staged(Staged::ProvedDayTwelve);
     let today = sim.ledger().day;
-    assert_eq!(today, 12);
-    for (days, misfit, message) in [
+    let purse = sim.ledger().aether;
+    assert_eq!((today, purse), (12, aether(425)));
+    let month_days = MONTH_DAYS;
+    let too_much = format!("(fact:LampOut,aether:{})", i64::MAX);
+    let too_much = format!("{too_much},{too_much}");
+    let too_little = format!("(fact:LampOut,aether:{})", i64::MIN);
+    for (book, misfit, message) in [
         (
-            vec![12, 13],
+            book_with(&[12, 13], purse, ""),
             DayBookMisfit::AfterToday { day: 13, today },
             "the day book has a page for day 13, and the save is on day 12",
         ),
         (
-            vec![4, 3],
+            book_with(&[4, 3], purse, ""),
             DayBookMisfit::OutOfOrder { day: 3, after: 4 },
             "the day book has day 3 after day 4",
         ),
         (
-            vec![4, 4],
+            book_with(&[4, 4], purse, ""),
             DayBookMisfit::OutOfOrder { day: 4, after: 4 },
             "the day book has day 4 after day 4",
         ),
         (
-            vec![0],
-            DayBookMisfit::NotOfTheMonth {
-                day: 0,
-                month_days: MONTH_DAYS,
-            },
+            book_with(&[0], purse, ""),
+            DayBookMisfit::NotOfTheMonth { day: 0, month_days },
             "the day book has a page for day 0, and the Month has days 1 to 45",
         ),
         (
-            vec![46],
+            book_with(&[46], purse, ""),
             DayBookMisfit::NotOfTheMonth {
                 day: 46,
-                month_days: MONTH_DAYS,
+                month_days,
             },
             "the day book has a page for day 46, and the Month has days 1 to 45",
         ),
+        (
+            book_with(&[12], purse - 1, ""),
+            DayBookMisfit::PurseNotTheLedgers {
+                book: purse - 1,
+                ledger: purse,
+            },
+            "the day book ends with 25499 sixtieths of Aether in the purse, and the save has 25500",
+        ),
+        (
+            book_with(&[12], purse, &too_much),
+            DayBookMisfit::AetherBeyondCount { day: 12 },
+            "the day book's Aether is more than can be counted on day 12",
+        ),
+        (
+            book_with(&[11, 12], purse, &too_little),
+            DayBookMisfit::AetherBeyondCount { day: 11 },
+            "the day book's Aether is more than can be counted on day 11",
+        ),
     ] {
-        let refused = book_with_pages_for(&days).check(sim.ledger(), sim.data());
-        assert_eq!(refused, Err(misfit));
+        assert_eq!(book.check(sim.ledger(), sim.data()), Err(misfit));
         assert_eq!(misfit.to_string(), message);
     }
 }
@@ -673,9 +819,15 @@ fn a_book_that_does_not_fit_its_month_is_refused_with_a_message() {
 fn a_book_that_begins_late_or_is_empty_fits() {
     let sim = staged(Staged::ProvedDayTwelve);
     for days in [&[][..], &[9, 10, 11, 12]] {
-        let book = book_with_pages_for(days);
+        let book = book_with(days, sim.ledger().aether, "");
         assert_eq!(book.check(sim.ledger(), sim.data()), Ok(()));
     }
+}
+
+#[test]
+fn a_name_the_book_does_not_know_is_refused() {
+    let misspelt = "(pages:[(day:1,purse:0,lines:[(fact:Income(by_event:[]),aether:900)])])";
+    assert!(ron::from_str::<DayBook>(misspelt).is_err());
 }
 
 fn day_one() -> Player {
@@ -690,9 +842,10 @@ fn work_begun_and_stopped_a_thousand_times_keeps_the_page_as_long_as_once() {
     let mut player = day_one();
     player.choose_accepted(assign("PLA-2c"));
     let once = player.page(1).clone();
-    assert_eq!(once.lines.len(), 2);
+    // The nets began, Long Count was paid for and began.
+    assert_eq!(once.lines.len(), 3);
     for _ in 0..1_000 {
-        player.choose_accepted(HomeAction::Stop { bench: BENCH_1 });
+        player.choose_accepted(stop(BENCH_1));
         player.choose_accepted(assign("PLA-2c"));
     }
     assert_eq!(player.page(1), &once);
@@ -702,21 +855,17 @@ fn work_begun_and_stopped_a_thousand_times_keeps_the_page_as_long_as_once() {
 fn a_job_replaced_on_its_day_keeps_its_price_on_the_page() {
     let mut player = day_one();
     player.choose_accepted(assign("PLA-2c"));
-    player.choose_accepted(HomeAction::Stop { bench: BENCH_1 });
+    player.choose_accepted(stop(BENCH_1));
     player.choose_accepted(assign("PLA-2d"));
-    let storm_salt = || Job::Research {
-        discovery: "PLA-2d".into(),
-    };
     let page = player.page(1);
     assert_eq!(
         page.lines,
         [
+            begun(BENCH_2, Job::MendingNets),
             with(Fact::JobPaid { job: long_count() }, -200),
+            stopped(BENCH_1, long_count()),
             with(Fact::JobPaid { job: storm_salt() }, -200),
-            free(Fact::WorkBegun {
-                bench: BENCH_1,
-                job: storm_salt(),
-            })
+            begun(BENCH_1, storm_salt()),
         ]
     );
     assert_eq!((page.aether(), page.purse), (aether(-400), 0));
@@ -731,4 +880,159 @@ fn a_battle_started_a_thousand_times_does_not_lengthen_the_page() {
         player.choose_accepted(HomeAction::StartWeighing);
     }
     assert_eq!(player.page(15).lines, []);
+}
+
+#[test]
+fn the_fixed_nets_tell_that_they_began_by_themselves() {
+    let player = two_topics_month();
+    let began = begun(BENCH_2, Job::MendingNets);
+    assert_eq!(player.page(1).lines.first(), Some(&began));
+    let done = with(
+        Fact::WorkDone {
+            bench: BENCH_2,
+            job: Job::MendingNets,
+        },
+        60,
+    );
+    let of_the_nets = |line: &&Line| **line == began || **line == done;
+    let day_10: Vec<_> = player.page(10).lines.iter().filter(of_the_nets).collect();
+    assert_eq!(day_10, [&done, &began]);
+    // The last fixed round ends after the nets are the player's to assign.
+    assert!(player.page(20).lines.contains(&done));
+    assert!(!player.page(20).lines.contains(&began));
+}
+
+/// Just after the dawn of day 3, Long Count at work on Bench 1 since day 1.
+fn long_count_on_day_three() -> Player {
+    let mut player = day_one();
+    player.choose_accepted(assign("PLA-2c"));
+    player.run_clock_to(dawn_of(3) + 1);
+    player
+}
+
+#[test]
+fn a_job_stopped_and_resumed_on_one_day_leaves_the_day_quiet() {
+    let mut player = long_count_on_day_three();
+    player.choose_accepted(stop(BENCH_1));
+    assert_eq!(player.page(3).lines, [stopped(BENCH_1, long_count())]);
+    player.choose_accepted(assign("PLA-2c"));
+    assert_eq!(player.page(3).lines, []);
+    player.run_clock_to(dusk_of(3) + 1);
+    assert!(player.page(3).is_quiet());
+}
+
+#[test]
+fn a_job_resumed_on_a_later_day_is_not_told_as_begun() {
+    let mut player = long_count_on_day_three();
+    player.choose_accepted(stop(BENCH_1));
+    player.run_clock_to(dawn_of(5) + 1);
+    player.choose_accepted(assign("PLA-2c"));
+    assert_eq!(player.page(5).lines, [resumed(BENCH_1, long_count())]);
+    player.choose_accepted(stop(BENCH_1));
+    assert_eq!(player.page(5).lines, []);
+}
+
+#[test]
+fn a_job_resumed_after_another_was_tried_leaves_only_the_other_on_the_page() {
+    let mut player = long_count_on_day_three();
+    player.choose_accepted(stop(BENCH_1));
+    player.choose_accepted(assign("PLA-2d"));
+    player.choose_accepted(stop(BENCH_1));
+    player.choose_accepted(assign("PLA-2c"));
+    let paid = with(Fact::JobPaid { job: storm_salt() }, -200);
+    let tried = [paid, stopped(BENCH_1, storm_salt())];
+    assert_eq!(player.page(3).lines, tried);
+}
+
+/// What the answer `choice` to event `id` was used on, with both Benches at work since day 1.
+fn target_of(id: &str, choice: &str, picks: (Option<BenchId>, Option<ProjectId>)) -> Fact {
+    let mut sim = staged(Staged::ShelfDayEight);
+    open_event(&mut sim, id);
+    let mut player = Player::new(sim);
+    let (bench, project) = picks;
+    player.choose_accepted(HomeAction::AnswerEvent {
+        id: id.into(),
+        choice: choice.into(),
+        bench,
+        project,
+    });
+    let mut lines = player.page(8).lines.iter();
+    let answered = lines.find(|line| matches!(line.fact, Fact::EventAnswered { .. }));
+    answered.unwrap().fact.clone()
+}
+
+#[test]
+fn an_answer_names_the_bench_or_the_job_it_was_used_on() {
+    let nets = staged(Staged::ShelfDayEight).ledger().benches[1].project;
+    for (id, choice, picks, target) in [
+        (
+            "fever-on-a-terrace",
+            "nurse",
+            (Some(BENCH_2), None),
+            Some(ChoiceTarget::Bench(BENCH_2)),
+        ),
+        (
+            "old-script-found",
+            "give",
+            (None, nets),
+            Some(ChoiceTarget::Job(Job::MendingNets)),
+        ),
+        // The rules take the days from the job that has done most, and of two alike from Bench 1's.
+        (
+            "proof-hall-failure",
+            "lose-days",
+            (None, None),
+            Some(ChoiceTarget::Job(long_count())),
+        ),
+        // This choice needs no Bench, so the rules ignore the one picked.
+        ("fever-on-a-terrace", "courier", (Some(BENCH_2), None), None),
+    ] {
+        let expected = Fact::EventAnswered {
+            id: id.into(),
+            choice: choice.into(),
+            target,
+        };
+        assert_eq!(target_of(id, choice, picks), expected);
+    }
+}
+
+#[test]
+fn a_day_whose_income_an_event_lowers_is_not_quiet_and_says_why() {
+    // The torn net is left on day 30: 5 Aether a day less, to the dusk of day 39.
+    let (player, _) = played(FREE_USE, None);
+    let id = || "mist-net-tear".to_owned();
+    let list = day_list(&player.book, player.sim.ledger(), player.sim.data());
+    let taken = EventIncome {
+        id: id(),
+        aether: aether(-5),
+    };
+    for day in 30..40 {
+        let page = player.page(day);
+        assert!(list.contains(&ListEntry::Day(page)), "day {day}");
+        let by_events = vec![taken.clone()];
+        let lowered = Fact::Income { by_events };
+        assert!(page.lines.iter().any(|line| line.fact == lowered));
+    }
+    let over = free(Fact::EventIncomeEnded { id: id() });
+    let days_over = player.book.pages().iter();
+    let days_over = days_over.filter(|page| page.lines.contains(&over));
+    assert_eq!(days_over.map(|page| page.day).collect::<Vec<_>>(), [40]);
+    assert!(player.page(41).is_quiet());
+    let days = calendar(&player.book, &player.sim.docket());
+    assert_eq!(
+        (days[34].sign(), days[39].sign()),
+        (None, Some(DayKind::Event))
+    );
+}
+
+#[test]
+fn a_shelf_due_today_is_ahead_until_its_dawn_has_been_stepped() {
+    let mut player = day_one();
+    player.choose_accepted(HomeAction::PlaceShelf { plot: PlotId(0) });
+    let mut sim = player.sim;
+    run_to_dawn(&mut sim, 5);
+    assert_eq!(next_marked_day(&sim.docket(), sim.tick()), Some(5));
+    sim.step(&[]);
+    // The nets pay on day 10.
+    assert_eq!(next_marked_day(&sim.docket(), sim.tick()), Some(10));
 }

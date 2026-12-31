@@ -3,11 +3,12 @@
 //! here reckons a coming day itself.
 
 use crate::{
-    day_book::{DayBook, Fact, Page},
+    data::HomeData,
+    day_book::{DayBook, Fact, Page, page_day},
     docket::{DocketDay, PegMark},
-    ledger::Job,
+    ledger::{Job, Ledger},
     measures::{BuildFrom, Cause},
-    time::Day,
+    time::{Day, HomeTick, tick_of_day},
 };
 use af_sim::fixed::{AETHER60_PER_AETHER, Aether60};
 use std::{collections::BTreeSet, ops::RangeInclusive};
@@ -126,9 +127,12 @@ fn kind_of_fact(fact: &Fact) -> Option<DayKind> {
         | Fact::AetherBanked { .. }
         | Fact::LampOut
         | Fact::EchoFired => Some(DayKind::Battle),
-        Fact::EventOpened { .. } | Fact::EventAnswered { .. } => Some(DayKind::Event),
+        Fact::EventOpened { .. } | Fact::EventAnswered { .. } | Fact::EventIncomeEnded { .. } => {
+            Some(DayKind::Event)
+        }
         Fact::WorkDone {
             job: Job::MendingNets,
+            ..
         }
         | Fact::ShelfPlaced { .. }
         | Fact::ShelfBuilt { .. }
@@ -138,6 +142,7 @@ fn kind_of_fact(fact: &Fact) -> Option<DayKind> {
         } => Some(DayKind::Aether),
         Fact::JobPaid { .. }
         | Fact::WorkBegun { .. }
+        | Fact::WorkResumed { .. }
         | Fact::WorkStopped { .. }
         | Fact::WorkDone { .. }
         | Fact::BenchAway { .. }
@@ -147,7 +152,7 @@ fn kind_of_fact(fact: &Fact) -> Option<DayKind> {
         | Fact::LeadsDrawn { .. }
         | Fact::LeadPicked { .. } => Some(DayKind::Bench),
         Fact::MeasureMoved { cause, .. } => kind_of_cause(cause),
-        Fact::Income | Fact::TrustMoved { .. } => None,
+        Fact::Income { .. } | Fact::TrustMoved { .. } => None,
     }
 }
 
@@ -159,12 +164,13 @@ fn kind_of_cause(cause: &Cause) -> Option<DayKind> {
     }
 }
 
-/// The day the clock can run to with nothing to do before: the first with a peg still ahead, or the
-/// Month's last. `None` on the last day itself.
-pub fn next_marked_day(docket: &[DocketDay]) -> Option<Day> {
+/// The first day with a peg still ahead at `tick`, or else the Month's last. `None` on the last day
+/// itself, once nothing on it is ahead.
+pub fn next_marked_day(docket: &[DocketDay], tick: HomeTick) -> Option<Day> {
     let is_today = |entry: &DocketDay| time_of(entry) == DayTime::Today;
     let today = docket.iter().position(is_today)?;
-    if docket[today].marks.iter().any(comes_this_evening) {
+    let mut todays = docket[today].marks.iter();
+    if todays.any(|peg| is_ahead_today(peg, tick)) {
         return Some(docket[today].day);
     }
     let later = &docket[today + 1..];
@@ -175,17 +181,16 @@ pub fn next_marked_day(docket: &[DocketDay]) -> Option<Day> {
         .map(|entry| entry.day)
 }
 
-/// Whether a peg on today is still ahead. The other pegs come true at dawn, and stay for the day.
-fn comes_this_evening(peg: &PegMark) -> bool {
+/// Whether `peg`, which stands on today, has not come true at `tick`. The step of the dawn tick
+/// brings most of them, and they stay on the day after it.
+fn is_ahead_today(peg: &PegMark, tick: HomeTick) -> bool {
     match peg {
         PegMark::JobDone { .. } | PegMark::NetsPay { .. } | PegMark::Weighing => true,
-        PegMark::Today
-        | PegMark::Past
-        | PegMark::Covenant
-        | PegMark::LampOut
+        PegMark::LampOut
         | PegMark::Trial { .. }
         | PegMark::ShelfReady { .. }
-        | PegMark::QuietSay => false,
+        | PegMark::QuietSay => tick_of_day(tick) > HomeTick::MAX - 1,
+        PegMark::Today | PegMark::Past | PegMark::Covenant => false,
     }
 }
 
@@ -201,13 +206,14 @@ pub enum ListEntry<'a> {
     },
 }
 
-/// Every page of `book`, newest first, its quiet days folded. `today` is not over, so it is never
-/// folded.
-pub fn day_list(book: &DayBook, today: Day) -> Vec<ListEntry<'_>> {
+/// Every page of `book`, newest first, its quiet days folded. The page that the Month at `ledger`
+/// still writes is not over, so it is never folded.
+pub fn day_list<'a>(book: &'a DayBook, ledger: &Ledger, data: &HomeData) -> Vec<ListEntry<'a>> {
+    let unfinished = page_day(ledger, data).max(ledger.day);
     let mut entries = vec![];
     for page in book.pages().iter().rev() {
         let is_foldable =
-            page.is_quiet() && page.day != today && !book.may_lack_the_morning_of(page);
+            page.is_quiet() && page.day != unfinished && !book.may_lack_the_morning_of(page);
         if is_foldable {
             fold(&mut entries, page);
         } else {
@@ -257,10 +263,10 @@ mod tests {
         command::HomeEvent,
         day_book::{Before, Moment},
         events::ScriptedEvent,
-        ids::{BenchId, PlotId},
-        ledger::Ledger,
+        ids::{BenchId, PlotId, ProjectId},
         sim::HomeSim,
-        testkit::home,
+        testkit::{Staged, home, staged},
+        time::{dawn_of, dusk_of},
     };
     use af_sim::fixed::aether;
 
@@ -270,19 +276,20 @@ mod tests {
         HomeEvent::Dusk { banked: aether(15) }
     }
 
-    fn research_done() -> HomeEvent {
+    // Day 1 at work has the nets on Bench 2, begun first, and Long Count on Bench 1.
+    fn nets_done() -> HomeEvent {
         HomeEvent::ProjectDone {
-            project: crate::ids::ProjectId(1),
-            job: Job::Research {
-                discovery: "PLA-2c".into(),
-            },
+            project: ProjectId(1),
+            job: Job::MendingNets,
         }
     }
 
-    fn nets_done() -> HomeEvent {
+    fn research_done() -> HomeEvent {
         HomeEvent::ProjectDone {
-            project: crate::ids::ProjectId(2),
-            job: Job::MendingNets,
+            project: ProjectId(2),
+            job: Job::Research {
+                discovery: "PLA-2c".into(),
+            },
         }
     }
 
@@ -290,9 +297,9 @@ mod tests {
         HomeEvent::EventOpened { id: "fever".into() }
     }
 
-    /// A book in which each of `days` raised its events at one step of the clock.
+    /// A book in which each of `days` raised its events at one step of the clock, the purse at 200.
     fn book_of(days: &[(Day, Vec<HomeEvent>)]) -> DayBook {
-        let sim = home();
+        let sim = staged(Staged::DayOneWork);
         let mut book = DayBook::default();
         for (day, events) in days {
             let after = Ledger {
@@ -301,7 +308,7 @@ mod tests {
             };
             book.record(&Moment {
                 before: Before::of(&after),
-                accepted: None,
+                command: None,
                 events,
                 after: &after,
                 data: sim.data(),
@@ -359,7 +366,7 @@ mod tests {
             ]
         );
         assert_eq!(days[3].pegs, [done]);
-        assert!(days[..3].iter().all(|day| day.purse == Some(aether(400))));
+        assert!(days[..3].iter().all(|day| day.purse == Some(aether(200))));
         assert!(days[3..].iter().all(|day| day.purse.is_none()));
     }
 
@@ -433,8 +440,35 @@ mod tests {
             (5, vec![], None),
         ] {
             let docket = docket_of(today, &pegs);
-            assert_eq!(next_marked_day(&docket), expected, "{pegs:?}");
+            let after_the_dawn = dawn_of(today) + 1;
+            let marked = next_marked_day(&docket, after_the_dawn);
+            assert_eq!(marked, expected, "{pegs:?}");
         }
+    }
+
+    #[test]
+    fn a_peg_that_comes_at_dawn_is_ahead_until_the_dawn_has_been_stepped() {
+        for peg in [
+            PegMark::LampOut,
+            PegMark::Trial { bench: BENCH_1 },
+            PegMark::ShelfReady { plot: PlotId(0) },
+            PegMark::QuietSay,
+        ] {
+            let docket = docket_of(2, &[(2, peg)]);
+            assert_eq!(next_marked_day(&docket, dawn_of(2)), Some(2), "{peg:?}");
+            assert_eq!(next_marked_day(&docket, dawn_of(2) + 1), Some(5));
+            assert_eq!(next_marked_day(&docket, dusk_of(2)), Some(5));
+        }
+    }
+
+    /// The list of `book` in a Month whose Ledger is on `day`.
+    fn list_on(book: &DayBook, day: Day) -> Vec<ListEntry<'_>> {
+        let sim = home();
+        let ledger = Ledger {
+            day,
+            ..sim.ledger().clone()
+        };
+        day_list(book, &ledger, sim.data())
     }
 
     fn quiet(first: Day, last: Day, days: i64) -> ListEntry<'static> {
@@ -455,27 +489,34 @@ mod tests {
             (5, vec![dusk()]),
         ]);
         let told = ListEntry::Day(book.page(3).unwrap());
-        assert_eq!(day_list(&book, 6), [quiet(4, 5, 2), told, quiet(1, 2, 2)]);
+        assert_eq!(list_on(&book, 6), [quiet(4, 5, 2), told, quiet(1, 2, 2)]);
     }
 
     #[test]
     fn today_is_never_folded() {
         let book = book_of(&[(1, vec![dusk()]), (2, vec![dusk()])]);
         let today = ListEntry::Day(book.page(2).unwrap());
-        assert_eq!(day_list(&book, 2), [today, quiet(1, 1, 1)]);
+        assert_eq!(list_on(&book, 2), [today, quiet(1, 1, 1)]);
+    }
+
+    #[test]
+    fn the_last_day_is_not_folded_while_the_month_waits_at_its_close() {
+        let book = book_of(&[(44, vec![dusk()]), (45, vec![dusk()])]);
+        let last = ListEntry::Day(book.page(45).unwrap());
+        assert_eq!(list_on(&book, 46), [last, quiet(44, 44, 1)]);
     }
 
     #[test]
     fn the_first_day_of_a_book_begun_later_is_not_called_quiet() {
         let book = book_of(&[(23, vec![dusk()]), (24, vec![dusk()])]);
         let first = ListEntry::Day(book.page(23).unwrap());
-        assert_eq!(day_list(&book, 30), [quiet(24, 24, 1), first]);
+        assert_eq!(list_on(&book, 30), [quiet(24, 24, 1), first]);
     }
 
     #[test]
     fn a_missing_day_parts_two_quiet_entries() {
         let book = book_of(&[(1, vec![dusk()]), (3, vec![dusk()])]);
-        assert_eq!(day_list(&book, 6), [quiet(3, 3, 1), quiet(1, 1, 1)]);
+        assert_eq!(list_on(&book, 6), [quiet(3, 3, 1), quiet(1, 1, 1)]);
     }
 
     fn days_with(purses: &[Aether60]) -> Vec<CalendarDay> {
