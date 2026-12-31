@@ -311,8 +311,24 @@ fn cross(
     }
 }
 
-/// Where the two railings outward from the lowest lanterns stood, at south 272.65, until R26.
+/// Where the two railings outward from the lowest lanterns stood until R26, at south 272.65.
 const BY_THE_LANTERNS: [f32; 8] = [-16.5, -15.2, -13.6, -12.2, 16.2, 18.6, 20.7, 22.5];
+
+/// The surveyor on the ground at `south` of a place by the lanterns, facing up or down the map.
+fn by_the_lanterns(
+    surveyor: Walker,
+    stone: &mut Stone,
+    [east, south]: [f32; 2],
+    heading: Vec2,
+    rules: &WalkRules,
+) -> Walker {
+    let place = Vec3::new(east, ROOT + 2., south);
+    Walker {
+        feet: feet_under(with_the_stone_at(stone, place), place, rules),
+        facing: yaw_of(heading),
+        ..surveyor
+    }
+}
 
 #[test]
 #[ignore = "opens the private R26 cells and the surveyor"]
@@ -323,21 +339,45 @@ fn the_surveyor_walks_through_where_the_lantern_railings_stood() {
     let mut stone = Stone::City(installed_ground());
     for east in BY_THE_LANTERNS {
         for rate in [20_u16, 60, 144] {
-            for (from, to) in [(276., 262.), (262., 276.), (264., 254.), (254., 264.)] {
-                let [start, end] = [from, to].map(|south| Vec3::new(east, ROOT + 2., south));
-                let heading = (end - start).xz().normalize();
-                let start = Walker {
-                    feet: feet_under(with_the_stone_at(&mut stone, start), start, &rules),
-                    facing: yaw_of(heading),
-                    ..surveyor
-                };
+            for (from, to) in [(276., 262.), (262., 276.)] {
+                let heading = Vec2::Y * f32::signum(to - from);
+                let start = by_the_lanterns(surveyor, &mut stone, [east, from], heading, &rules);
+                let end = start.feet.with_z(to);
                 let last = walk_past(start, &mut stone, end, rate, &rules);
-                println!(
-                    "LANTERN {east} {from}->{to} {rate} Hz: south {:.2}, {:+.2} m",
-                    last.z,
-                    rules.scale.real(last.y - start.feet.y)
+                assert!(
+                    (last - end).z * heading.y >= 0.,
+                    "{east} at {rate} Hz: {last}"
                 );
+                assert!((last - end).y.abs() < 0.3, "{east} at {rate} Hz: {last}");
             }
+        }
+    }
+}
+
+/// 4.4 real metres north of the lanterns the paving ends over a planted bed.
+#[test]
+#[ignore = "opens the private R26 cells and the surveyor"]
+fn space_takes_the_surveyor_back_up_from_the_bed_by_the_lanterns() {
+    let (app, _file) = loaded(Source::Tidewarden);
+    let surveyor = app.world().resource::<OnFoot>().walker;
+    let rules = WalkRules::trial();
+    let mut stone = Stone::City(installed_ground());
+    for east in BY_THE_LANTERNS {
+        let edge = rail(
+            "the edge of the paving",
+            [east - 1., 1., 259.54],
+            [east + 1., 1., 259.54],
+            Vec2::NEG_Y,
+        );
+        for (keys, beside) in [
+            (Keys::Space, BESIDE),
+            (Keys::SpaceWhileWalking, BESIDE),
+            (Keys::SpaceAtARun, 3.),
+        ] {
+            let place = edge.place(0.5, beside);
+            let start = by_the_lanterns(surveyor, &mut stone, [east, place.z], Vec2::Y, &rules);
+            let crossing = cross(start, keys, &edge, &mut stone, &rules);
+            println!("BED {east} {keys:?}: {crossing}");
         }
     }
 }
