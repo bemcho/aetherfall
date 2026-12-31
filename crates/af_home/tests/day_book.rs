@@ -726,6 +726,203 @@ fn a_book_is_the_same_after_it_is_written_as_text_and_read() {
     assert_eq!(ron::from_str::<DayBook>(&text), Ok(book));
 }
 
+/// A page with every kind of fact and all its fields, as players' files hold it. Never change a row:
+/// a book written in this form must always load.
+const EVERY_FACT: &str = r#"
+(fact:Income(by_events:[(id:"mist-net-tear",aether:-300)]),aether:600)
+(fact:EventIncomeEnded(id:"mist-net-tear"))
+(fact:JobPaid(job:Research(discovery:"PLA-2c")),aether:-12000)
+(fact:WorkBegun(bench:0,job:Research(discovery:"PLA-2c")))
+(fact:WorkResumed(bench:1,job:ReadyUse(use_id:"PLA-2c.People")))
+(fact:WorkStopped(bench:0,job:AskQuestion))
+(fact:WorkDone(bench:1,job:MendingNets),aether:3600)
+(fact:BenchAway(bench:1,back_on:27))
+(fact:BenchBack(bench:1),aether:2700)
+(fact:TrialHeld(job:AskQuestion))
+(fact:TrialChosen(discovery:"PLA-2d",manner:Open,by_default:false))
+(fact:LeadsDrawn(leads:["arxiv:fixture.01","arxiv:fixture.02"]))
+(fact:LeadPicked(card:"arxiv:fixture.01",by_default:true))
+(fact:ShelfPlaced(plot:0),aether:-5400)
+(fact:ShelfBuilt(plot:1))
+(fact:TenderFiled(faction:Ironcrown,area:People,by_keepers:false))
+(fact:WentToWeighing)
+(fact:Weighed(result:Carried))
+(fact:SayRead(holder:Some(Tidewardens),area:Science))
+(fact:QuietSayNamed(discovery:"PLA-2d",area:War))
+(fact:UseBuilt(use_id:"PLA-2c.Planet",from:Button),aether:-6000)
+(fact:MarkSet(mark:"Open Almanac"))
+(fact:AetherBanked(from:Weighing),aether:18000)
+(fact:LampOut)
+(fact:EchoFired)
+(fact:EventOpened(id:"fever-on-a-terrace"))
+(fact:EventAnswered(id:"fever-on-a-terrace",choice:"nurse",target:Some(Bench(1))))
+(fact:MeasureMoved(measure:Hearth,delta:1,cause:Shelf(plot:1)))
+(fact:TrustMoved(faction:Ironcrown,delta:-2))
+(fact:MonthClosed)
+(fact:Income)
+(fact:SayRead(holder:None,area:Planet))
+(fact:TrialChosen(discovery:"PLA-2c",manner:Closed,by_default:true))
+(fact:UseBuilt(use_id:"PLA-2c.Science",from:Say))
+(fact:AetherBanked(from:QuietSay),aether:6000)
+(fact:EventAnswered(id:"mist-net-tear",choice:"leave"))
+(fact:EventAnswered(id:"old-script-found",choice:"give",target:Some(Job(MendingNets))))
+(fact:MeasureMoved(measure:Guard,delta:-1,cause:Use(use_id:"PLA-2c.People",from:Button)))
+(fact:MeasureMoved(measure:Hearth,delta:-1,cause:Event(id:"mist-net-tear",choice:"leave")))
+(fact:MeasureMoved(measure:Hearth,delta:1,cause:EventEnded(id:"mist-net-tear")))
+(fact:MeasureMoved(measure:Hearth,delta:1,cause:Echo))
+(fact:MeasureMoved(measure:Accord,delta:1,cause:Trust(faction:Ironcrown,delta:2,reason:OpenTrial)))
+"#;
+
+/// The row of `EVERY_FACT` that shows each kind first. A new kind of fact needs a row and an arm.
+fn row_of(fact: &Fact) -> usize {
+    match fact {
+        Fact::Income { .. } => 0,
+        Fact::EventIncomeEnded { .. } => 1,
+        Fact::JobPaid { .. } => 2,
+        Fact::WorkBegun { .. } => 3,
+        Fact::WorkResumed { .. } => 4,
+        Fact::WorkStopped { .. } => 5,
+        Fact::WorkDone { .. } => 6,
+        Fact::BenchAway { .. } => 7,
+        Fact::BenchBack { .. } => 8,
+        Fact::TrialHeld { .. } => 9,
+        Fact::TrialChosen { .. } => 10,
+        Fact::LeadsDrawn { .. } => 11,
+        Fact::LeadPicked { .. } => 12,
+        Fact::ShelfPlaced { .. } => 13,
+        Fact::ShelfBuilt { .. } => 14,
+        Fact::TenderFiled { .. } => 15,
+        Fact::WentToWeighing => 16,
+        Fact::Weighed { .. } => 17,
+        Fact::SayRead { .. } => 18,
+        Fact::QuietSayNamed { .. } => 19,
+        Fact::UseBuilt { .. } => 20,
+        Fact::MarkSet { .. } => 21,
+        Fact::AetherBanked { .. } => 22,
+        Fact::LampOut => 23,
+        Fact::EchoFired => 24,
+        Fact::EventOpened { .. } => 25,
+        Fact::EventAnswered { .. } => 26,
+        Fact::MeasureMoved { .. } => 27,
+        Fact::TrustMoved { .. } => 28,
+        Fact::MonthClosed => 29,
+    }
+}
+const KINDS_OF_FACT: usize = 30;
+
+#[test]
+fn every_kind_of_fact_loads_from_the_text_of_players_files_and_is_written_the_same() {
+    let rows: Vec<&str> = EVERY_FACT.trim().lines().collect();
+    let text = format!("(pages:[(day:12,purse:25500,lines:[{}])])", rows.join(","));
+    let book: DayBook = ron::from_str(&text).unwrap();
+    assert_eq!(ron::to_string(&book).unwrap(), text);
+    let lines = &book.page(12).unwrap().lines;
+    let shown: Vec<_> = lines[..KINDS_OF_FACT]
+        .iter()
+        .map(|line| row_of(&line.fact))
+        .collect();
+    assert_eq!(shown, (0..KINDS_OF_FACT).collect::<Vec<_>>());
+    // All that it names exists.
+    let sim = staged(Staged::ProvedDayTwelve);
+    assert_eq!(book.check(sim.ledger(), sim.data()), Ok(()));
+}
+
+#[test]
+fn a_book_that_names_what_the_game_does_not_have_is_refused() {
+    let sim = staged(Staged::ProvedDayTwelve);
+    let work = r#"(bench:0,job:Research(discovery:"gone"))"#;
+    for (fact, unknown) in [
+        (r#"Income(by_events:[(id:"gone",aether:1)])"#.into(), "event gone"),
+        (r#"EventIncomeEnded(id:"gone")"#.into(), "event gone"),
+        (r#"EventOpened(id:"gone")"#.into(), "event gone"),
+        (
+            r#"EventAnswered(id:"gone",choice:"courier")"#.into(),
+            "event gone",
+        ),
+        (
+            r#"EventAnswered(id:"fever-on-a-terrace",choice:"gone")"#.into(),
+            "choice gone of event fever-on-a-terrace",
+        ),
+        (
+            r#"EventAnswered(id:"fever-on-a-terrace",choice:"nurse",target:Some(Bench(7)))"#.into(),
+            "Bench 8",
+        ),
+        (
+            r#"EventAnswered(id:"old-script-found",choice:"give",target:Some(Job(ReadyUse(use_id:"gone"))))"#.into(),
+            "use gone",
+        ),
+        (
+            r#"JobPaid(job:Research(discovery:"gone"))"#.into(),
+            "discovery gone",
+        ),
+        (
+            r#"TrialHeld(job:Research(discovery:"gone"))"#.into(),
+            "discovery gone",
+        ),
+        (format!("WorkBegun{work}"), "discovery gone"),
+        (format!("WorkResumed{work}"), "discovery gone"),
+        (format!("WorkStopped{work}"), "discovery gone"),
+        (format!("WorkDone{work}"), "discovery gone"),
+        ("WorkBegun(bench:7,job:MendingNets)".into(), "Bench 8"),
+        ("WorkResumed(bench:7,job:MendingNets)".into(), "Bench 8"),
+        ("WorkStopped(bench:7,job:MendingNets)".into(), "Bench 8"),
+        ("WorkDone(bench:7,job:MendingNets)".into(), "Bench 8"),
+        ("BenchAway(bench:7,back_on:9)".into(), "Bench 8"),
+        ("BenchBack(bench:7)".into(), "Bench 8"),
+        (
+            r#"TrialChosen(discovery:"gone",manner:Open,by_default:false)"#.into(),
+            "discovery gone",
+        ),
+        ("ShelfPlaced(plot:7)".into(), "Plot 8"),
+        ("ShelfBuilt(plot:7)".into(), "Plot 8"),
+        (
+            r#"QuietSayNamed(discovery:"gone",area:War)"#.into(),
+            "discovery gone",
+        ),
+        (
+            r#"QuietSayNamed(discovery:"PLA-2d",area:People)"#.into(),
+            "use PLA-2d.People",
+        ),
+        (r#"UseBuilt(use_id:"gone",from:Say)"#.into(), "use gone"),
+        (r#"MarkSet(mark:"gone")"#.into(), "Mark gone"),
+        (
+            "MeasureMoved(measure:Hearth,delta:1,cause:Shelf(plot:7))".into(),
+            "Plot 8",
+        ),
+        (
+            r#"MeasureMoved(measure:Hearth,delta:1,cause:Use(use_id:"gone",from:Say))"#.into(),
+            "use gone",
+        ),
+        (
+            r#"MeasureMoved(measure:Hearth,delta:1,cause:EventEnded(id:"gone"))"#.into(),
+            "event gone",
+        ),
+        (
+            r#"MeasureMoved(measure:Hearth,delta:1,cause:Event(id:"mist-net-tear",choice:"gone"))"#.into(),
+            "choice gone of event mist-net-tear",
+        ),
+    ] {
+        let fact: String = fact;
+        let book = book_with(&[12], sim.ledger().aether, &format!("(fact:{fact})"));
+        let refused = book.check(sim.ledger(), sim.data()).map_err(|misfit| misfit.to_string());
+        let message =
+            format!("the day book's day 12 names {unknown}, which this game does not have");
+        assert_eq!(refused, Err(message), "{fact}");
+    }
+}
+
+#[test]
+fn a_book_with_a_trial_of_what_the_month_does_not_research_is_refused() {
+    let sim = staged(Staged::ProvedDayTwelve);
+    let chosen = r#"(fact:TrialChosen(discovery:"PLA-2b",manner:Open,by_default:false))"#;
+    let book = book_with(&[12], sim.ledger().aether, chosen);
+    let misfit = book.check(sim.ledger(), sim.data()).unwrap_err();
+    assert_eq!(
+        misfit.to_string(),
+        "the day book's day 12 names a Trial of discovery PLA-2b, which this game's Month does not research"
+    );
+}
+
 #[test]
 fn a_book_begun_within_the_month_leaves_the_days_before_empty() {
     let mut sim = home();
@@ -810,8 +1007,8 @@ fn a_book_that_does_not_fit_its_month_is_refused_with_a_message() {
             "the day book's Aether is more than can be counted on day 11",
         ),
     ] {
-        assert_eq!(book.check(sim.ledger(), sim.data()), Err(misfit));
         assert_eq!(misfit.to_string(), message);
+        assert_eq!(book.check(sim.ledger(), sim.data()), Err(misfit));
     }
 }
 

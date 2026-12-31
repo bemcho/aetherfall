@@ -62,6 +62,8 @@ pub enum OpenOrder {
         price: Aether60,
         /// Where the purse Aim stands once the use is built.
         purse_aim: PurseAim,
+        /// The Aims that the use puts further off.
+        harms: Vec<HarmedAim>,
     },
     PlaceShelf {
         plot: PlotId,
@@ -139,6 +141,15 @@ pub struct ShortAim {
     pub aim: Aim,
     pub lacks: i32,
     pub gains: i32,
+}
+
+/// An Aim that an order loses, or leaves further off than it is: its measure at the Month's end
+/// without the order and with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HarmedAim {
+    pub aim: Aim,
+    pub from: i32,
+    pub to: i32,
 }
 
 pub fn next_step(sim: &HomeSim) -> NextStep {
@@ -353,12 +364,16 @@ fn open_order(sim: &HomeSim) -> Option<OpenOrder> {
 }
 
 fn open_uses(sim: &HomeSim) -> impl Iterator<Item = OpenOrder> {
+    let now = state_of(sim);
     sim.buttons().into_iter().filter_map(move |button| {
         let built = home_after_building(sim, &button)?;
+        let outlooks = outlooks(&now, &built, sim.data());
+        let harmed = outlooks.iter().filter(|outlook| outlook.is_harmed());
         Some(OpenOrder::BuildUse {
             use_id: button.use_id,
             price: button.price,
             purse_aim: purse_aim(&built, sim.data()),
+            harms: harmed.map(Outlook::harmed_aim).collect(),
         })
     })
 }
@@ -406,21 +421,34 @@ impl Outlook {
             gains: self.with - self.without,
         }
     }
+
+    fn harmed_aim(&self) -> HarmedAim {
+        HarmedAim {
+            aim: self.aim,
+            from: self.without,
+            to: self.with,
+        }
+    }
+}
+
+/// How the measures with an Aim end in the home as it is `now`, and once a use is `built`.
+fn outlooks(now: &HomeState, built: &HomeState, data: &HomeData) -> [Outlook; 2] {
+    let aims = [
+        (Aim::Hearth, Measure::Hearth, data.aims.hearth),
+        (Aim::Guard, Measure::Guard, data.aims.guard),
+    ];
+    aims.map(|(aim, measure, target)| Outlook {
+        aim,
+        target,
+        without: measure_at_the_close(now, data, measure),
+        with: measure_at_the_close(built, data, measure),
+    })
 }
 
 /// The first Aim that is short in the home as it is `now` and nearer once the use is `built`;
 /// `None` as well where the use harms the other.
 fn short_aim_helped(now: &HomeState, built: &HomeState, data: &HomeData) -> Option<ShortAim> {
-    let aims = [
-        (Aim::Hearth, Measure::Hearth, data.aims.hearth),
-        (Aim::Guard, Measure::Guard, data.aims.guard),
-    ];
-    let outlooks = aims.map(|(aim, measure, target)| Outlook {
-        aim,
-        target,
-        without: measure_at_the_close(now, data, measure),
-        with: measure_at_the_close(built, data, measure),
-    });
+    let outlooks = outlooks(now, built, data);
     if outlooks.iter().any(Outlook::is_harmed) {
         return None;
     }
@@ -607,9 +635,9 @@ mod tests {
         ledger::{DiscoveryState, Shelf, TrialManner},
         measures::{Cause, Measures},
         testkit::{
-            act_accepted, close, dismiss_start_card, home, home_with, open_event, quiet_answer,
-            run_quietly_to_tick, run_to_close, start_day1, to_covenant, weighing_report,
-            with_purse,
+            act_accepted, carried, close, dismiss_start_card, home, home_with, open_event,
+            quiet_answer, run_quietly_to_tick, run_to_close, start_day1, to_covenant,
+            weighing_report, with_purse,
         },
         time::{BenchDays, dawn_of},
         trace::{HomeLog, replay_steps},
@@ -629,6 +657,12 @@ mod tests {
     fn ask_about_weather() -> JobChoice {
         JobChoice::AskQuestion {
             tag: "weather".into(),
+        }
+    }
+
+    fn ready_use(use_id: &str) -> JobChoice {
+        JobChoice::ReadyUse {
+            use_id: use_id.into(),
         }
     }
 
@@ -915,6 +949,60 @@ mod tests {
     }
 
     #[test]
+    fn a_research_that_is_paid_for_goes_on_before_a_new_one_begins() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        act_accepted(&mut sim, assign(BENCH_1, research("PLA-2d")));
+        act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+        // Long Count comes first in the hall, and for 200 the purse would end 5 short.
+        let long_count = work_on(&sim, BENCH_1, research("PLA-2c")).unwrap();
+        assert_eq!(long_count.purse_aim, out_of_reach_by(aether(5)));
+        assert_eq!(next_step(&sim), go_on_with_storm_salt(10));
+        // It goes on first too where the purse can bear both.
+        let rich = with_purse(&sim, aether(1_000));
+        assert_eq!(next_step(&rich), go_on_with_storm_salt(10));
+    }
+
+    fn go_on_with_storm_salt(end: Day) -> NextStep {
+        NextStep::PutToWork {
+            work: Work {
+                bench: BENCH_1,
+                job: research("PLA-2d"),
+                start: WorkStart::GoOn,
+                price: 0,
+                end: WorkEnd::OnDay(end),
+                purse_aim: PurseAim::Kept,
+            },
+            reason: WorkReason::NewFinding,
+        }
+    }
+
+    #[test]
+    fn with_one_bench_away_the_hint_is_for_the_other() {
+        let at_home = with_purse(&covenant_month_at(home(), 21), aether(625));
+        for (away, at_work) in [
+            (BENCH_1, mend_the_nets(28, PurseAim::Kept)),
+            (BENCH_2, put_to_research("PLA-2d", 28, PurseAim::Kept)),
+        ] {
+            let mut sim = copy_of(&at_home);
+            send_nursing(&mut sim, away);
+            assert_eq!(next_step(&sim), at_work);
+        }
+    }
+
+    /// The Bench is back at the third dawn from now.
+    fn send_nursing(sim: &mut HomeSim, bench: BenchId) {
+        open_event(sim, "fever-on-a-terrace");
+        let nurse = HomeAction::AnswerEvent {
+            id: "fever-on-a-terrace".into(),
+            choice: "nurse".into(),
+            bench: Some(bench),
+            project: None,
+        };
+        act_accepted(sim, nurse);
+    }
+
+    #[test]
     fn stopped_nets_go_on_though_new_ones_are_as_free() {
         let mut sim = with_purse(&covenant_month_at(home(), 21), 0);
         let nets = |sim: &HomeSim| match next_step(sim) {
@@ -1037,16 +1125,16 @@ mod tests {
         let expected = build("PLA-2c.People", Aim::Hearth, 1);
         assert_eq!(next_step(&enough), expected);
         let too_little = lamp_out_with(57, 61, aether(570) - 1);
-        let short = out_of_reach_by(1);
-        assert_eq!(next_step(&too_little), run_until_the_trial(short));
+        let open = the_season_board(out_of_reach_by(1));
+        assert_eq!(next_step(&too_little), run_until_the_trial(open));
     }
 
     #[test]
     fn a_use_that_loses_another_aim_is_not_built() {
-        // The Season Board gives 1 Hearth and takes 1 Guard.
+        // The Season Board gives 1 Hearth and takes 1 Guard. A shelf gives 1 Hearth and harms none.
         assert_eq!(
             next_step(&lamp_out_with(57, 60, aether(800))),
-            run_until_the_trial(PurseAim::Kept)
+            run_until_the_trial(shelf_on_the_first_plot(PurseAim::Kept))
         );
     }
 
@@ -1054,7 +1142,7 @@ mod tests {
     fn with_hearth_and_guard_at_their_aims_no_use_is_built() {
         assert_eq!(
             next_step(&lamp_out_with(58, 60, aether(1_000))),
-            run_until_the_trial(PurseAim::Kept)
+            run_until_the_trial(shelf_on_the_first_plot(PurseAim::Kept))
         );
     }
 
@@ -1073,7 +1161,7 @@ mod tests {
             sim.state_mut().ledger.pending.push(falls);
             assert_eq!(
                 next_step(&sim),
-                run_until_the_trial(PurseAim::Kept),
+                run_until_the_trial(shelf_on_the_first_plot(PurseAim::Kept)),
                 "Guard {guard}"
             );
         }
@@ -1084,7 +1172,8 @@ mod tests {
         let mut by_an_event = lamp_out_with(57, 61, aether(800));
         let rises = hearth_moves_on(40, 1);
         by_an_event.state_mut().ledger.pending.push(rises);
-        assert_eq!(next_step(&by_an_event), run_until_the_trial(PurseAim::Kept));
+        let time_runs = run_until_the_trial(the_season_board(PurseAim::Kept));
+        assert_eq!(next_step(&by_an_event), time_runs);
 
         let mut by_a_shelf = lamp_out_with(57, 61, aether(800));
         by_a_shelf.state_mut().ledger.shelves.push(Shelf {
@@ -1092,7 +1181,7 @@ mod tests {
             placed_day: 31,
             built: false,
         });
-        assert_eq!(next_step(&by_a_shelf), run_until_the_trial(PurseAim::Kept));
+        assert_eq!(next_step(&by_a_shelf), time_runs);
     }
 
     #[test]
@@ -1108,23 +1197,75 @@ mod tests {
     fn a_queued_echo_pays_for_what_a_use_takes_from_hearth() {
         // Fallow Trim gives 1 Guard and takes 1 Hearth.
         let mut sim = lamp_out_with(58, 59, aether(800));
-        assert_eq!(next_step(&sim), run_until_the_trial(PurseAim::Kept));
+        let shelf = shelf_on_the_first_plot(PurseAim::Kept);
+        assert_eq!(next_step(&sim), run_until_the_trial(shelf));
         sim.state_mut().ledger.echo = EchoState::Queued { day: 35 };
         let expected = build("PLA-2c.Planet", Aim::Guard, 1);
         assert_eq!(next_step(&sim), expected);
     }
 
+    /// The last dawn of a Month whose lamp, lit for 30 days, goes out at that dawn.
+    fn close_with_the_lamp_just_out(hearth: i32, guard: i32, purse: Aether60) -> HomeSim {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::Science, carried(Faction::Tidewardens));
+        run_to_close(&mut sim);
+        assert_eq!(sim.ledger().prompts, [Prompt::FreeUse, Prompt::Close]);
+        let ledger = &mut sim.state_mut().ledger;
+        ledger.aether = purse;
+        ledger.measures = Measures {
+            hearth,
+            guard,
+            ..ledger.measures
+        };
+        sim
+    }
+
+    #[test]
+    fn a_use_that_brings_a_short_aim_goes_before_the_close() {
+        let mut sim = close_with_the_lamp_just_out(57, 61, aether(900));
+        let board = build("PLA-2c.People", Aim::Hearth, 1);
+        assert_eq!(next_step(&sim), board);
+        act_accepted(&mut sim, build_use("PLA-2c.People"));
+        assert_eq!(next_step(&sim), NextStep::Answer(Prompt::Close));
+        act_accepted(&mut sim, HomeAction::CloseMonth);
+        let aims = sim.summary().unwrap().aims;
+        assert!(aims[..3].iter().all(|aim| aim.met), "{aims:?}");
+    }
+
+    #[test]
+    fn a_close_without_a_use_that_helps_is_answered() {
+        for (hearth, purse) in [(58, aether(900)), (57, aether(900) - 1)] {
+            let sim = close_with_the_lamp_just_out(hearth, 61, purse);
+            assert_eq!(next_step(&sim), NextStep::Answer(Prompt::Close));
+        }
+    }
+
+    #[test]
+    fn only_the_close_waits_for_a_use() {
+        let mut sim = close_with_the_lamp_just_out(57, 61, aether(900));
+        let quiet_say = Prompt::QuietSay {
+            discovery: "PLA-2d".into(),
+        };
+        let prompts = &mut sim.state_mut().ledger.prompts;
+        prompts.insert(0, quiet_say.clone());
+        assert_eq!(next_step(&sim), NextStep::Answer(quiet_say));
+    }
+
     // Rule 6.
-    /// Storm Salt was begun on day 31, so its Trial, on its bench-day 5, is the next peg. The
-    /// Season Board, not recommended, is open.
-    fn run_until_the_trial(purse_aim: PurseAim) -> NextStep {
+    /// Storm Salt was begun on day 31, so its Trial, on its bench-day 5, is the next peg.
+    fn run_until_the_trial(open: OpenOrder) -> NextStep {
         NextStep::LetTimeRun {
             until: Some(35),
-            open: Some(OpenOrder::BuildUse {
-                use_id: "PLA-2c.People".into(),
-                price: aether(100),
-                purse_aim,
-            }),
+            open: Some(open),
+        }
+    }
+
+    fn the_season_board(purse_aim: PurseAim) -> OpenOrder {
+        OpenOrder::BuildUse {
+            use_id: "PLA-2c.People".into(),
+            price: aether(100),
+            purse_aim,
+            harms: vec![],
         }
     }
 
@@ -1172,14 +1313,7 @@ mod tests {
     fn time_runs_to_the_dawn_that_brings_an_idle_bench_back() {
         let mut sim = covenant_month_at(home(), 21);
         act_accepted(&mut sim, assign(BENCH_1, research("PLA-2d")));
-        open_event(&mut sim, "fever-on-a-terrace");
-        let nurse = HomeAction::AnswerEvent {
-            id: "fever-on-a-terrace".into(),
-            choice: "nurse".into(),
-            bench: Some(BENCH_2),
-            project: None,
-        };
-        act_accepted(&mut sim, nurse);
+        send_nursing(&mut sim, BENCH_2);
         // The Trial of Storm Salt is on day 25.
         assert_eq!(day_time_runs_to(&sim), Some(24));
     }
@@ -1188,9 +1322,7 @@ mod tests {
     fn ready_the_season_board(end: WorkEnd, lacks: Aether60) -> OpenOrder {
         OpenOrder::PutToWork(Work {
             bench: BENCH_1,
-            job: JobChoice::ReadyUse {
-                use_id: "PLA-2c.People".into(),
-            },
+            job: ready_use("PLA-2c.People"),
             start: WorkStart::Begin,
             price: 0,
             end,
@@ -1241,6 +1373,80 @@ mod tests {
         let sim = with_purse(&sim, aether(560));
         let shelf = shelf_on_the_first_plot(PurseAim::Kept);
         assert_eq!(open_while_time_runs(&sim), Some(shelf));
+    }
+
+    #[test]
+    fn an_order_that_harms_an_aim_is_told_where_no_other_is_open_and_names_the_harm() {
+        let mut sim = lamp_out_with(57, 60, aether(800));
+        let shelves = [PlotId(0), PlotId(1)].map(|plot| Shelf {
+            plot,
+            placed_day: 1,
+            built: true,
+        });
+        sim.state_mut().ledger.shelves = shelves.to_vec();
+        let guard_falls = HarmedAim {
+            aim: Aim::Guard,
+            from: 60,
+            to: 59,
+        };
+        let board = OpenOrder::BuildUse {
+            use_id: "PLA-2c.People".into(),
+            price: aether(100),
+            purse_aim: PurseAim::Kept,
+            harms: vec![guard_falls],
+        };
+        assert_eq!(next_step(&sim), run_until_the_trial(board));
+    }
+
+    #[test]
+    fn of_work_that_ends_after_the_month_the_free_is_told_before_the_paid() {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::Science, carried(Faction::Tidewardens));
+        run_quietly_to_tick(&mut sim, dawn_of(43) + 1);
+        let sim = with_purse(&sim, aether(1_000));
+        let storm_salt = work_on(&sim, BENCH_1, research("PLA-2d")).unwrap();
+        let in_vain = (storm_salt.price, storm_salt.end);
+        assert_eq!(in_vain, (aether(200), WorkEnd::AfterTheMonth));
+        let ready = OpenOrder::PutToWork(Work {
+            bench: BENCH_1,
+            job: ready_use("PLA-2c.People"),
+            start: WorkStart::Begin,
+            price: 0,
+            end: WorkEnd::AfterTheMonth,
+            purse_aim: PurseAim::Kept,
+        });
+        assert_eq!(open_while_time_runs(&sim), Some(ready));
+    }
+
+    #[test]
+    fn a_readying_stopped_on_one_bench_goes_on_on_the_other() {
+        let mut sim = with_purse(&covenant_month_at(home(), 39), aether(1_000));
+        act_accepted(&mut sim, assign(BENCH_1, ready_use("PLA-2c.Planet")));
+        run_quietly_to_tick(&mut sim, dawn_of(40) + 1);
+        act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+        act_accepted(&mut sim, assign(BENCH_1, research("PLA-2d")));
+        // 1 of its 4 bench-days is done. The Season Board, not begun, stands before it in the hall.
+        let goes_on = OpenOrder::PutToWork(Work {
+            bench: BENCH_2,
+            job: ready_use("PLA-2c.Planet"),
+            start: WorkStart::GoOn,
+            price: 0,
+            end: WorkEnd::OnDay(42),
+            purse_aim: PurseAim::Kept,
+        });
+        assert_eq!(open_while_time_runs(&sim), Some(goes_on));
+    }
+
+    #[test]
+    fn a_job_that_could_be_stopped_is_not_told_as_open() {
+        let mut sim = covenant_month_at(home(), 21);
+        act_accepted(&mut sim, assign(BENCH_1, research("PLA-2d")));
+        act_accepted(&mut sim, assign(BENCH_2, JobChoice::MendingNets));
+        let sim = with_purse(&sim, 0);
+        for bench in [BENCH_1, BENCH_2] {
+            assert_eq!(sim.check(&HomeAction::Stop { bench }), Ok(()));
+        }
+        assert_eq!(open_while_time_runs(&sim), None);
     }
 
     #[test]
@@ -1307,6 +1513,23 @@ mod tests {
         }
     }
 
+    /// `harms` are the falls below an Aim, by the measures at the close with `built` and without.
+    fn assert_harms(sim: &HomeSim, built: &HomeSim, harms: &[HarmedAim]) {
+        let data = sim.data();
+        let mut falls = vec![];
+        for (aim, measure, target) in [
+            (Aim::Hearth, Measure::Hearth, data.aims.hearth),
+            (Aim::Guard, Measure::Guard, data.aims.guard),
+        ] {
+            let from = measure_at_the_close(&state_of(sim), data, measure);
+            let to = measure_at_the_close(&state_of(built), data, measure);
+            if to < from && to < target {
+                falls.push(HarmedAim { aim, from, to });
+            }
+        }
+        assert_eq!(harms, falls);
+    }
+
     fn assert_open_order_holds(sim: &HomeSim, order: &OpenOrder) {
         let (action, price, aim) = match order {
             OpenOrder::PutToWork(work) => return assert_work_holds(sim, work),
@@ -1314,7 +1537,11 @@ mod tests {
                 use_id,
                 price,
                 purse_aim,
-            } => (build_use(use_id), price, purse_aim),
+                harms,
+            } => {
+                assert_harms(sim, &after(sim, build_use(use_id)), harms);
+                (build_use(use_id), price, purse_aim)
+            }
             OpenOrder::PlaceShelf {
                 plot,
                 price,
@@ -1390,7 +1617,8 @@ mod tests {
             let mut last = None;
             replay_steps(&mut sim, &log, dawn_of(47), |_, sim| {
                 let step = next_step(sim);
-                if last.as_ref() != Some(&step) {
+                // Where nothing happened, only the tick differs from the state before.
+                if !sim.events().is_empty() || last.as_ref() != Some(&step) {
                     if !gate_opens_before_a_command(sim) {
                         assert_offer_holds(sim, &step);
                     }
@@ -1521,14 +1749,25 @@ mod tests {
 
     #[test]
     fn the_aims_of_a_month_that_follows_every_hint() {
-        // Two battles won alike: one brings the whole hold of 300 home, the other nothing.
+        // Two battles won alike: one brings the whole hold of 300 home, the other nothing. Both
+        // light a lamp of 15 days, and once more, won at the Command Core, one of 30.
+        let won = |reason| weighing_report(Some(Faction::Tidewardens), reason, 900, 450);
         let rich = close(Faction::Tidewardens);
-        let poor = weighing_report(Some(Faction::Tidewardens), EndReason::Timeout, 900, 450);
+        let poor = won(EndReason::Timeout);
+        let rich_long = WeighingReport {
+            reason: EndReason::CommandCore,
+            ..rich.clone()
+        };
+        let poor_long = won(EndReason::CommandCore);
         for (sim, battle, reached) in [
             (home_with_the_pack(), &rich, [56, 62, 1_000, 1]),
             (home_with_the_pack(), &poor, [55, 63, 755, 1]),
             (home(), &rich, [56, 62, 1_200, 0]),
             (home(), &poor, [56, 62, 900, 0]),
+            (home_with_the_pack(), &rich_long, [0, 0, 0, 0]),
+            (home_with_the_pack(), &poor_long, [0, 0, 0, 0]),
+            (home(), &rich_long, [0, 0, 0, 0]),
+            (home(), &poor_long, [0, 0, 0, 0]),
         ] {
             let (sim, _) = obeyed_to_the_close(sim, battle);
             let aims = sim.summary().unwrap().aims;
