@@ -11,15 +11,15 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
-PICTURE_SHA256 = "fa70d3197add02ce78acc5a83e3d3ac76a8f37a54c4bc70ecea973af07c9c26c"
-DOME = (683, 62, 908, 287)
+PICTURE_SHA256 = "66aa07e9b1b2eae6bee324e5f6909ce36b1d645c863e4cdc717faf9fe1577b8a"
+DOME = (745, 52, 945, 252)
 SIZE = 256
 
-LIT = (28, 10, 228, 205)
+LIT = (28, 5, 228, 225)
 LIT_EDGE_BLUR = 20
-LIT_COLOUR = 1.25
-LIT_BRIGHTNESS = 1.25
-LIT_CONTRAST = 1.15
+LIT_COLOUR = 1.1
+LIT_BRIGHTNESS = 1.12
+LIT_CONTRAST = 1.12
 CITY_BRIGHTNESS = 0.42
 
 CORNER = 45
@@ -63,9 +63,7 @@ def main() -> None:
     for name, side in FILES.items():
         small = icon.resize((side, side), Image.Resampling.LANCZOS)
         small.save(here / name, optimize=True)
-    # Some Windows programs read small pictures only as bitmaps.
-    sizes = [(side, side) for side in WINDOWS_SIDES]
-    icon.save(here / WINDOWS_FILE, sizes=sizes, bitmap_format="bmp")
+    icon.save(here / WINDOWS_FILE, sizes=[(side, side) for side in WINDOWS_SIDES])
 
 
 if __name__ == "__main__":

@@ -287,9 +287,7 @@ class Installation(unittest.TestCase):
         for name in PLAIN_TOOLS:
             (self.programs / name).symlink_to(shutil.which(name))
         for name, body in FAKES.items():
-            program = self.programs / name
-            program.write_text(f'#!/bin/sh\necho "{name} $*" >> "$CALLS"\n{body}\n')
-            program.chmod(0o755)
+            self.add_program(name, f'echo "{name} $*" >> "$CALLS"', body)
         shutil.copy(self.programs / "cargo", self.scratch / "cargo")
 
     def add_program(self, name, *lines):
