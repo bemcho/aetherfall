@@ -1254,6 +1254,8 @@ fn a_residency_failure_does_not_blame_the_installation() {
         first: "armillary.glb".to_owned(),
     };
     assert!(problem.to_string().contains("armillary.glb"));
+    assert!(problem.to_string().contains("passed validation"));
+    assert!(!problem.to_string().contains("missing"));
     assert!(problem.advice().contains("graphics memory"));
     assert!(!problem.advice().contains("Restore"));
 }

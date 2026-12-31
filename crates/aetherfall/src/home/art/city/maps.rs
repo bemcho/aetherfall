@@ -1,31 +1,86 @@
-//! Use a smaller level already in the checked KTX2 map. Keep the handle shared by all
-//! the modules, the original sampler and colour space, and the rest of the mip chain.
+//! Apply the memory preset to shared maps and the contents of streamed models.
 
-use bevy::{prelude::*, render::render_resource::TextureDimension};
+use bevy::{
+    asset::AssetPath,
+    mesh::{MeshAttributeCompressionFlags, MeshCompressionArgs},
+    prelude::*,
+    render::render_resource::TextureDimension,
+};
 
-use super::{GARDENS_SOURCE, StartupGraphics};
+use super::{GARDENS_SOURCE, SOURCE, StartupGraphics};
 
-/// Garden GLBs load their maps as dependencies, without the city's pre-load pass.
+/// The 4 GB profile also packs the assets inside city modules. Shared maps
+/// already have a separate pre-load pass before any module is requested.
+fn compact_city_asset(graphics: StartupGraphics, path: &AssetPath) -> bool {
+    graphics == StartupGraphics::Minimum
+        && path.source().as_str() == Some(SOURCE)
+        && path.path().starts_with("modules/detail")
+        && path.label().is_some()
+}
+
+/// Garden dependencies and embedded city textures bypass the shared map pass.
 /// The renderer reads the same Added event after PostUpdate. Edit in place before
 /// extraction, without a second change event or another upload on the next frame.
-pub(super) fn limit_garden_images(
+pub(super) fn limit_model_images(
     graphics: Res<StartupGraphics>,
     mut events: MessageReader<AssetEvent<Image>>,
     server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let Some(edge) = graphics.garden_map_edge() else {
-        return;
-    };
     for event in events.read() {
-        if let AssetEvent::Added { id } = *event
-            && let Some(path) = server.get_path(id)
-            && path.source().as_str() == Some(GARDENS_SOURCE)
+        let AssetEvent::Added { id } = *event else {
+            continue;
+        };
+        let Some(path) = server.get_path(id) else {
+            continue;
+        };
+        let edge = if path.source().as_str() == Some(GARDENS_SOURCE) {
+            graphics.garden_map_edge()
+        } else if compact_city_asset(*graphics, &path) {
+            graphics.city_map_edge()
+        } else {
+            continue;
+        };
+        if let Some(edge) = edge
             && let Some(image) = images.get_mut_untracked(id)
             && let Some(saved) = drop_large_mips(image, edge)
         {
-            debug!("Garden map: {path} reduced to {edge} or smaller, saved {saved} bytes");
+            debug!("Model map: {path} reduced to {edge} or smaller, saved {saved} bytes");
         }
+    }
+}
+
+/// gt_stream measures the completed GLB in the following Update. Pack the
+/// directions before measurement and before stone samples copy the layout.
+/// Positions, UVs and vertex colours retain their original precision.
+pub(super) fn pack_city_meshes(
+    graphics: Res<StartupGraphics>,
+    mut events: MessageReader<AssetEvent<Mesh>>,
+    server: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    if *graphics != StartupGraphics::Minimum {
+        return;
+    }
+    let args = city_mesh_format();
+    for event in events.read() {
+        if let AssetEvent::Added { id } = *event
+            && let Some(path) = server.get_path(id)
+            && compact_city_asset(*graphics, &path)
+            && let Some(mesh) = meshes.get_mut_untracked(id)
+            && let Err(errors) = mesh.compress_mesh(&args)
+        {
+            warn!("City mesh {path} kept uncompressed attributes: {errors:?}");
+        }
+    }
+}
+
+fn city_mesh_format() -> MeshCompressionArgs {
+    MeshCompressionArgs {
+        compress_indices: true,
+        compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL
+            | MeshAttributeCompressionFlags::COMPRESS_TANGENT,
+        ..MeshCompressionArgs::none()
     }
 }
 
@@ -114,7 +169,134 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_garden_dependencies_shrink_in_the_frame_they_arrive() {
+    fn only_the_minimum_profile_packs_city_module_subassets() {
+        let minimum = StartupGraphics::Minimum;
+        for label in ["Texture0", "Mesh0/Primitive0"] {
+            let path = AssetPath::from(format!("city://modules/detail/cliff.glb#{label}"));
+            assert!(compact_city_asset(minimum, &path));
+            assert!(!compact_city_asset(StartupGraphics::Compact, &path));
+            assert!(!compact_city_asset(StartupGraphics::Full, &path));
+        }
+        for path in [
+            "city://modules/detail/cliff.glb",
+            "city://modules/maps/stone.ktx2",
+            "gardens://modules/detail/tree.glb#Texture0",
+            "city://water/flow.glb#Mesh0/Primitive0",
+            "modules/detail/test.glb#Texture0",
+        ] {
+            assert!(
+                !compact_city_asset(minimum, &AssetPath::from(path)),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn city_mesh_packing_preserves_geometry_and_surface_coordinates() {
+        use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; 3])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1., 0., 0., -1.]; 3])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[-2., 8.]; 3])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.25, 0.5]; 3])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.5, 0.5, 0., 1.]; 3])
+            .with_inserted_indices(Indices::U32(vec![0, 2, 1]));
+        let before = mesh.clone();
+        mesh.compress_mesh(&city_mesh_format()).unwrap();
+        for attribute in [
+            Mesh::ATTRIBUTE_POSITION,
+            Mesh::ATTRIBUTE_UV_0,
+            Mesh::ATTRIBUTE_UV_1,
+            Mesh::ATTRIBUTE_COLOR,
+        ] {
+            assert_eq!(
+                mesh.attribute(attribute).unwrap().get_bytes(),
+                before.attribute(attribute).unwrap().get_bytes()
+            );
+        }
+        for attribute in [Mesh::ATTRIBUTE_NORMAL, Mesh::ATTRIBUTE_TANGENT] {
+            assert!(matches!(
+                mesh.attribute(attribute),
+                Some(VertexAttributeValues::Snorm16x2(_))
+            ));
+        }
+        assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
+        assert!(
+            mesh.indices()
+                .unwrap()
+                .iter()
+                .eq(before.indices().unwrap().iter())
+        );
+    }
+
+    #[test]
+    #[ignore = "loads an R22 city module from the installed pack"]
+    fn installed_module_packs_embedded_images_and_meshes_before_upload() {
+        use bevy::{
+            gltf::GltfPlugin,
+            image::CompressedImageFormatSupport,
+            mesh::{MeshPlugin, VertexAttributeValues},
+            world_serialization::WorldSerializationPlugin,
+        };
+        let folder = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".local/share/aetherfall")
+            .join(super::super::INSTALLED.folder_in_data);
+        let mut app = App::new();
+        super::super::register_folder(&mut app, SOURCE, folder);
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            MeshPlugin,
+            GltfPlugin::default(),
+        ))
+        .init_asset::<Image>()
+        .init_asset::<AnimationClip>()
+        .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC))
+        .insert_resource(StartupGraphics::Minimum)
+        .add_systems(
+            PostUpdate,
+            (limit_model_images, pack_city_meshes).after(bevy::asset::AssetEventSystems),
+        );
+        app.finish();
+        app.cleanup();
+        let server = app.world().resource::<AssetServer>().clone();
+        let model = server.load::<Gltf>("city://modules/detail/rc-04-reservoir-towers.glb");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            app.update();
+            if server.is_loaded_with_dependencies(model.id()) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{:?}",
+                server.get_load_states(model.id())
+            );
+            std::thread::yield_now();
+        }
+        let images = app.world().resource::<Assets<Image>>();
+        assert!(!images.is_empty());
+        for (_, image) in images.iter() {
+            assert!(image.width().max(image.height()) <= 512);
+        }
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        assert!(!meshes.is_empty());
+        for (_, mesh) in meshes.iter() {
+            assert!(matches!(
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+                Some(VertexAttributeValues::Snorm16x2(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn garden_dependencies_shrink_in_the_frame_they_arrive_without_changing_the_table() {
         let mut app = App::new();
         let folder = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -133,7 +315,7 @@ mod tests {
         .insert_resource(StartupGraphics::Minimum)
         .add_systems(
             PostUpdate,
-            limit_garden_images.after(bevy::asset::AssetEventSystems),
+            limit_model_images.after(bevy::asset::AssetEventSystems),
         );
         let server = app.world().resource::<AssetServer>();
         let plant = server.load::<Image>("gardens://metal_base.ktx2");

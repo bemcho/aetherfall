@@ -1194,7 +1194,8 @@ fn install_streaming(app: &mut App) {
         .insert_resource(RenderErrorHandler(recover_from_out_of_memory))
         .add_systems(
             PostUpdate,
-            maps::limit_garden_images.after(bevy::asset::AssetEventSystems),
+            (maps::limit_model_images, maps::pack_city_meshes)
+                .after(bevy::asset::AssetEventSystems),
         )
         .add_plugins((
             PipelineBacklogPlugin,
@@ -1644,6 +1645,9 @@ fn stream_city(
     }
     let settled =
         city.has_what_it_streams(&models) && (missing > 0 || instances.complete(city.parts.len()));
+    if missing > 0 && (settled || city.draws()) {
+        instances.log_wait(&city.parts, &models);
+    }
     city.advance(
         &Progress {
             missing,
