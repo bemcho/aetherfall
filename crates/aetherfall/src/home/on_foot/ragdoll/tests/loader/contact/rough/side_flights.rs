@@ -143,6 +143,11 @@ impl OnTheStairs {
         let (app, _file) = loaded(Source::Tidewarden);
         let surveyor = app.world().resource::<OnFoot>().walker;
         assert!(surveyor.has_climb && surveyor.balance.ready);
+        Self::with(surveyor)
+    }
+
+    /// The same surveyor in a city of their own.
+    pub(super) fn with(surveyor: Walker) -> Self {
         Self {
             surveyor,
             rules: WalkRules::trial(),

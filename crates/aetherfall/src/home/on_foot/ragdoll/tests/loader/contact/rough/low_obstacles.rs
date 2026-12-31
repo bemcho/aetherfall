@@ -6,9 +6,9 @@ use crate::home::on_foot::walker::yaw_of;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Places to stand are tried this far apart, in city units.
-const APART: f32 = 2.;
+const APART: f32 = 3.;
 /// One of them is walked to in this many strides.
-const STRIDES: u16 = 5;
+const STRIDES: u16 = 6;
 /// An obstacle is tried once in a stretch this long, in city units.
 const STRETCH: f32 = 9.;
 /// A tile of the walk through the city, so that it reads each cell of stone only a few times.
@@ -37,6 +37,9 @@ struct Obstacle {
     ahead_m: f32,
     top_m: f32,
 }
+
+/// A try is over after so many frames. Hands that do not pull up by then never do.
+const LONGEST: u32 = 300;
 
 /// What a press of Space came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,7 +70,16 @@ fn walked_places(city: &mut OnTheStairs, visit: &mut impl FnMut(&Stone, Vec3)) -
         .feet;
     let mut seen = BTreeSet::from([spot_of(start)]);
     let mut waiting = BTreeMap::from([(tile_of(start), vec![start])]);
-    while let Some((tile, mut here)) = waiting.pop_first() {
+    let mut last = tile_of(start);
+    // The nearest tile next, so that the stone round it is still held.
+    while let Some(tile) = waiting
+        .keys()
+        .copied()
+        .min_by_key(|tile| (tile.0 - last.0).abs() + (tile.1 - last.1).abs())
+    {
+        last = tile;
+        println!("LOW tile {tile:?}, {} places so far", seen.len());
+        let mut here = waiting.remove(&tile).expect("a waiting tile");
         while let Some(feet) = here.pop() {
             let rules = city.rules;
             let stone = city.stone_at(feet);
@@ -181,9 +193,9 @@ fn press(
         ..city.surveyor
     };
     let (mut walker, yaw) = (start, start.facing);
-    let (mut hung, mut climbed, mut left) = (false, false, false);
+    let (mut hung, mut left) = (false, false);
     let mut refused = None;
-    for frame in 0..540 {
+    for frame in 0..LONGEST {
         let hangs = matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
         let steering = if left {
             Steering {
@@ -199,7 +211,6 @@ fn press(
             refused = Some(take_refusals());
         }
         hung |= matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
-        climbed |= matches!(walker.posture, Posture::Climbing(_));
         let busy = matches!(
             walker.posture,
             Posture::InTheAir(_) | Posture::Climbing(_) | Posture::Rolling(_)
@@ -222,27 +233,57 @@ fn press(
     Some((result, ends_m, refused.unwrap_or_default()))
 }
 
+/// As many surveyors as this try the obstacles at once.
+const SURVEYORS: usize = 4;
+
+/// A line for the table: where, how high, how pressed and what it came to.
+fn row(edge: &Obstacle, keys: Keys, came_to: Outcome, ends_m: f32, refused: &str) -> String {
+    let [east, up, south] = (edge.feet - Vec3::Y * ROOT).to_array();
+    let Obstacle {
+        heading,
+        ahead_m,
+        top_m,
+        ..
+    } = edge;
+    format!(
+        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{refused}"
+    )
+}
+
+/// Each way to come at each of these obstacles, as rows of the table.
+fn try_all(edges: &[Obstacle], surveyor: Walker) -> Vec<String> {
+    let mut city = OnTheStairs::with(surveyor);
+    let mut rows = Vec::new();
+    for edge in edges {
+        for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
+            if let Some((came_to, ends_m, refused)) = press(&mut city, edge, keys) {
+                let refused = format!("{:?}", counted(refused));
+                let row = row(edge, keys, came_to, ends_m, &refused);
+                println!("LOW;{row}");
+                rows.push(row);
+            }
+        }
+    }
+    rows
+}
+
 /// Prints a line for each low obstacle of the city and each way to come at it.
 #[test]
 #[ignore = "walks through the whole installed city with the surveyor"]
 fn no_obstacle_below_the_chest_is_hung_from() {
     let mut city = OnTheStairs::open();
-    let mut counts = BTreeMap::new();
-    for edge in obstacles(&mut city) {
-        for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
-            let Some((result, ends_m, refused)) = press(&mut city, &edge, keys) else {
-                continue;
-            };
-            let [east, up, south] = (edge.feet - Vec3::Y * ROOT).to_array();
-            println!(
-                "LOW;{east:.2};{south:.2};{up:.2};{};{:.2};{:.2};{keys:?};{result:?};{ends_m:+.2};{:?}",
-                edge.heading,
-                edge.ahead_m,
-                edge.top_m,
-                counted(refused)
-            );
-            *counts.entry((format!("{keys:?}"), result)).or_insert(0) += 1;
-        }
-    }
-    println!("LOW {counts:#?}");
+    let edges = obstacles(&mut city);
+    let surveyor = city.surveyor;
+    let share = edges.len().div_ceil(SURVEYORS);
+    let rows: Vec<String> = std::thread::scope(|scope| {
+        let tries: Vec<_> = edges
+            .chunks(share)
+            .map(|edges| scope.spawn(move || try_all(edges, surveyor)))
+            .collect();
+        tries
+            .into_iter()
+            .flat_map(|tried| tried.join().expect("a surveyor's tries"))
+            .collect()
+    });
+    println!("LOW {} tries", rows.len());
 }
