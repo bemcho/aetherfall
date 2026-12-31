@@ -189,7 +189,13 @@ SQUARE = Area(
 # other trips: then the stays of all of them are to be counted again (`home::` tests).
 AREAS = (
     SQUARE,
-    Area("the north-west field", 30, (-445, -330, -190, -181)),
+    # Its link leads south past the front of the greenhouse and on down the lane.
+    Area(
+        "the north-west field",
+        30,
+        (-445, -330, -190, -181),
+        links=((((-295, -234), (-295, -185)), Width(2)),),
+    ),
     Area("the west field", 15, (-450, 30, -300, 170)),
     # The next three have so few places that a few more people would stand for minutes, or find none.
     Area("the north-east terrace", 6, (226, -336, 405, -251)),
@@ -213,13 +219,7 @@ AREAS = (
     Area("the north-east yard", 2, (296, -292, 317, -275), width=Width(2), on_stone=True),
     Area("the north-west passage", 1, (-170, -212, -136, -192), width=Width(2), on_stone=True),
     Area("the far west yard", 2, (-410, -156, -378, -128), width=Width(2), on_stone=True),
-    Area(
-        "the lane below the north-west field",
-        1,
-        (-302, -204, -288, -180),
-        width=Width(2),
-        on_stone=True,
-    ),
+    Area("the lane below the north-west field", 1, lives_with="the north-west field"),
     Area(
         "the walk east of the Compass Vault",
         1,

@@ -316,7 +316,8 @@ mod tests {
             ("the north-east yard", 2, 2),
             ("the north-west passage", 1, 2),
             ("the far west yard", 2, 2),
-            ("the lane below the north-west field", 1, 2),
+            // They live with the field, and its link has the lane's width.
+            ("the lane below the north-west field", 1, 5),
             ("the walk east of the Compass Vault", 1, 2),
             ("the west approach to the square", 1, 2),
         ];
