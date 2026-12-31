@@ -7,10 +7,11 @@
 //! To stop a job is no open order (`OpenOrder`), and is not tried; the Months themselves do stop jobs.
 
 use super::{
-    NextStep, next_step,
+    NextStep, Work, next_step,
     player::{
         BENCH_1, BENCH_2, after, answers_to, copy_of, every_order, give, home_with_the_pack, obey,
     },
+    work_on,
 };
 use crate::{
     command::{HomeAction, Prompt},
@@ -85,7 +86,8 @@ impl Answers {
     }
 }
 
-/// A Month in play. For its first days it obeys the hint, and then it gives orders by chance.
+/// A Month in play. Half of the Months obey the hint for their first days. The orders after that,
+/// and all those of the other Months, are given by chance.
 struct Month {
     sim: HomeSim,
     random: Random,
@@ -118,8 +120,13 @@ impl Month {
         let mut sim = home_with_the_pack();
         sim.state_mut().ledger.aether = random.purse();
         sim.step(&[]);
+        let last_day_of_obeying = if random.one_in(2) {
+            random.below(46)
+        } else {
+            0
+        };
         Self {
-            obeys_to_day: Day::try_from(random.below(46)).unwrap(),
+            obeys_to_day: Day::try_from(last_day_of_obeying).unwrap(),
             moments_for_an_order: 1 << random.below(5),
             sim,
             random,
@@ -233,6 +240,7 @@ impl fmt::Display for Aims {
 
 /// An order that ends with more met Aims than the hint. `Month::of(seed)` plays to it again.
 struct Case {
+    kind: String,
     seed: u64,
     day: Day,
     tick: HomeTick,
@@ -243,21 +251,23 @@ struct Case {
     after_the_better: Aims,
 }
 
-impl Case {
-    /// The hint and the better order without their particulars.
-    fn kind(&self) -> String {
-        let name = |text: String| text.split([' ', '(']).next().unwrap().to_owned();
-        let hint = match &self.hint {
-            NextStep::PutToWork { work, .. } => format!("{:?} {:?}", work.start, work.job.kind()),
-            NextStep::Answer(card) | NextStep::LookAt { card, .. } => name(format!("{card:?}")),
-            hint => name(format!("{hint:?}")),
-        };
-        let better = match &self.better {
-            HomeAction::Assign { job, .. } => format!("{:?}", job.kind()),
-            better => name(format!("{better:?}")),
-        };
-        format!("hint {hint}, better {better}")
-    }
+/// The hint and the better order without their particulars.
+fn kind_of(sim: &HomeSim, hint: &NextStep, better: &HomeAction) -> String {
+    let name = |text: String| text.split([' ', '(']).next().unwrap().to_owned();
+    let kind_of_work = |work: &Work| format!("{:?} {:?}", work.start, work.job.kind());
+    let hint = match hint {
+        NextStep::PutToWork { work, .. } => kind_of_work(work),
+        NextStep::Answer(card) | NextStep::LookAt { card, .. } => name(format!("{card:?}")),
+        hint => name(format!("{hint:?}")),
+    };
+    let better = match better {
+        HomeAction::Assign { bench, job } => {
+            let work = work_on(sim, *bench, job.clone());
+            kind_of_work(&work.expect("the order is open"))
+        }
+        better => name(format!("{better:?}")),
+    };
+    format!("hint {hint}, better {better}")
 }
 
 impl fmt::Display for Case {
@@ -325,9 +335,9 @@ impl Found {
         println!("{states} states, {orders} orders");
         for (name, cases) in [("shelves", &self.shelves), ("others", &self.cases)] {
             println!("\n{} cases, {name}", cases.len());
-            let mut kinds = BTreeMap::<String, usize>::new();
+            let mut kinds = BTreeMap::<&str, usize>::new();
             for case in cases {
-                *kinds.entry(case.kind()).or_default() += 1;
+                *kinds.entry(&case.kind).or_default() += 1;
             }
             for (kind, count) in kinds {
                 println!("{count:5} {kind}");
@@ -347,12 +357,14 @@ fn better_order(sim: &HomeSim, month: &Month, orders: Vec<HomeAction>) -> Option
     });
     let (better, after_the_better) = tried.max_by_key(|(_, aims)| aims.met())?;
     let obeyed = aims_of_obeying(copy_of(sim), &month.answers);
+    let hint = next_step(sim);
     (after_the_better.met() > obeyed.met()).then(|| Case {
+        kind: kind_of(sim, &hint, &better),
         seed: month.random.seed,
         day: sim.ledger().day,
         tick: sim.tick(),
         purse: sim.ledger().aether,
-        hint: next_step(sim),
+        hint,
         better,
         obeyed,
         after_the_better,
