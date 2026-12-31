@@ -610,7 +610,7 @@ mod tests {
         trace::{HomeLog, replay_steps},
         weighing::WeighingReport,
     };
-    use af_cards::{pack::SlicePack, testkit::test_pack, use_row::Area};
+    use af_cards::{testkit::test_pack, use_row::Area};
     use af_sim::{ids::Faction, outcome::EndReason};
 
     const BENCH_1: BenchId = BenchId(0);
