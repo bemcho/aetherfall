@@ -4861,10 +4861,10 @@ class PiecesWithLevels(PieceRules, PiecesCity):
     def test_the_doors_may_be_those_with_the_old_courtyard_house(self):
         """The installed R12 has the house's door and two wall lamps, R13 does not."""
         doors = self.real_kinds["great-doors"]
-        for kind, count in (("great-door", 75), ("great-door", 76), ("city-lamp-wall", 74),
-                            ("city-lamp-wall", 76)):
-            with self.subTest(kind=kind, count=count):
-                release.require_counts({**doors.counts, kind: count}, doors, "the doors")
+        for gates, lamps in ((75, 74), (76, 76)):
+            with self.subTest(gates=gates, lamps=lamps):
+                release.require_counts({**doors.counts, "great-door": gates,
+                                        "city-lamp-wall": lamps}, doors, "the doors")
         for kind, count in (("great-door", 74), ("great-door", 77), ("city-lamp-wall", 73),
                             ("city-lamp-wall", 75), ("city-lamp-wall", 77), ("lift-leaf", 7)):
             with self.subTest(kind=kind, count=count), \
@@ -4887,6 +4887,17 @@ class PiecesWithLevels(PieceRules, PiecesCity):
                          {"flight-steps": {"walked": 15},
                           "side-rails": {"bay": 40, "end": 14},
                           "great-doors": {"great-door": 76, "city-lamp-wall": 76}})
+
+    def test_the_side_stairs_have_the_railing_of_one_city(self):
+        """R25 has it on the landings, R26 on the flights too. No city has the bays of one and the
+        end posts of the other."""
+        rails = self.real_kinds["side-rails"]
+        for bays, ends in ((205, 48), (40, 14)):
+            release.require_counts({"bay": bays, "end": ends}, rails, "the railing")
+        for bays, ends in ((205, 14), (40, 48)):
+            with self.subTest(bays=bays, ends=ends), \
+                    self.assertRaisesRegex(ValueError, "numbers of two cities mixed"):
+                release.require_counts({"bay": bays, "end": ends}, rails, "the railing")
 
     def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
         for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,

@@ -1627,6 +1627,9 @@ def require_counts(found, kind, name):
         counts = kind.counts_of(shape)
         require(found[shape] in counts, f"{found[shape]} times {kind.noun} {shape}, "
                                         f"not {' or '.join(map(str, counts))}: {name}")
+    counted = {shape: found[shape] for shape in kind.counts}
+    require(counted in (kind.counts, {**kind.counts, **kind.earlier_counts}),
+            f"{kind.noun}: numbers of two cities mixed: {name}")
 
 
 def levelled_boxes(doc, name, kind):
@@ -3177,7 +3180,9 @@ R25_KTX2 = R24_KTX2._replace(
         "island": "a12ee5a70fcd122d18aa8415b71347b2a3411144295ef533133bfe497ff35b78",
     }),
     sums="3554a6e0d5d90f1ff7dce4699083c8dd1580b56c11505dfb4691e57e090a863f")
-# R26 has the railing one real metre over the steps on the side flights and the east flight.
+# R26 has the railing one real metre over the steps on the side flights and the east flight. At the
+# two turns of the east flight it runs on level, 0.84 m over the step (owner, 31/12/2026: "keep the
+# smooth rail").
 R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({

@@ -22,7 +22,7 @@ const fn rail(name: &'static str, low: [f32; 3], high: [f32; 3], steps: Vec2) ->
 }
 
 #[rustfmt::skip]
-const RAILS: [Rail; 32] = [
+const RAILS: [Rail; 34] = [
     rail("1-1", [-106., 17.96, 66.3], [-90., 22.91, 66.3], Vec2::Y),
     rail("3-1", [-70., 31.48, 66.3], [-54., 36.43, 66.3], Vec2::Y),
     rail("4-0", [-106., 17.96, 71.5], [-90., 22.91, 71.5], Vec2::NEG_Y),
@@ -49,10 +49,12 @@ const RAILS: [Rail; 32] = [
     rail("46-1", [50.2, 17.22, 201.1], [50.2, 22.2, 183.1], Vec2::NEG_X),
     rail("east 62-0", [82.75, 26.99, 66.25], [54., 36.72, 66.25], Vec2::Y),
     rail("east 62-4", [92.75, 20.49, 96.9], [92.75, 26.89, 78.05], Vec2::NEG_X),
+    rail("east 63-0", [95.05, 19.8, 97.25], [93.1, 20.44, 97.25], Vec2::Y),
     rail("east 63-3", [96.25, 13.71, 77.95], [96.25, 19.78, 95.95], Vec2::X),
     rail("east 63-6", [118., 8.98, 70.25], [104.03, 13.7, 70.25], Vec2::Y),
     rail("east 64-0", [82.75, 26.99, 81.75], [54., 36.72, 81.75], Vec2::NEG_Y),
     rail("east 64-3", [85.25, 20.48, 97.05], [85.25, 26.91, 77.75], Vec2::X),
+    rail("east 64-6", [95.05, 19.8, 104.75], [93.05, 20.46, 104.75], Vec2::NEG_Y),
     rail("east 64-9", [103.75, 13.72, 78.1], [103.75, 19.78, 95.95], Vec2::NEG_X),
     rail("east 65-0", [118., 8.98, 77.75], [104.1, 13.68, 77.75], Vec2::NEG_Y),
 ];
@@ -61,13 +63,45 @@ const RAILS: [Rail; 32] = [
 /// are 1.12 wide together.
 const BESIDE: f32 = 1.25;
 
-/// How far from the ends of a railing the walk begins and stops. There it turns across the way or
-/// meets a wall.
+/// How far from the ends of a railing the walk begins and stops. East 62-0 and 64-0 turn across the
+/// way at their feet. At the feet of 35-1 and 39-1 the front of the forecourt wall juts into it.
 const FROM_THE_END: f32 = 1.3;
 
-/// The railings nobody gets over from the steps. A wall stands 0.1 real metres behind 3-1 and 10-1
-/// and 0.75 behind east 64-3. Between east 62-4 and 63-3 lies a slot 1.1 wide and up to 5.8 deep.
-const HELD_BACK: [&str; 5] = ["3-1", "10-1", "east 62-4", "east 63-3", "east 64-3"];
+/// Where the hands do not take the surveyor over: how far up the railing, with Space from standing
+/// and with Space at a run. Nobody gets over five railings. A wall stands 0.1 real metres behind 3-1
+/// and 10-1 and 0.75 real metres behind east 64-3. Between east 62-4 and 63-3 lies a slot 1.1 real
+/// metres wide and up to 5.8 real metres deep.
+#[rustfmt::skip]
+const HELD_BACK: [(&str, &[f32], &[f32]); 25] = [
+    ("1-1", &[0.25, 0.5], &[0.25, 0.5]),
+    ("3-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
+    ("4-0", &[], &[0.5]),
+    ("5-0", &[], &[0.75]),
+    ("6-1", &[], &[0.75]),
+    ("8-1", &[], &[0.5]),
+    ("10-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
+    ("24-1", &[], &[0.25]),
+    ("26-1", &[0.25, 0.5], &[0.25, 0.5]),
+    ("31-0", &[0.25], &[0.25, 0.5]),
+    ("35-1", &[0.25], &[0.25]),
+    ("37-1", &[], &[0.25]),
+    ("39-1", &[0.5], &[0.5, 0.75]),
+    ("41-0", &[], &[0.5, 0.75]),
+    ("42-0", &[], &[0.5]),
+    ("43-0", &[], &[0.25]),
+    ("44-1", &[], &[0.25]),
+    ("46-1", &[0.25], &[0.25]),
+    ("east 62-0", &[0.25], &[0.75]),
+    ("east 62-4", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
+    ("east 63-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
+    ("east 63-6", &[], &[0.5]),
+    ("east 64-0", &[0.25], &[0.5, 0.75]),
+    ("east 64-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
+    ("east 64-9", &[], &[0.25]),
+];
+
+/// Where the surveyor catches the hand rail and keeps hanging from it: the railing and how far up.
+const HANGS: (&str, f32) = ("31-0", 0.25);
 
 impl Rail {
     /// A place `share` of the way up, `beside` city units from the railing, over the steps.
@@ -75,14 +109,16 @@ impl Rail {
         self.low.lerp(self.high, share) + self.steps.extend(0.).xzy() * beside + Vec3::Y * ROOT
     }
 
+    /// The share of the railing the walk leaves out at each end: none of a stretch too short for it,
+    /// whose railing goes on straight.
+    fn end_of_the_walk(&self) -> f32 {
+        let share = FROM_THE_END / (self.high - self.low).xz().length();
+        if share < 0.5 { share } else { 0. }
+    }
+
     fn along(&self) -> Vec2 {
         (self.high - self.low).xz().normalize()
     }
-}
-
-fn installed_ground() -> Ground {
-    let cells = PathBuf::from(std::env::var_os("AETHERFALL_WALK_CELLS").unwrap());
-    block_on(Ground::open(cells, CityPins::installed(), ROOT)).unwrap()
 }
 
 /// The stone with every cell near `feet` read, as the game has it before anybody walks there.
@@ -96,18 +132,24 @@ fn with_the_stone_at(stone: &mut Stone, feet: Vec3) -> &Stone {
 
 #[test]
 #[ignore = "opens the installed walking cells"]
-fn the_surveyor_walks_up_and_down_beside_every_side_railing() {
-    let (_app, _file) = loaded(Source::Tidewarden);
+fn the_surveyor_walks_up_and_down_beside_the_side_railings() {
+    let (app, _file) = loaded(Source::Tidewarden);
+    let surveyor = app.world().resource::<OnFoot>().walker;
     let rules = WalkRules::trial();
     let mut stone = Stone::City(installed_ground());
     let mut stuck = Vec::new();
     for rail in &RAILS {
         for rate in [20_u16, 60, 144] {
-            let end = FROM_THE_END / (rail.high - rail.low).xz().length();
+            let end = rail.end_of_the_walk();
             for (way, from, to) in [("up", end, 1. - end), ("down", 1. - end, end)] {
                 let (start, end) = (rail.place(from, BESIDE), rail.place(to, BESIDE));
                 let heading = rail.along() * (to - from).signum();
-                let last = walk_past(&mut stone, start, end, heading, rate, &rules);
+                let start = Walker {
+                    feet: feet_under(with_the_stone_at(&mut stone, start), start, &rules),
+                    facing: yaw_of(heading),
+                    ..surveyor
+                };
+                let last = walk_past(start, &mut stone, end, rate, &rules);
                 let off = last - end;
                 let aside = off.xz().dot(rail.steps).abs();
                 if off.xz().dot(heading) < 0. || off.y.abs() > 0.9 || aside > 0.3 {
@@ -122,21 +164,16 @@ fn the_surveyor_walks_up_and_down_beside_every_side_railing() {
     assert!(stuck.is_empty(), "{stuck:#?}");
 }
 
-/// W from `start` until the walker is past `end`, for at most twice the time that takes.
+/// W until the walker is past `end`, for at most twice the time that takes.
 fn walk_past(
+    mut walker: Walker,
     stone: &mut Stone,
-    start: Vec3,
     end: Vec3,
-    heading: Vec2,
     rate: u16,
     rules: &WalkRules,
 ) -> Vec3 {
-    let yaw = yaw_of(heading);
-    let mut walker = Walker {
-        feet: feet_under(with_the_stone_at(stone, start), start, rules),
-        facing: yaw,
-        ..default()
-    };
+    let (start, yaw) = (walker.feet, walker.facing);
+    let heading = (end - start).xz().normalize();
     let keys = Steering {
         forward: 1.,
         ..default()
@@ -163,24 +200,32 @@ struct Crossing {
     behind_m: f32,
     /// The end over the start, in real metres.
     ends_m: f32,
-    posture: &'static str,
+    posture: Posture,
     hung: bool,
 }
 
 impl std::fmt::Display for Crossing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let posture = match self.posture {
+            Posture::Standing => "stands",
+            Posture::Crouched => "crouches",
+            Posture::Rolling(_) => "rolls",
+            Posture::Lying(_) => "lies",
+            Posture::InTheAir(_) => "in the air",
+            Posture::Climbing(_) => "climbs",
+        };
         let hung = if self.hung { ", hung by the hands" } else { "" };
         write!(
             f,
             "{:.2} m behind, rose {:.2} m, ends {:+.2} m, {}{hung}",
-            self.behind_m, self.rose_m, self.ends_m, self.posture
+            self.behind_m, self.rose_m, self.ends_m, posture
         )
     }
 }
 
 #[test]
 #[ignore = "opens the installed walking cells and the surveyor"]
-fn space_takes_the_surveyor_over_the_side_railings_with_room_behind() {
+fn space_takes_the_surveyor_over_the_side_railings_but_where_named() {
     let (app, _file) = loaded(Source::Tidewarden);
     let surveyor = app.world().resource::<OnFoot>().walker;
     assert!(surveyor.has_climb && surveyor.balance.ready);
@@ -188,9 +233,9 @@ fn space_takes_the_surveyor_over_the_side_railings_with_room_behind() {
     let mut stone = Stone::City(installed_ground());
     let mut held = Vec::new();
     for rail in &RAILS {
-        let mut crossed = false;
+        let mut tries = [Vec::new(), Vec::new()];
         for share in [0.25, 0.5, 0.75] {
-            for (keys, beside) in [(Keys::Space, BESIDE), (Keys::SpaceAtARun, 3.5)] {
+            for (held, keys, beside) in [(0, Keys::Space, BESIDE), (1, Keys::SpaceAtARun, 3.5)] {
                 let place = rail.place(share, beside);
                 let start = Walker {
                     feet: feet_under(with_the_stone_at(&mut stone, place), place, &rules),
@@ -199,22 +244,25 @@ fn space_takes_the_surveyor_over_the_side_railings_with_room_behind() {
                 };
                 take_refusals();
                 let crossing = cross(start, keys, rail, &mut stone, &rules);
-                let notes = take_refusals();
                 println!("OVER {} {share} {keys:?}: {crossing}", rail.name);
+                let hangs = matches!(crossing.posture, Posture::Climbing(_));
+                assert_eq!(hangs, (rail.name, share) == HANGS, "{} {share}", rail.name);
+                assert!(hangs || crossing.posture == Posture::Standing);
                 if crossing.behind_m < 0. {
-                    println!("     refused: {:?}", counted(notes));
-                } else {
-                    assert_eq!(crossing.posture, "stands", "behind {}", rail.name);
-                    crossed = true;
+                    println!("     refused: {:?}", counted(take_refusals()));
+                    tries[held].push(share);
                 }
             }
         }
-        if !crossed {
-            held.push(rail.name);
+        if tries.iter().any(|shares| !shares.is_empty()) {
+            held.push((rail.name, tries));
         }
     }
-    held.retain(|name| !HELD_BACK.contains(name));
-    assert!(held.is_empty(), "no way over {held:?}");
+    let expected = HELD_BACK.map(|(name, standing, running)| {
+        let tries = [standing.to_vec(), running.to_vec()];
+        (name, tries)
+    });
+    assert_eq!(held, expected);
 }
 
 /// Space, and W while the hands hold, until the walker stands or lies again, for at most 9 s.
@@ -257,14 +305,7 @@ fn cross(
         rose_m: rules.scale.real(rose),
         behind_m: rules.scale.real(-from_rail),
         ends_m: rules.scale.real(walker.feet.y - start.y),
-        posture: match walker.posture {
-            Posture::Standing => "stands",
-            Posture::Crouched => "crouches",
-            Posture::Rolling(_) => "rolls",
-            Posture::Lying(_) => "lies",
-            Posture::InTheAir(_) => "in the air",
-            Posture::Climbing(_) => "climbs",
-        },
+        posture: walker.posture,
         hung,
     }
 }

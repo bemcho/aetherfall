@@ -742,9 +742,13 @@ fn feet_under(stone: &Stone, focus: Vec3, rules: &WalkRules) -> Vec3 {
         .feet
 }
 
-fn installed_stone(around: Vec3) -> Stone {
+fn installed_ground() -> Ground {
     let cells = PathBuf::from(std::env::var_os("AETHERFALL_WALK_CELLS").unwrap());
-    let mut ground = block_on(Ground::open(cells, CityPins::installed(), ROOT)).unwrap();
+    block_on(Ground::open(cells, CityPins::installed(), ROOT)).unwrap()
+}
+
+fn installed_stone(around: Vec3) -> Stone {
+    let mut ground = installed_ground();
     hold(&mut ground, around);
     Stone::City(ground)
 }

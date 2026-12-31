@@ -148,7 +148,9 @@ struct FilePin<'a> {
 /// widens the two sides of the central stair. New walking cells enable the moving lift.
 /// Playground hinges, garden placements and the picking table follow the new geometry.
 /// R26 puts the great stair's railing on the side flights and the east flight, its hand rail
-/// one real metre over the steps. Streets, heights, water, maps and plants still match R25.
+/// one real metre over the steps. At the two turns of the east flight it runs on level and is
+/// 0.84 m over the step (owner, 31/12/2026: "keep the smooth rail"). Streets, heights, water, maps
+/// and plants still match R25.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
     folder_in_data: "release-2c4e6706-r26/city",
     art: ArtPins {
