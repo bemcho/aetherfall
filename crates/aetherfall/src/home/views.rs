@@ -946,14 +946,7 @@ mod tests {
     fn shelf_views_use_plot_order_and_the_configured_delay() {
         let mut data = HomeData::builtin().unwrap();
         data.shelf.appears_after_days = 2;
-        let mut sim = home_with(
-            data,
-            HomeSetup {
-                age_seed: 1,
-                fast_from_start: false,
-            },
-            None,
-        );
+        let mut sim = home_with(data, HomeSetup::first_month(1), None);
         let text = HomeText::builtin().unwrap();
         dismiss_start_card(&mut sim);
         for plot in [PlotId(1), PlotId(0)] {

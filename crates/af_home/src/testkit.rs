@@ -190,6 +190,57 @@ fn run_on_to_close(sim: &mut HomeSim, answered: impl FnMut(HomeCommand)) {
     );
 }
 
+/// Plays the Month of `sim`, not begun yet, to its close: `discovery` is researched and Carried for
+/// `area` by the Tidewardens, each event card gets its `quiet_answer`, and nothing else is done.
+pub fn play_a_month(sim: &mut HomeSim, discovery: &str, area: Area) {
+    research_on_day_one(sim, discovery);
+    weigh_the_finding(sim, area);
+    run_to_close(sim);
+    act_accepted(sim, HomeAction::CloseMonth);
+}
+
+/// Puts `discovery` on Bench 1 on day 1 of a Month not begun yet.
+pub fn research_on_day_one(sim: &mut HomeSim, discovery: &str) {
+    dismiss_start_card(sim);
+    let job = JobChoice::Research {
+        discovery: discovery.into(),
+    };
+    let bench = BenchId(0);
+    act_accepted(sim, HomeAction::Assign { bench, job });
+}
+
+/// Files the finding under research for `area` once it is proved, wins its Weighing and puts the
+/// Say away: day 16, the clock running.
+pub fn weigh_the_finding(sim: &mut HomeSim, area: Area) {
+    run_quietly_to_prompt(sim, &Prompt::Tender);
+    act_accepted(sim, HomeAction::FileTender { area });
+    run_quietly_to_prompt(sim, &Prompt::Call);
+    act_accepted(sim, HomeAction::GoToWeighing);
+    run_quietly_to_prompt(sim, &Prompt::AwaitResult);
+    let won = carried(Faction::Tidewardens);
+    act_accepted(sim, HomeAction::RecordWeighing(won));
+    act_accepted(sim, HomeAction::Dismiss(Prompt::Say));
+}
+
+/// Runs until `prompt` is open, giving each event card its `quiet_answer`.
+fn run_quietly_to_prompt(sim: &mut HomeSim, prompt: &Prompt) {
+    while !sim.ledger().prompts.contains(prompt) {
+        if answer_quietly(sim).is_none() {
+            assert_the_clock_runs(sim);
+            sim.step(&[]);
+        }
+    }
+}
+
+/// The Month after `closed`, not begun yet, on its data, seed and pack.
+pub fn month_after(closed: &HomeSim) -> HomeSim {
+    let setup = HomeSetup {
+        carried: closed.carried_over().expect("a closed Month"),
+        ..HomeSetup::first_month(closed.setup().age_seed)
+    };
+    home_with(closed.data().clone(), setup, closed.pack().cloned())
+}
+
 /// The same home with `aether` in the purse, reloaded through its save on its own pack (HA 3.19).
 pub fn with_purse(sim: &HomeSim, aether: Aether60) -> HomeSim {
     reloaded_with(sim, |ledger| ledger.aether = aether)
@@ -232,8 +283,9 @@ pub fn at(events: &[(HomeTick, HomeEvent)], tick: HomeTick, event: &HomeEvent) -
 }
 
 /// The "quiet" answer to the open event card, for tests that are not about events; `None` with no
-/// card open. The five cost 120 Aether in all, and give Old script's 2 bench-days to the oldest
-/// running project; Hearth and Guard are what they were by day 40 (V2 L1570 to L1576; HA 3.19).
+/// card open. The five of a first Month cost 120 Aether in all, and give Old script's 2 bench-days to
+/// the oldest running project; Hearth and Guard are what they were by day 40 (V2 L1570 to L1576; HA
+/// 3.19). No event's quiet answer sends a Bench away.
 pub fn quiet_answer(sim: &HomeSim) -> Option<HomeAction> {
     let ledger = sim.ledger();
     let id = ledger.prompts.iter().find_map(|prompt| match prompt {
@@ -246,6 +298,13 @@ pub fn quiet_answer(sim: &HomeSim) -> Option<HomeAction> {
         "mist-net-tear" => ("leave", None),
         "lantern-bloom" => ("pass", None),
         "old-script-found" => ("give", events::running_projects(ledger).into_iter().min()),
+        "cutter-race" => ("watch", None),
+        "high-storm" => ("wait", None),
+        "crowded-lift" => ("queue", None),
+        "chime-adrift" => ("leave", None),
+        "cracked-arcade" => ("leave", None),
+        "bumper-harvest" => ("share", None),
+        "the-long-night" => ("oil", None),
         unknown => panic!("no quiet answer to event {unknown:?}"),
     };
     Some(HomeAction::AnswerEvent {
@@ -350,10 +409,7 @@ pub fn weighing_report_with_storm_losses() -> WeighingReport {
 pub fn home() -> HomeSim {
     home_with(
         HomeData::builtin().unwrap(),
-        HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        },
+        HomeSetup::first_month(1),
         None,
     )
 }

@@ -245,12 +245,41 @@ pub struct Moment<'a> {
 /// Why a book is not that of the Month it was saved with.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DayBookMisfit {
-    NotOfTheMonth { day: Day, month_days: Day },
-    AfterToday { day: Day, today: Day },
-    OutOfOrder { day: Day, after: Day },
-    PurseNotTheLedgers { book: Aether60, ledger: Aether60 },
-    AetherBeyondCount { day: Day },
-    NamesTheUnknown { day: Day, name: UnknownName },
+    NotOfTheMonth {
+        day: Day,
+        month_days: Day,
+    },
+    AfterToday {
+        day: Day,
+        today: Day,
+    },
+    OutOfOrder {
+        day: Day,
+        after: Day,
+    },
+    PurseNotTheLedgers {
+        day: Day,
+        book: Aether60,
+        ledger: Aether60,
+    },
+    AetherBeyondCount(Entry),
+    NamesTheUnknown {
+        entry: Entry,
+        name: UnknownName,
+    },
+}
+
+/// A line of the book, for whoever looks for it in the file. The lines of a day count from 1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Entry {
+    pub day: Day,
+    pub line: usize,
+}
+
+impl std::fmt::Display for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {} of day {}", self.line, self.day)
+    }
 }
 
 impl std::fmt::Display for DayBookMisfit {
@@ -267,16 +296,16 @@ impl std::fmt::Display for DayBookMisfit {
             Self::OutOfOrder { day, after } => {
                 write!(f, "the day book has day {day} after day {after}")
             }
-            Self::PurseNotTheLedgers { book, ledger } => write!(
+            Self::PurseNotTheLedgers { day, book, ledger } => write!(
                 f,
-                "the day book ends with {book} sixtieths of Aether in the purse, and the save has {ledger}"
+                "the day book ends day {day} with {book} sixtieths of Aether in the purse, and the save has {ledger}"
             ),
-            Self::AetherBeyondCount { day } => write!(
+            Self::AetherBeyondCount(entry) => write!(
                 f,
-                "the day book's Aether is more than can be counted on day {day}"
+                "the day book's Aether is more than can be counted at {entry}"
             ),
-            Self::NamesTheUnknown { day, name } => {
-                write!(f, "the day book's day {day} names {name}")
+            Self::NamesTheUnknown { entry, name } => {
+                write!(f, "the day book names, at {entry}, {name}")
             }
         }
     }
@@ -309,11 +338,17 @@ impl DayBook {
 
     /// Writes down what `moment` did.
     pub fn record(&mut self, moment: &Moment) {
-        let page = self.page_of(page_day(moment.after, moment.data));
+        let page = self.turn_to_today(moment.after, moment.data);
         for line in moment.lines() {
             page.write(line);
         }
-        page.purse = moment.after.aether;
+    }
+
+    /// Today's page with the purse as it is, begun if the book has none yet.
+    pub(crate) fn turn_to_today(&mut self, ledger: &Ledger, data: &HomeData) -> &mut Page {
+        let page = self.page_of(page_day(ledger, data));
+        page.purse = ledger.aether;
+        page
     }
 
     fn page_of(&mut self, day: Day) -> &mut Page {
@@ -361,8 +396,10 @@ impl DayBook {
     }
 
     fn check_purse(&self, ledger: Aether60) -> Result<(), DayBookMisfit> {
-        match self.pages.last().map(|page| page.purse) {
-            Some(book) if book != ledger => Err(DayBookMisfit::PurseNotTheLedgers { book, ledger }),
+        match self.pages.last() {
+            Some(&Page {
+                day, purse: book, ..
+            }) if book != ledger => Err(DayBookMisfit::PurseNotTheLedgers { day, book, ledger }),
             _ => Ok(()),
         }
     }
@@ -370,30 +407,39 @@ impl DayBook {
     /// Adds up every amount without its sign: no sum of some of the lines is larger.
     fn check_sums(&self) -> Result<(), DayBookMisfit> {
         let mut total: Aether60 = 0;
-        for page in &self.pages {
-            for line in &page.lines {
-                let sum = line.aether.checked_abs();
-                total = sum
-                    .and_then(|amount| total.checked_add(amount))
-                    .ok_or(DayBookMisfit::AetherBeyondCount { day: page.day })?;
-            }
+        for (entry, line) in self.entries() {
+            let sum = line.aether.checked_abs();
+            total = sum
+                .and_then(|amount| total.checked_add(amount))
+                .ok_or(DayBookMisfit::AetherBeyondCount(entry))?;
         }
         Ok(())
     }
 
     /// By the check of the ledger's own names.
     fn check_names(&self, data: &HomeData) -> Result<(), DayBookMisfit> {
-        for page in &self.pages {
+        for (entry, line) in self.entries() {
             let mut names = Names::default();
-            for line in &page.lines {
-                line.fact.tell_names(&mut names);
-            }
-            save_fit::check_names(&names, data).map_err(|name| DayBookMisfit::NamesTheUnknown {
-                day: page.day,
-                name,
-            })?;
+            line.fact.tell_names(&mut names);
+            save_fit::check_names(&names, data)
+                .map_err(|name| DayBookMisfit::NamesTheUnknown { entry, name })?;
         }
         Ok(())
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (Entry, &Line)> {
+        self.pages.iter().flat_map(|page| {
+            let numbered = (1..).zip(&page.lines);
+            numbered.map(|(line, content)| {
+                (
+                    Entry {
+                        day: page.day,
+                        line,
+                    },
+                    content,
+                )
+            })
+        })
     }
 }
 

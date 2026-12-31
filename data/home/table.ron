@@ -98,12 +98,21 @@
         "PLA-2c.Planet": WatchStair,
         "PLA-2c.Science": BenchHall(0),
     },
-    event_places: { // Home architecture 4.4; M11 Task 6
+    // Home architecture 4.4; M11 Task 6. Every event of events.ron has its Place here. A city's table that is
+    // older than an event takes the event's Place from here (H8).
+    event_places: {
         "proof-hall-failure": BenchHall(0),
         "fever-on-a-terrace": WeighHouse,
         "mist-net-tear": WatchStair,
         "lantern-bloom": WatchStair,
         "old-script-found": Vault,
+        "cutter-race": WatchStair,      // the cutters round the Masts, seen from the rim (H8)
+        "high-storm": WatchStair,       // it comes up over the Fallow
+        "crowded-lift": BenchHall(1),   // what the lift brings waits for the Benches
+        "chime-adrift": WatchStair,     // the chime drifts off over the rim
+        "cracked-arcade": TallyWall,    // the long stone wall
+        "bumper-harvest": WeighHouse,   // shared or sold on the Commons
+        "the-long-night": WeighHouse,   // the terraces' lamps, like their fever
     },
     covenant_props: { // Home architecture 4.6; M13 Task 12
         "PLA-2c.People": SeasonBoard(at: (125, -60), tiles: 30), // V2 L1546 "30 day-tiles", L3424 "on the Commons beside the Weigh House"; C9

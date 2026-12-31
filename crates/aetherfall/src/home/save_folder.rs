@@ -602,10 +602,7 @@ mod tests {
         let in_use = bring_over(&places);
         assert_eq!(fs::read_to_string(&in_use).unwrap(), "(format: 1, game:");
 
-        let setup = HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(1);
         let data = HomeData::builtin().unwrap();
         let (_, opened) = open_home(&in_use, true, data, &setup, None).unwrap();
         let Opened::SetAside { bad, .. } = opened else {

@@ -1826,7 +1826,7 @@ pub(crate) mod ui_fixtures {
         picking::DefaultPickingPlugins,
         render::{camera::camera_system, texture::ManualTextureViews},
         text::{FontSource, TextPlugin},
-        ui::{IsDefaultUiCamera, UiPlugin},
+        ui::{ComputedStackIndex, IsDefaultUiCamera, UiPlugin},
         window::{CursorMoved, ExitCondition, PrimaryWindow, WindowEvent, WindowResolution},
     };
 
@@ -2261,6 +2261,41 @@ pub(crate) mod ui_fixtures {
             world.get::<ComputedNode>(entity).expect("a UI node"),
             world.get::<UiGlobalTransform>(entity).expect("a UI node"),
         )
+    }
+
+    /// Whether a text that reads `words` is shown and lies whole on a screen of `SCREEN`.
+    pub(crate) fn is_on_the_screen(app: &mut App, words: &str) -> bool {
+        !texts_on_the_screen(app, words).is_empty()
+    }
+
+    /// As `is_on_the_screen`, and `panel` covers no part of that text.
+    pub(crate) fn is_seen_beside_or_over(app: &mut App, words: &str, panel: Entity) -> bool {
+        texts_on_the_screen(app, words)
+            .into_iter()
+            .any(|text| !covers(app, panel, text))
+    }
+
+    fn texts_on_the_screen(app: &mut App, words: &str) -> Vec<Entity> {
+        let world = app.world_mut();
+        let mut texts = world.query::<(Entity, &Text, &InheritedVisibility)>();
+        let mut shown: Vec<Entity> = texts
+            .iter(world)
+            .filter(|(_, text, seen)| text.0 == words && seen.get())
+            .map(|(entity, ..)| entity)
+            .collect();
+        let screen = Rect::from_corners(Vec2::ZERO, SCREEN.as_vec2());
+        shown.retain(|&text| {
+            let words = rect_on_screen(app, text);
+            !words.is_empty() && screen.contains(words.min) && screen.contains(words.max)
+        });
+        shown
+    }
+
+    /// Whether `panel` is drawn after `node`, which is no part of it, and over some of it.
+    fn covers(app: &App, panel: Entity, node: Entity) -> bool {
+        let drawn_at = |entity| app.world().get::<ComputedStackIndex>(entity).unwrap().0;
+        let shared = rect_on_screen(app, panel).intersect(rect_on_screen(app, node));
+        drawn_at(panel) > drawn_at(node) && !shared.is_empty()
     }
 
     pub(crate) fn window_named(app: &mut App, name: &str) -> Entity {

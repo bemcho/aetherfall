@@ -173,9 +173,10 @@ impl QuestionStage {
     }
 }
 
-fn can_ever_ask(sim: &HomeSim) -> bool {
+/// Whether this Month has a question to ask, today or later.
+pub(super) fn can_ever_ask(sim: &HomeSim) -> bool {
     let rules = &sim.data().jobs.question;
-    let has_a_lead = sim.pack().is_some_and(|pack| {
+    let has_a_lead = sim.unproved_cards().is_some_and(|pack| {
         pack.pool()
             .into_iter()
             .filter_map(|card| card.game.as_ref())
@@ -2189,7 +2190,7 @@ mod tests {
             [
                 "Ask a question",
                 "One tier-2 Planetary line",
-                "Opens on day 16 for a free Bench. Once per save."
+                "Opens on day 16 for a free Bench. Once a Month."
             ]
         );
         assert!(tag_buttons(&mut app).is_empty());

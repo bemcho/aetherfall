@@ -1,15 +1,17 @@
 //! Whether a saved Month goes on under the loaded rules (HA 3.16). Its clock must stand within the
-//! Month, and all it names must exist. Under rules other than its own, nothing it has had may come
-//! again, and its Weighing must still be to come. The first misfit refuses the save; nothing in it
-//! is dropped or replaced.
+//! Month, all it names must exist, no use may be built twice and no card proved twice, and no event
+//! it has had may come again. Under rules other than its own, its research and its Weighing must
+//! still be to come. The first misfit refuses the save; nothing in it is dropped or replaced.
 
 use crate::{
+    carried::CarriedOver,
     command::Prompt,
     data::HomeData,
     events::{self, Pending},
     ids::{BenchId, PlotId},
     ledger::{DiscoveryState, HomeState, Job, Ledger, Tender},
     measures::Cause,
+    schedule::Schedule,
     sim::starting_discoveries,
     time::dawn_of,
 };
@@ -20,11 +22,13 @@ use std::{borrow::Cow, collections::BTreeSet, fmt};
 /// may hold any other.
 ///
 /// # Errors
-/// When its clock stands beyond the Month, or it names what neither `data` nor the save has.
+/// When its clock stands beyond the Month, it names what neither `data` nor the save has, or it has
+/// built a use twice.
 pub(crate) fn check_state(state: &HomeState, data: &HomeData) -> Result<(), String> {
     check_clock(state, data)?;
     check_names(&names_in(&state.ledger), data)
         .map_err(|unknown| format!("the save holds {unknown}"))?;
+    check_each_use_is_built_once(&state.ledger)?;
     check_each_trial_is_held_once(&state.ledger)?;
     check_the_projects_at_work(&state.ledger)
 }
@@ -45,6 +49,21 @@ fn check_the_tick_is_of_its_day(state: &HomeState) -> Result<(), String> {
         return Err(format!("the save is at tick {tick}, beyond its day {day}"));
     }
     Ok(())
+}
+
+/// Each open card is of an event `schedule` has today, and none answered is still to come.
+///
+/// # Errors
+/// The first event that does not fit its day.
+pub(crate) fn check_events_are_of_the_month(
+    ledger: &Ledger,
+    schedule: &Schedule,
+) -> Result<(), String> {
+    if !clock_runs_on(ledger) {
+        return Ok(());
+    }
+    check_open_cards_are_todays(ledger, schedule)?;
+    check_no_event_comes_again(ledger, schedule)
 }
 
 /// A checked `state` as it goes on under `data`: unchanged, but for the discoveries its own rules
@@ -241,6 +260,32 @@ fn check_the_projects_at_work(ledger: &Ledger) -> Result<(), String> {
     }
 }
 
+/// A use gives what it gives once, and the next Month takes each only once.
+fn check_each_use_is_built_once(ledger: &Ledger) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    let mut built = ledger.built.iter().map(|built| &built.use_id);
+    refuse_repeated("use", built.find(|id| !seen.insert(*id)))
+}
+
+/// The question's leads, one of which it proves, are cards that no Month before has proved.
+///
+/// # Errors
+/// The first card that would be proved twice.
+pub(crate) fn check_no_card_is_proved_again(
+    ledger: &Ledger,
+    carried: &CarriedOver,
+) -> Result<(), String> {
+    let questions = ledger.question.iter();
+    let mut cards = questions.flat_map(|question| question.leads.iter().chain(&question.pick));
+    refuse_repeated("card", cards.find(|card| carried.cards.contains(card)))
+}
+
+fn refuse_repeated(kind: &str, repeated: Option<&String>) -> Result<(), String> {
+    repeated.map_or(Ok(()), |id| {
+        Err(format!("the save holds {kind} {id} more than once"))
+    })
+}
+
 fn refuse_missing(
     kind: &'static str,
     missing: Option<impl fmt::Display>,
@@ -353,8 +398,6 @@ fn clock_runs_on(ledger: &Ledger) -> bool {
 /// The Month can be played on to its close. `ledger.day` is the last day begun, so the next dawn
 /// is the day after it.
 fn check_course(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    check_open_cards_are_todays(ledger, data)?;
-    check_no_event_comes_again(ledger, data)?;
     check_research(ledger, data)?;
     check_the_weighing_is_to_come(ledger, data)
 }
@@ -372,23 +415,26 @@ fn check_the_close_is_to_come(ledger: &Ledger, data: &HomeData) -> Result<(), St
 
 /// The rules put each effect of an event after the event's own day. On another day an answer
 /// could wait for a dawn already past, and a card moved to a later day would open twice.
-fn check_open_cards_are_todays(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    let mut cards = open_cards(ledger).filter_map(|id| events::event(data, id));
-    match cards.find(|event| event.day != ledger.day) {
-        Some(event) => Err(format!(
-            "the save has event {} open on day {}, and this game holds it on day {}",
-            event.id, ledger.day, event.day
-        )),
-        None => Ok(()),
+fn check_open_cards_are_todays(ledger: &Ledger, schedule: &Schedule) -> Result<(), String> {
+    let today = ledger.day;
+    for id in open_cards(ledger) {
+        let held = match schedule.day_of(id) {
+            Some(day) if day == today => continue,
+            Some(day) => format!("holds it on day {day}"),
+            None => "does not hold it this Month".to_owned(),
+        };
+        return Err(format!(
+            "the save has event {id} open on day {today}, and this game {held}"
+        ));
     }
+    Ok(())
 }
 
-fn check_no_event_comes_again(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    let mut answered = answered_events(ledger).filter_map(|id| events::event(data, id));
-    match answered.find(|event| event.day > ledger.day) {
-        Some(event) => Err(format!(
-            "the save has answered event {}, and this game holds it again on day {}",
-            event.id, event.day
+fn check_no_event_comes_again(ledger: &Ledger, schedule: &Schedule) -> Result<(), String> {
+    let mut answered = answered_events(ledger).filter_map(|id| Some((id, schedule.day_of(id)?)));
+    match answered.find(|(_, day)| *day > ledger.day) {
+        Some((id, day)) => Err(format!(
+            "the save has answered event {id}, and this game holds it again on day {day}"
         )),
         None => Ok(()),
     }
@@ -436,12 +482,13 @@ fn has_a_tender_to_weigh(ledger: &Ledger) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_state;
+    use super::{check_events_are_of_the_month, check_state};
     use crate::{
         command::Prompt,
         data::HomeData,
         ids::{BenchId, PlotId, ProjectId},
-        ledger::{Ledger, QuietSay, Shelf, TrialManner},
+        ledger::{BuiltUse, Ledger, QuietSay, Shelf, TrialManner},
+        measures::BuildFrom,
         save::SaveFile,
         sim::{HomeSetupError, HomeSim},
         testkit,
@@ -614,6 +661,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_use_built_twice_is_refused_in_a_running_and_in_a_closed_month() {
+        for closed in [false, true] {
+            let mut save = testkit::home().save();
+            save.state.ledger.closed = closed;
+            for (from, day) in [(BuildFrom::Say, 16), (BuildFrom::Button, 46)] {
+                save.state.ledger.built.push(BuiltUse {
+                    use_id: "PLA-2c.People".into(),
+                    from,
+                    day,
+                });
+            }
+            assert_eq!(
+                refusal(save),
+                "the save holds use PLA-2c.People more than once"
+            );
+        }
+    }
+
     fn golden_logs() -> Vec<PathBuf> {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let files = fs::read_dir(fixtures).unwrap();
@@ -623,7 +689,7 @@ mod tests {
             .collect()
     }
 
-    /// The golden Months name all there is to name: they take every choice of every event, file each
+    /// The golden Months name all there is to name: they take every choice of their events, file each
     /// area, build and ready uses, place shelves and ask a question.
     #[test]
     fn no_state_of_a_golden_month_is_refused() {
@@ -636,7 +702,8 @@ mod tests {
             replay_steps(&mut sim, &log, dawn_of(47), |tick, sim| {
                 // What a silent step writes still stands at the next one that tells of something.
                 if !sim.events().is_empty() {
-                    let checked = check_state(&testkit::state_of(sim), sim.data());
+                    let checked = check_state(&testkit::state_of(sim), sim.data())
+                        .and_then(|()| check_events_are_of_the_month(sim.ledger(), sim.schedule()));
                     assert_eq!(checked, Ok(()), "{} at tick {tick}", path.display());
                 }
             });

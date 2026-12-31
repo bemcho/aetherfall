@@ -8,7 +8,7 @@ use af_cards::{
 use af_home::{
     command::{HomeAction, HomeCommand, HomeRefusal, Prompt},
     covenant::{QuietBid, SliceEffect, UseButton, quiet_bid, slice_effect, tables_in_effect},
-    data::{CalendarRules, HomeData, TopicRules, WeighRules},
+    data::{HomeData, TopicRules, WeighRules},
     docket::PegMark,
     events::{
         ChoiceNeeds, EventChoice, EventEffect, ScriptedEvent, most_progress, running_projects,
@@ -16,8 +16,8 @@ use af_home::{
     ids::{BenchId, PerFaction, ProjectId},
     jobs::{self, JobChoice},
     ledger::{
-        Away, AwayReason, Bench, Covenant, HomeState, Job, Ledger, Project, QuietSay, Rider,
-        TallyLine, Tender, Weighing,
+        Away, AwayReason, Bench, Covenant, DiscoveryState, HomeState, Job, Ledger, Project,
+        QuietSay, Rider, TallyLine, Tender, Weighing,
     },
     measures::{BuildFrom, Cause, CauseLine, Measures, TrustReason},
     rate::HomeSpeed,
@@ -45,6 +45,7 @@ use super::{
     hud_format::{signed, whole_aether},
     hud_model::job_name,
     save_slot::SaveError,
+    tree_wall::can_ever_ask,
     views::hall_lines,
 };
 
@@ -116,6 +117,13 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("away.nursing", &["d"]),
     ("away.mending_tear", &["d"]),
     ("away.lantern_nets", &["d"]),
+    ("away.racing", &["d"]),
+    ("away.shuttering_nets", &["d"]),
+    ("away.clearing_queue", &["d"]),
+    ("away.fetching_chime", &["d"]),
+    ("away.mending_arcade", &["d"]),
+    ("away.at_market", &["d"]),
+    ("away.tending_lamps", &["d"]),
     ("alerts.project_done", &["job", "d"]),
     ("alerts.bench_free", &["n", "d"]),
     ("alerts.shelf_built", &["d"]),
@@ -454,6 +462,9 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("save.failed", &["error"]),
     ("save.not_kept", &["error"]),
     ("save.set_aside", &["bad"]),
+    ("save.past_days_unread", &[]),
+    ("save.finished_days_unread", &[]),
+    ("save.no_next_month", &["error"]),
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),
     // The Save and the Load window over Pause, and why Pause offers neither.
@@ -548,6 +559,35 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("events.old-script-found.title", &[]),
     ("events.old-script-found.text", &[]),
     ("events.old-script-found.give", &["job", "bench"]),
+    ("events.cutter-race.title", &[]),
+    ("events.cutter-race.text", &[]),
+    ("events.cutter-race.enter", &["bench"]),
+    ("events.cutter-race.watch", &[]),
+    ("events.high-storm.title", &[]),
+    ("events.high-storm.text", &[]),
+    ("events.high-storm.shutter", &["bench"]),
+    ("events.high-storm.wait", &[]),
+    ("events.crowded-lift.title", &[]),
+    ("events.crowded-lift.text", &[]),
+    ("events.crowded-lift.clear", &["bench"]),
+    ("events.crowded-lift.queue", &[]),
+    ("events.chime-adrift.title", &[]),
+    ("events.chime-adrift.text", &[]),
+    ("events.chime-adrift.fetch", &["bench"]),
+    ("events.chime-adrift.leave", &[]),
+    ("events.cracked-arcade.title", &[]),
+    ("events.cracked-arcade.text", &[]),
+    ("events.cracked-arcade.mend", &["bench"]),
+    ("events.cracked-arcade.leave", &[]),
+    ("events.bumper-harvest.title", &[]),
+    ("events.bumper-harvest.text", &[]),
+    ("events.bumper-harvest.share", &[]),
+    ("events.bumper-harvest.sell", &["bench"]),
+    ("events.the-long-night.title", &[]),
+    ("events.the-long-night.text", &[]),
+    ("events.the-long-night.oil", &[]),
+    ("events.the-long-night.lamps", &["bench"]),
+    ("events.the-long-night.wait", &[]),
     ("events.file", &[]),
     ("events.over", &[]),
     ("events.a_bench", &[]),
@@ -570,6 +610,15 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("event_effects.nothing", &[]),
     ("echo_line", &[]),
     ("echo_dismiss", &[]),
+    // The card a Month begins with; its later lines are H8's.
+    ("placeholder.start_card", &[]),
+    ("month_begins.findings", &["names"]),
+    ("month_begins.uses", &["names"]),
+    ("month_begins.cards", &["names"]),
+    ("month_begins.no_topic", &[]),
+    ("month_begins.nets", &["aether"]),
+    ("month_begins.shelf", &["aether", "hearth"]),
+    ("month_begins.question", &["day"]),
     // M18 Task 5's start card, the summary card's added lines and Tallis's box (V2 L1551 to L1553).
     ("start_card.title", &[]),
     ("start_card.aims_heading", &[]),
@@ -757,8 +806,10 @@ pub(super) fn check_placeholders(text: &str, placeholders: &[&str]) -> Result<()
     }
 }
 
-pub fn date_line(cal: &CalendarRules, day: Day) -> String {
-    let date = cal.date_of(day);
+/// The date of `day` of the Month `sim` plays. Every date a window names comes from here, so none
+/// can name another Month's.
+pub fn date_line(sim: &HomeSim, day: Day) -> String {
+    let date = sim.date_of(day);
     format!("Year {}, Month {}, day {}", date.year, date.month, date.day)
 }
 
@@ -780,24 +831,19 @@ pub fn speed_label(text: &HomeText, speed: HomeSpeed) -> &str {
     })
 }
 
-pub fn clock_line(
-    text: &HomeText,
-    cal: &CalendarRules,
-    day: Day,
-    phase: DayPhase,
-    speed: HomeSpeed,
-) -> String {
+/// What the clock shows now. The day is the tick's, so the date turns at dawn.
+pub fn clock_line(text: &HomeText, sim: &HomeSim, speed: HomeSpeed) -> String {
     format!(
         "{}, {}, {}",
-        date_line(cal, day),
-        phase_name(text, phase),
+        date_line(sim, sim.day()),
+        phase_name(text, sim.phase()),
         speed_label(text, speed)
     )
 }
 
-/// How many signs the longest `clock_line` of a Month has, the day after its last included.
-pub fn longest_clock_line(text: &HomeText, data: &HomeData) -> usize {
-    let days = (1..=data.clock.month_days + 1).map(|day| date_line(&data.calendar, day));
+/// How many signs the longest `clock_line` of `sim`'s Month has, the day after its last included.
+pub fn longest_clock_line(text: &HomeText, sim: &HomeSim) -> usize {
+    let days = (1..=sim.data().clock.month_days + 1).map(|day| date_line(sim, day));
     let phases = [
         DayPhase::Dawn,
         DayPhase::Work,
@@ -1093,6 +1139,7 @@ fn on_its_bench(words: &str, project: &Project, ctx: &EffectContext) -> String {
 /// What `effect` will do if the card is answered now, as af_home's `events.rs` applies it.
 pub fn effect_line(effect: &EventEffect, ctx: &EffectContext) -> String {
     let text = ctx.text;
+    let today = ctx.sim.ledger().day;
     match *effect {
         EventEffect::PayAether(amount) => text
             .line("event_effects.pay")
@@ -1103,23 +1150,29 @@ pub fn effect_line(effect: &EventEffect, ctx: &EffectContext) -> String {
             reason: _,
             pay_on_return_aether,
         } => bench_away_line(days, pay_on_return_aether, ctx),
-        EventEffect::MeasureOn {
+        EventEffect::MeasureAfter {
             measure,
             delta,
-            day,
-        } => measure_move_line("event_effects.measure_on", measure, delta, day, text),
-        EventEffect::IncomeUntil {
+            days,
+        } => measure_move_line(
+            "event_effects.measure_on",
+            measure,
+            delta,
+            today + days,
+            text,
+        ),
+        EventEffect::IncomeFor {
             aether_per_day,
-            until_day,
+            days,
         } => text
             .line("event_effects.income_until")
             .replace("{delta}", &printed_sign(aether_per_day))
-            .replace("{d}", &until_day.to_string()),
-        EventEffect::MeasureUntil {
+            .replace("{d}", &(today + days).to_string()),
+        EventEffect::MeasureFor {
             measure,
             delta,
-            until_day,
-        } => measure_until_line(measure, delta, until_day, ctx),
+            days,
+        } => measure_until_line(measure, delta, today + days, ctx),
         EventEffect::AddBenchDays(days) => gained_days_line(days, ctx),
         EventEffect::Nothing => text.line("event_effects.nothing").to_owned(),
     }
@@ -1320,6 +1373,13 @@ pub fn away_line(away: &Away, t: &HomeText) -> String {
         AwayReason::Nursing => "away.nursing",
         AwayReason::MendingTear => "away.mending_tear",
         AwayReason::LanternNets => "away.lantern_nets",
+        AwayReason::Racing => "away.racing",
+        AwayReason::ShutteringNets => "away.shuttering_nets",
+        AwayReason::ClearingQueue => "away.clearing_queue",
+        AwayReason::FetchingChime => "away.fetching_chime",
+        AwayReason::MendingArcade => "away.mending_arcade",
+        AwayReason::AtMarket => "away.at_market",
+        AwayReason::TendingLamps => "away.tending_lamps",
     });
     words.replace("{d}", &away.back_on.to_string())
 }
@@ -1816,7 +1876,8 @@ pub struct SayCardText {
 }
 
 /// The Say card, once the Say has made the covenant.
-pub fn say_card(ledger: &Ledger, data: &HomeData, text: &HomeText) -> Option<SayCardText> {
+pub fn say_card(sim: &HomeSim, text: &HomeText) -> Option<SayCardText> {
+    let (ledger, data) = (sim.ledger(), sim.data());
     let say = SayRecord::of(ledger)?;
     Some(SayCardText {
         title: text.line("say_card.title").to_owned(),
@@ -1824,7 +1885,7 @@ pub fn say_card(ledger: &Ledger, data: &HomeData, text: &HomeText) -> Option<Say
         rows: [
             verdict_rows(&say, data, text),
             loss_rows(&say, ledger, data, text),
-            consequence_rows(&say, ledger, data, text),
+            consequence_rows(&say, sim, text),
         ]
         .concat(),
         note: text.line("say_card.note").to_owned(),
@@ -2044,27 +2105,19 @@ fn notes_value(ledger: &Ledger, player: Faction, rules: &WeighRules, t: &HomeTex
 
 /// The slice's day-16 consequences (V2 L1569): the covenant's length, the lamp, the Mark and the
 /// Tally line.
-fn consequence_rows(
-    say: &SayRecord,
-    ledger: &Ledger,
-    data: &HomeData,
-    t: &HomeText,
-) -> Vec<(String, String)> {
+fn consequence_rows(say: &SayRecord, sim: &HomeSim, t: &HomeText) -> Vec<(String, String)> {
     let covenant = say.covenant;
+    let mark = mark_value(sim.ledger(), covenant, sim.data(), t);
     vec![
-        say_row(t, "say_card.covenant", covenant_value(covenant, data, t)),
+        say_row(t, "say_card.covenant", covenant_value(covenant, sim, t)),
         say_row(t, "say_card.lamp", lamp_value(covenant, t)),
-        say_row(t, "say_card.mark", mark_value(ledger, covenant, data, t)),
-        say_row(
-            t,
-            "say_card.tally_wall",
-            tally_text(say.tally, data, t).head,
-        ),
+        say_row(t, "say_card.mark", mark),
+        say_row(t, "say_card.tally_wall", tally_text(say.tally, sim, t).head),
     ]
 }
 
 /// "30 days, to Year 340, Month 2, day 15": the length, to the lamp's last covenant day.
-fn covenant_value(covenant: &Covenant, data: &HomeData, t: &HomeText) -> String {
+fn covenant_value(covenant: &Covenant, sim: &HomeSim, t: &HomeText) -> String {
     let key = match covenant.rider {
         Some(Rider::Shorten) => "say_card.covenant_days_shorten",
         None => "say_card.covenant_days",
@@ -2072,7 +2125,7 @@ fn covenant_value(covenant: &Covenant, data: &HomeData, t: &HomeText) -> String 
     let last_day = covenant.day_begun + covenant.length_days - 1;
     t.line(key)
         .replace("{days}", &covenant.length_days.to_string())
-        .replace("{date}", &date_line(&data.calendar, last_day))
+        .replace("{date}", &date_line(sim, last_day))
 }
 
 /// "Lit, People, 30 / 30": the lamp, its area and the rings left of the covenant's length.
@@ -2411,6 +2464,61 @@ pub fn summary_v3_lines(s: &Summary, pack: Option<&SlicePack>, text: &HomeText) 
     lines
 }
 
+/// What the card at the start of `sim`'s Month says: that it begins, what stayed of the Months before
+/// and, with no topic left to research, what the player can do instead (H8).
+pub fn month_begins_lines(sim: &HomeSim, text: &HomeText) -> Vec<String> {
+    let mut lines = vec![text.line("placeholder.start_card").to_owned()];
+    lines.extend(kept_lines(sim, text));
+    if !has_an_open_topic(sim) {
+        lines.extend(without_a_topic_lines(sim, text));
+    }
+    lines
+}
+
+/// The findings, uses and cards of the Months before, a line for each kind there is any of.
+fn kept_lines(sim: &HomeSim, text: &HomeText) -> Vec<String> {
+    let (carried, data) = (&sim.setup().carried, sim.data());
+    let findings = carried.findings.iter().map(|id| discovery_name(id, data));
+    let uses = carried.uses.iter();
+    let uses = uses.map(|built| use_object_name(&built.use_id, data));
+    let cards = carried.cards.iter().map(|id| play_name(id, sim.pack()));
+    let kinds: [(&str, Vec<&str>); 3] = [
+        ("month_begins.findings", findings.collect()),
+        ("month_begins.uses", uses.collect()),
+        ("month_begins.cards", cards.collect()),
+    ];
+    kinds
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(key, names)| text.line(key).replace("{names}", &names.join(", ")))
+        .collect()
+}
+
+fn has_an_open_topic(sim: &HomeSim) -> bool {
+    let mut topics = sim.data().jobs.research.topics.iter();
+    topics.any(|topic| sim.ledger().discoveries[&topic.discovery] == DiscoveryState::Open)
+}
+
+fn without_a_topic_lines(sim: &HomeSim, text: &HomeText) -> Vec<String> {
+    let (jobs, shelf) = (&sim.data().jobs, &sim.data().shelf);
+    let mut lines = vec![
+        text.line("month_begins.no_topic").to_owned(),
+        text.line("month_begins.nets")
+            .replace("{aether}", &jobs.mending_nets.pays_aether.to_string()),
+        text.line("month_begins.shelf")
+            .replace("{aether}", &shelf.aether.to_string())
+            .replace("{hearth}", &signed(shelf.hearth.into())),
+    ];
+    if can_ever_ask(sim) {
+        let from_day = jobs.question.from_day.to_string();
+        lines.push(
+            text.line("month_begins.question")
+                .replace("{day}", &from_day),
+        );
+    }
+    lines
+}
+
 /// The start card's words (V2 L1552): the title, the Aims under their heading, the first step and
 /// the Begin button.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2449,19 +2557,14 @@ pub struct SummaryText {
 }
 
 /// The summary card: the plain summary's lines, V3's, then the rest of V2's.
-pub fn summary_text(
-    s: &Summary,
-    data: &HomeData,
-    pack: Option<&SlicePack>,
-    text: &HomeText,
-) -> SummaryText {
+pub fn summary_text(s: &Summary, sim: &HomeSim, text: &HomeText) -> SummaryText {
     let line = |key: &str| text.line(key).to_owned();
     SummaryText {
         title: line("close_title"),
         lines: [
-            summary_dialog_lines(s, data, text),
-            summary_v3_lines(s, pack, text),
-            summary_more_lines(s, data, text),
+            summary_dialog_lines(s, sim.data(), text),
+            summary_v3_lines(s, sim.pack(), text),
+            summary_more_lines(s, sim, text),
         ]
         .concat(),
         tallis: (line("tallis_speaker"), line("tallis")),
@@ -2471,16 +2574,16 @@ pub fn summary_text(
 
 /// The rest of V2's summary (V2 L1553): the Dissents, the player's Hands lost, the Notes, the
 /// Mark, the Tally line and the Soundings.
-pub fn summary_more_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Vec<String> {
+pub fn summary_more_lines(s: &Summary, sim: &HomeSim, text: &HomeText) -> Vec<String> {
     let count = |key: &str, n: u16| text.line(key).replace("{n}", &n.to_string());
-    let hands_lost = s.hands_lost.get(data.tender.finder);
+    let hands_lost = s.hands_lost.get(sim.data().tender.finder);
     let mut lines = vec![
         dissents_line(s.dissents, text),
         count("summary_card.hands", hands_lost),
         count("summary_card.notes", s.notes_pla),
         mark_line(s.mark.as_deref(), text),
     ];
-    lines.extend(tally_lines(s.tally.as_ref(), data, text));
+    lines.extend(tally_lines(s.tally.as_ref(), sim, text));
     lines.push(
         text.line("summary_card.soundings")
             .replace("{built}", &s.soundings_built.to_string()),
@@ -2505,11 +2608,11 @@ fn mark_line(mark: Option<&str>, text: &HomeText) -> String {
 
 /// The Tally Wall's line and the two Tenders under it, or "Tally line: none" for a Month without
 /// a Weighing.
-fn tally_lines(tally: Option<&TallyLine>, data: &HomeData, text: &HomeText) -> Vec<String> {
+fn tally_lines(tally: Option<&TallyLine>, sim: &HomeSim, text: &HomeText) -> Vec<String> {
     let Some(tally) = tally else {
         return vec![text.line("summary_card.tally_none").to_owned()];
     };
-    let words = tally_text(tally, data, text);
+    let words = tally_text(tally, sim, text);
     let head = text
         .line("summary_card.tally")
         .replace("{head}", &words.head);
@@ -2599,6 +2702,11 @@ pub fn save_failed_line(error: &SaveError, t: &HomeText) -> String {
 pub fn set_aside_line(bad: &Path, t: &HomeText) -> String {
     t.line("save.set_aside")
         .replace("{bad}", &bad.display().to_string())
+}
+
+/// The alert of a finished Month that none can follow, for `error`.
+pub fn no_next_month_line(error: &str, t: &HomeText) -> String {
+    t.line("save.no_next_month").replace("{error}", error)
 }
 
 /// "(was fixed on Mending nets to day 15)", beside the fixed nets Bench's row (MOCK SayCard).
@@ -2811,13 +2919,16 @@ mod tests {
     };
     use af_cards::testkit::test_pack;
     use af_home::{
+        carried::{CarriedOver, CarriedUse},
         command::{HomeCommand, Prompt},
         data::JobKind,
         ids::PlotId,
+        sim::HomeSetup,
         testkit,
         time::dawn_of,
     };
     use af_sim::fixed::aether;
+    use std::num::NonZeroU16;
 
     fn caused(measure: Measure, delta: i32, day: Day, cause: Cause) -> CauseLine {
         CauseLine {
@@ -2885,27 +2996,60 @@ mod tests {
 
     #[test]
     fn the_date_line_follows_the_30_day_month() {
-        let cal = HomeData::builtin().unwrap().calendar;
-        assert_eq!(date_line(&cal, 1), "Year 340, Month 1, day 1");
-        assert_eq!(date_line(&cal, 31), "Year 340, Month 2, day 1");
-        assert_eq!(date_line(&cal, 45), "Year 340, Month 2, day 15");
+        let sim = testkit::home();
+        assert_eq!(date_line(&sim, 1), "Year 340, Month 1, day 1");
+        assert_eq!(date_line(&sim, 31), "Year 340, Month 2, day 1");
+        assert_eq!(date_line(&sim, 45), "Year 340, Month 2, day 15");
     }
 
     #[test]
     fn the_clock_line_adds_the_phase_and_the_speed() {
-        let cal = HomeData::builtin().unwrap().calendar;
         let text = HomeText::builtin().unwrap();
+        let mut sim = testkit::home();
         assert_eq!(
-            clock_line(&text, &cal, 1, DayPhase::Dawn, HomeSpeed::One),
+            clock_line(&text, &sim, HomeSpeed::One),
             "Year 340, Month 1, day 1, Dawn, 1x"
         );
+        testkit::dismiss_start_card(&mut sim);
+        testkit::run_to_tick(&mut sim, dawn_of(10) - 1);
         assert_eq!(
-            clock_line(&text, &cal, 9, DayPhase::Night, HomeSpeed::Three),
+            clock_line(&text, &sim, HomeSpeed::Three),
             "Year 340, Month 1, day 9, Night, 3x"
         );
         assert_eq!(
-            clock_line(&text, &cal, 9, DayPhase::Night, HomeSpeed::Paused),
+            clock_line(&text, &sim, HomeSpeed::Paused),
             "Year 340, Month 1, day 9, Night, Paused"
+        );
+    }
+
+    #[test]
+    fn every_text_of_a_second_month_names_the_same_date() {
+        let text = HomeText::builtin().unwrap();
+        let mut first = testkit::home();
+        testkit::play_a_month(&mut first, "PLA-2c", Area::People);
+        let mut sim = testkit::month_after(&first);
+        assert_eq!(
+            clock_line(&text, &sim, HomeSpeed::One),
+            "Year 340, Month 2, day 16, Dawn, 1x"
+        );
+        testkit::research_on_day_one(&mut sim, "PLA-2d");
+        testkit::weigh_the_finding(&mut sim, Area::Planet);
+
+        assert_eq!(sim.day(), 16);
+        assert_eq!(date_line(&sim, 16), "Year 340, Month 3, day 1");
+        let weighed = "Year 340, Month 2, day 30: Storm Salt, Carried, 1,050 to 450";
+        let card = say_card(&sim, &text).unwrap();
+        let value = |label: &str| {
+            let row = card.rows.iter().find(|(name, _)| name == label);
+            row.unwrap().1.as_str()
+        };
+        assert_eq!(value("Covenant"), "30 days, to Year 340, Month 3, day 30");
+        assert_eq!(value("Tally Wall"), weighed);
+        let sim = closed(sim);
+        let lines = summary_more_lines(&summary_of(&sim), &sim, &text);
+        assert!(
+            lines.contains(&format!("Tally line: {weighed}")),
+            "{lines:?}"
         );
     }
 
@@ -3391,13 +3535,19 @@ mod tests {
         put_to_work(ledger, BENCH_2, Job::MendingNets, 4);
     }
 
-    /// A home on the day of event `id` with no job running, changed by `edit`, its card open.
+    /// A home on the first Month's day of event `id` with no job running, changed by `edit`, its
+    /// card open.
     fn home_at_event(id: &str, edit: impl FnOnce(&mut Ledger)) -> HomeSim {
+        let day = testkit::home().schedule().day_of(id);
+        home_with_the_card(id, day.expect("an event of the first Month"), edit)
+    }
+
+    /// The same on `day`, for an event of any Month.
+    fn home_with_the_card(id: &str, day: Day, edit: impl FnOnce(&mut Ledger)) -> HomeSim {
         let new_home = testkit::home();
-        let event = af_home::events::event(new_home.data(), id).unwrap();
         let mut state = testkit::state_of(&new_home);
-        state.tick = dawn_of(event.day) + 1;
-        state.ledger.day = event.day;
+        state.tick = dawn_of(day) + 1;
+        state.ledger.day = day;
         edit(&mut state.ledger);
         let (data, setup) = (new_home.data().clone(), new_home.setup().clone());
         let mut sim = testkit::from_state(data, setup, state);
@@ -3474,6 +3624,72 @@ mod tests {
             ),
         ] {
             assert_eq!(details(&rows_of(id, put_both_to_work)), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn every_row_of_a_later_months_event_counts_from_the_day_it_came() {
+        for (id, expected) in [
+            (
+                "cutter-race",
+                vec![
+                    "\u{2212}5 Aether; Bench 1 away 1 day, back on day 21: Ready a use loses 1 bench-day; Hearth +1 on day 21",
+                    "\u{2212}5 Aether; Bench 2 away 1 day, back on day 21: Mending nets loses 1 bench-day; Hearth +1 on day 21",
+                    "Nothing changes",
+                ],
+            ),
+            (
+                "high-storm",
+                vec![
+                    "Bench 1 away 1 day, back on day 21: Ready a use loses 1 bench-day; Aether income \u{2212}15 a day until day 21",
+                    "Bench 2 away 1 day, back on day 21: Mending nets loses 1 bench-day; Aether income \u{2212}15 a day until day 21",
+                    "Aether income \u{2212}15 a day until day 22",
+                ],
+            ),
+            (
+                "crowded-lift",
+                vec![
+                    "Bench 1 away 1 day, back on day 21: Ready a use loses 1 bench-day",
+                    "Bench 2 away 1 day, back on day 21: Mending nets loses 1 bench-day",
+                    "Mending nets on Bench 2 loses 2 bench-days (4 \u{2192} 2)",
+                ],
+            ),
+            (
+                "chime-adrift",
+                vec![
+                    "Bench 1 away 1 day, back on day 21: Ready a use loses 1 bench-day",
+                    "Bench 2 away 1 day, back on day 21: Mending nets loses 1 bench-day",
+                    "Aether income \u{2212}5 a day until day 23",
+                ],
+            ),
+            (
+                "cracked-arcade",
+                vec![
+                    "\u{2212}60 Aether; Bench 1 away 4 days, back on day 24: Ready a use loses 4 bench-days",
+                    "\u{2212}60 Aether; Bench 2 away 4 days, back on day 24: Mending nets loses 4 bench-days",
+                    "Guard \u{2212}1 on day 30",
+                ],
+            ),
+            (
+                "bumper-harvest",
+                vec![
+                    "Hearth +1 on day 21",
+                    "Bench 1 away 1 day, back on day 21: Ready a use loses 1 bench-day, then +40 Aether",
+                    "Bench 2 away 1 day, back on day 21: Mending nets loses 1 bench-day, then +40 Aether",
+                ],
+            ),
+            (
+                "the-long-night",
+                vec![
+                    "\u{2212}80 Aether",
+                    "Bench 1 away 4 days, back on day 24: Ready a use loses 4 bench-days",
+                    "Bench 2 away 4 days, back on day 24: Mending nets loses 4 bench-days",
+                    "Hearth \u{2212}1 on day 25",
+                ],
+            ),
+        ] {
+            let sim = home_with_the_card(id, 20, put_both_to_work);
+            assert_eq!(details(&rows_at(&sim)), expected, "{id}");
         }
     }
 
@@ -3671,14 +3887,10 @@ mod tests {
     #[test]
     fn an_opened_event_raises_an_alert_with_its_title() {
         let text = HomeText::builtin().unwrap();
-        for (id, words) in [
-            ("proof-hall-failure", "Proof Hall failure, day 19"),
-            ("fever-on-a-terrace", "Fever on a terrace, day 24"),
-            ("mist-net-tear", "Mist-net tear, day 30"),
-            ("lantern-bloom", "Lantern bloom, day 38"),
-            ("old-script-found", "Old script found, day 42"),
-        ] {
-            let sim = home_at_event(id, |_| {});
+        assert_eq!(text.line("events.cutter-race.title"), "Cutter race");
+        for event in HomeData::builtin().unwrap().events {
+            let title = text.line(&format!("events.{}.title", event.id));
+            let sim = home_with_the_card(&event.id, 20, |_| {});
             let alerts: Vec<String> = sim
                 .events()
                 .iter()
@@ -3688,7 +3900,7 @@ mod tests {
                 })
                 .map(|alert| alert.text)
                 .collect();
-            assert_eq!(alerts, [words]);
+            assert_eq!(alerts, [format!("{title}, day 20")]);
         }
     }
 
@@ -3781,6 +3993,10 @@ mod tests {
         assert_eq!(
             away_line(&away(AwayReason::LanternNets), &text),
             "Away (at the rim nets) until day 14"
+        );
+        assert_eq!(
+            away_line(&away(AwayReason::Racing), &text),
+            "Away (in the cutter race) until day 14"
         );
         let research = Job::Research {
             discovery: "PLA-2c".to_owned(),
@@ -3974,7 +4190,7 @@ mod tests {
 
     fn say_people_win_card() -> SayCardText {
         let sim = staged_save("say_people_win");
-        say_card(sim.ledger(), sim.data(), &HomeText::builtin().unwrap()).unwrap()
+        say_card(&sim, &HomeText::builtin().unwrap()).unwrap()
     }
 
     #[test]
@@ -4058,7 +4274,7 @@ mod tests {
     #[test]
     fn a_drawn_say_reads_the_keepers_rule_with_no_dissent_and_shorten() {
         let sim = at_the_say("say_draw");
-        let card = say_card(sim.ledger(), sim.data(), &HomeText::builtin().unwrap()).unwrap();
+        let card = say_card(&sim, &HomeText::builtin().unwrap()).unwrap();
         assert_eq!(card.rows[0].1, "Unweighed");
         assert_eq!(card.rows[4].1, "none");
         assert!(card.rows[9].1.ends_with("(Shorten)"), "{}", card.rows[9].1);
@@ -4074,10 +4290,7 @@ mod tests {
     #[test]
     fn there_is_no_say_card_before_the_covenant() {
         let sim = af_home::testkit::home();
-        assert_eq!(
-            say_card(sim.ledger(), sim.data(), &HomeText::builtin().unwrap()),
-            None
-        );
+        assert_eq!(say_card(&sim, &HomeText::builtin().unwrap()), None);
     }
 
     /// T4 for this card (HA 3.26): its numbers are the ledger's, and all its words are printable
@@ -4088,7 +4301,7 @@ mod tests {
         for fixture in SAY_FIXTURES {
             let sim = at_the_say(fixture);
             let (ledger, data) = (sim.ledger(), sim.data());
-            let card = say_card(ledger, data, &text).unwrap();
+            let card = say_card(&sim, &text).unwrap();
             let value = |index: usize| card.rows[index].1.as_str();
             let line = ledger.tally_line.as_ref().unwrap();
             let (player, rival) = (data.tender.finder, data.tender.rival);
@@ -4122,7 +4335,7 @@ mod tests {
             let covenant = ledger.covenant.as_ref().unwrap();
             let rings = format!("{} / {}", covenant.rings_left, covenant.length_days);
             assert!(value(10).ends_with(&rings), "{fixture}");
-            let tally = tally_text(line, data, &text);
+            let tally = tally_text(line, &sim, &text);
             let mut every_line = vec![
                 card.title.as_str(),
                 card.subtitle.as_str(),
@@ -4404,7 +4617,7 @@ mod tests {
 
     #[test]
     fn each_question_on_the_bench_panel_states_its_cost() {
-        const COST: &str = "Ask a question costs 200 Aether, once per save; it changes no measure.";
+        const COST: &str = "Ask a question costs 200 Aether, once a Month; it changes no measure.";
         let t = HomeText::builtin().unwrap();
 
         let offered = bench_panel(&day16(Some(test_pack())), &t).unwrap();
@@ -4826,31 +5039,109 @@ mod tests {
         assert_eq!(lines[1], "Sealed for next Month: test:w1");
     }
 
-    /// `sim`'s summary once its Month has run to the close and been closed.
-    fn closed_summary(mut sim: HomeSim) -> Summary {
+    /// `sim` once its Month has run to the close and been closed.
+    fn closed(mut sim: HomeSim) -> HomeSim {
         testkit::run_to_close(&mut sim);
         testkit::act_accepted(&mut sim, HomeAction::CloseMonth);
+        sim
+    }
+
+    fn summary_of(sim: &HomeSim) -> Summary {
         sim.summary().expect("the Month is closed")
     }
 
     /// A People Say the Tidewardens carry 1,050 to 450, losing 2 Hands to the Ironcrown's 3, and a
     /// question proved on the test pack.
-    fn won_month() -> Summary {
-        closed_summary(after_the_proof(test_pack()))
+    fn won_month() -> HomeSim {
+        closed(after_the_proof(test_pack()))
     }
 
     /// The Ironcrown win a People Tender as a Weighed close, so Science stands; no question asked.
-    fn lost_month() -> Summary {
+    fn lost_month() -> HomeSim {
         let mut sim = testkit::home();
         testkit::to_covenant(&mut sim, Area::People, testkit::report_c());
-        closed_summary(sim)
+        closed(sim)
     }
 
     /// Long Count never assigned: no Tender, so no Weighing and no covenant.
-    fn month_without_a_weighing() -> Summary {
+    fn month_without_a_weighing() -> HomeSim {
         let mut sim = testkit::home();
         testkit::dismiss_start_card(&mut sim);
-        closed_summary(sim)
+        closed(sim)
+    }
+
+    fn begins(sim: &HomeSim) -> Vec<String> {
+        month_begins_lines(sim, &HomeText::builtin().unwrap())
+    }
+
+    /// The third Month of a home on the test pack that begins with these, each use built by a Say.
+    fn month_with(findings: &[&str], uses: &[&str], cards: &[&str]) -> HomeSim {
+        let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let uses = uses.iter().map(|id| CarriedUse {
+            use_id: (*id).to_owned(),
+            from: BuildFrom::Say,
+        });
+        let setup = HomeSetup {
+            carried: CarriedOver {
+                month: NonZeroU16::new(3).unwrap(),
+                findings: owned(findings).into_iter().collect(),
+                uses: uses.collect(),
+                cards: owned(cards),
+                ..CarriedOver::default()
+            },
+            ..HomeSetup::first_month(1)
+        };
+        testkit::home_with(HomeData::builtin().unwrap(), setup, Some(test_pack()))
+    }
+
+    #[test]
+    fn the_first_month_begins_with_one_line() {
+        assert_eq!(
+            begins(&testkit::home()),
+            ["A new Month begins at the Table."]
+        );
+    }
+
+    #[test]
+    fn a_month_with_a_topic_left_begins_with_what_stayed() {
+        let sim = testkit::month_after(&won_month());
+        let card = &sim.setup().carried.cards[0];
+        let name = play_name(card, sim.pack());
+        assert_eq!(
+            begins(&sim),
+            [
+                "A new Month begins at the Table.",
+                "Findings you keep: Long Count",
+                "Uses that stand: Season Board",
+                &format!("Proved cards in the Library: {name}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_month_with_no_topic_left_begins_with_what_can_be_done_instead() {
+        let sim = month_with(&["PLA-2c", "PLA-2d"], &["PLA-2c.People", "PLA-2d.War"], &[]);
+        assert_eq!(
+            begins(&sim),
+            [
+                "A new Month begins at the Table.",
+                "Findings you keep: Long Count, Storm Salt",
+                "Uses that stand: Season Board, Salt-packed Seals",
+                "No topic is left to research, so there is no Weighing this Month.",
+                "Bench 2 mends the nets: 60 Aether for each round.",
+                "Press B, then click a free Plot, to place a Garden shelf: 90 Aether, Hearth +1.",
+                "From day 16, Bench 1 can take a science question.",
+            ]
+        );
+    }
+
+    #[test]
+    fn with_every_card_proved_the_month_begins_without_a_word_of_a_question() {
+        let pack = test_pack();
+        let cards: Vec<&str> = pack.pool().into_iter().map(|c| c.id.as_str()).collect();
+        let lines = begins(&month_with(&["PLA-2c", "PLA-2d"], &[], &cards));
+        assert!(lines.iter().any(|line| line.starts_with("Bench 2")));
+        assert!(lines.iter().all(|line| !line.contains("question")));
     }
 
     #[test]
@@ -4883,18 +5174,14 @@ mod tests {
 
     #[test]
     fn the_summary_lines_are_m14s_then_m16s_then_m18s() {
-        let (s, data, t) = (
-            won_month(),
-            HomeData::builtin().unwrap(),
-            HomeText::builtin().unwrap(),
-        );
-        let pack = test_pack();
+        let (sim, t) = (won_month(), HomeText::builtin().unwrap());
+        let s = summary_of(&sim);
         assert_eq!(
-            summary_text(&s, &data, Some(&pack), &t).lines,
+            summary_text(&s, &sim, &t).lines,
             [
-                summary_dialog_lines(&s, &data, &t),
-                summary_v3_lines(&s, Some(&pack), &t),
-                summary_more_lines(&s, &data, &t),
+                summary_dialog_lines(&s, sim.data(), &t),
+                summary_v3_lines(&s, Some(&test_pack()), &t),
+                summary_more_lines(&s, &sim, &t),
             ]
             .concat()
         );
@@ -4902,13 +5189,9 @@ mod tests {
 
     #[test]
     fn the_win_month_adds_v2s_remaining_lines() {
-        let (s, data, t) = (
-            won_month(),
-            HomeData::builtin().unwrap(),
-            HomeText::builtin().unwrap(),
-        );
+        let sim = won_month();
         assert_eq!(
-            summary_more_lines(&s, &data, &t),
+            summary_more_lines(&summary_of(&sim), &sim, &HomeText::builtin().unwrap()),
             [
                 "Dissents: Tidewardens 0, Ironcrown 1",
                 "Hands lost to the storm: 2",
@@ -4924,8 +5207,8 @@ mod tests {
 
     #[test]
     fn the_summary_card_has_its_title_tallis_and_two_buttons() {
-        let data = HomeData::builtin().unwrap();
-        let card = summary_text(&won_month(), &data, None, &HomeText::builtin().unwrap());
+        let sim = won_month();
+        let card = summary_text(&summary_of(&sim), &sim, &HomeText::builtin().unwrap());
         assert_eq!(card.title, "The Month closes");
         assert_eq!(
             card.tallis,
@@ -4940,8 +5223,8 @@ mod tests {
 
     #[test]
     fn a_month_with_no_question_has_no_sealed_line() {
-        let data = HomeData::builtin().unwrap();
-        let lines = summary_text(&lost_month(), &data, None, &HomeText::builtin().unwrap()).lines;
+        let sim = lost_month();
+        let lines = summary_text(&summary_of(&sim), &sim, &HomeText::builtin().unwrap()).lines;
         assert!(!lines.iter().any(|l| l.starts_with("Sealed")), "{lines:?}");
         assert!(
             lines
@@ -4953,13 +5236,9 @@ mod tests {
 
     #[test]
     fn a_month_without_a_weighing_reads_none_on_the_card() {
-        let data = HomeData::builtin().unwrap();
+        let sim = month_without_a_weighing();
         assert_eq!(
-            summary_more_lines(
-                &month_without_a_weighing(),
-                &data,
-                &HomeText::builtin().unwrap()
-            ),
+            summary_more_lines(&summary_of(&sim), &sim, &HomeText::builtin().unwrap()),
             [
                 "Dissents: Tidewardens 0, Ironcrown 0",
                 "Hands lost to the storm: 0",
@@ -5196,6 +5475,10 @@ mod tests {
             set_aside_line(Path::new("/d/save.bad.ron"), &text),
             "Your save could not be read and was kept as /d/save.bad.ron. A new Month has begun."
         );
+        assert_eq!(
+            text.line("save.past_days_unread"),
+            "The list of past days could not be read. It begins again today."
+        );
         for key in [
             "save.failed",
             "save.set_aside",
@@ -5285,7 +5568,7 @@ mod tests {
         });
         assert_eq!(
             words_of(&panel.rows[0], &weather).meta.as_deref(),
-            Some("Ask a question costs 180 Aether, once per save; it changes no measure.")
+            Some("Ask a question costs 180 Aether, once a Month; it changes no measure.")
         );
 
         let purse = sim.ledger().aether;

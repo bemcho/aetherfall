@@ -85,6 +85,7 @@ pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
 mod save_folder;
+mod save_on_disk;
 pub mod save_slot;
 mod saved_games;
 pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_offer};
@@ -138,6 +139,7 @@ mod row_conditions;
 mod tree_wall;
 pub(crate) mod trial_card;
 mod ui_toggle;
+mod unread_days;
 mod walkers;
 mod watch;
 

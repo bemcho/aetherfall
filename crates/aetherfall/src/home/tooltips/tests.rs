@@ -4,7 +4,7 @@ use af_home::{
     command::HomeAction,
     save::{save_text, write_save_text},
     sim::HomeSim,
-    testkit::act,
+    testkit::{act, act_accepted, home, month_after},
     time::dawn_of,
 };
 use bevy::{
@@ -28,6 +28,7 @@ use super::{
 use crate::{
     Action,
     home::{
+        StartCardPlaceholder,
         cards::{OpenTenderCard, card_homes::staged_at},
         covenant_scene::say_homes::staged_save,
         driver::HomeGame,
@@ -304,6 +305,30 @@ fn the_date_and_the_purse_have_words() {
     assert!(has_words::<PurseIncome>(&mut app));
     assert!(has_words::<PurseBenches>(&mut app));
     assert!(has_words::<PurseHeadroom>(&mut app));
+}
+
+/// The words of the start card of `sim`, which stands at its first dawn.
+fn start_card_says(app: &mut App, mut sim: HomeSim) -> String {
+    sim.step(&[]);
+    stand(app, sim);
+    let world = app.world_mut();
+    let mut cards = world.query_filtered::<&Tooltip, With<StartCardPlaceholder>>();
+    cards.single(world).expect("one start card").about.clone()
+}
+
+#[test]
+fn the_start_card_says_the_same_true_words_in_every_month() {
+    let scratch = Scratch::new("tooltips-start-card");
+    let (mut app, _) = table(&scratch);
+    let mut finished = staged_save("free_use_d46");
+    act_accepted(&mut finished, HomeAction::CloseMonth);
+
+    for month in [home(), month_after(&finished)] {
+        assert_eq!(
+            start_card_says(&mut app, month),
+            "A new Month is ready to start."
+        );
+    }
 }
 
 fn detail_of(app: &mut App, button: TimeButton) -> Option<String> {
