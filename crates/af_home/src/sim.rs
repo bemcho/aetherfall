@@ -1,7 +1,8 @@
 use crate::{
+    carried::CarriedOver,
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
     covenant::{self, UseButton},
-    data::HomeData,
+    data::{CalendarDate, HomeData},
     docket::{self, CovenantView, DocketDay},
     events,
     ids::BenchId,
@@ -10,6 +11,7 @@ use crate::{
     measures, question,
     save::{SAVE_FORMAT, SAVE_GAME, SaveFile},
     save_fit::{check_state, fit_to_rules},
+    schedule::Schedule,
     summary::{self, Aim, Summary},
     tender,
     time::{Day, DayPhase, HomeTick, day_of, phase_of, tick_of_day},
@@ -24,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
+    num::NonZeroU16,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -31,7 +34,23 @@ use std::{
 pub struct HomeSetup {
     pub age_seed: u64,
     pub fast_from_start: bool,
+    /// What the Month before handed on; left out of the file when that is nothing, as it is in
+    /// the files of builds from before there was a next Month.
+    #[serde(default, skip_serializing_if = "CarriedOver::is_nothing")]
+    pub carried: CarriedOver,
 }
+
+impl HomeSetup {
+    /// A home that has played no Month yet.
+    pub const fn first_month(age_seed: u64) -> Self {
+        Self {
+            age_seed,
+            fast_from_start: false,
+            carried: CarriedOver::NOTHING,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct HomeSetupError {
     pub message: String,
@@ -63,7 +82,7 @@ fn check_pack(
     })
 }
 
-/// Every discovery of the tree as a new Month holds it: the held rows are free (V2 L1668).
+/// Every discovery of the tree as a first Month holds it: the held rows are free (V2 L1668).
 pub(crate) fn starting_discoveries(data: &HomeData) -> BTreeMap<String, DiscoveryState> {
     let state_of = |entry: &TreeEntry| match entry.kind {
         DiscoveryKind::Held => DiscoveryState::Free,
@@ -81,6 +100,9 @@ pub struct HomeSim {
     state: HomeState,
     events: Vec<HomeEvent>,
     pack: Option<SlicePack>,
+    /// The cards of `pack` that no earlier Month has proved: a question is asked of these.
+    unproved_cards: Option<SlicePack>,
+    schedule: Schedule,
 }
 impl HomeSim {
     pub fn new(
@@ -88,13 +110,15 @@ impl HomeSim {
         setup: &HomeSetup,
         pack: Option<SlicePack>,
     ) -> Result<Self, HomeSetupError> {
-        let measures = data.start.measures();
+        let carried = &setup.carried;
+        carried.check(&data, pack.as_ref())?;
+        let measures = carried.start_measures(&data);
         let ledger = Ledger {
             day: 1,
-            fast_unlocked: setup.fast_from_start,
+            fast_unlocked: setup.fast_from_start || carried.fast_unlocked,
             prompts: vec![],
             aether: af_sim::fixed::aether(data.start.aether.into()),
-            discoveries: starting_discoveries(&data),
+            discoveries: carried.discoveries(&data),
             benches: [0, 1].map(|id| Bench {
                 id: BenchId(id),
                 project: None,
@@ -113,8 +137,8 @@ impl HomeSim {
             weighing: None,
             weighing_starts: 0,
             covenant: None,
-            built: vec![],
-            marks: Default::default(),
+            built: carried.built_uses(),
+            marks: carried.marks.clone(),
             echo: Default::default(),
             dissents: Default::default(),
             notes: Default::default(),
@@ -146,9 +170,11 @@ impl HomeSim {
         let refused = |message| HomeSetupError { message };
         save.check_loadable().map_err(refused)?;
         check_pack(save.state.ledger.pack.as_ref(), pack.as_ref())?;
+        save.setup.carried.check(&data, pack.as_ref())?;
         check_state(&save.state, &data).map_err(refused)?;
         let state = if save.made_with_other_rules(&data) {
-            fit_to_rules(save.state, &data).map_err(refused)?
+            let schedule = Schedule::of_month(&save.setup, &data);
+            fit_to_rules(save.state, &data, &schedule).map_err(refused)?
         } else {
             save.state
         };
@@ -173,13 +199,22 @@ impl HomeSim {
         state: HomeState,
         pack: Option<SlicePack>,
     ) -> Self {
+        let unproved_cards = pack.as_ref().map(|pack| setup.carried.unproved_cards(pack));
+        let schedule = Schedule::of_month(&setup, &data);
         Self {
             data,
             setup,
             state,
             events: vec![],
             pack,
+            unproved_cards,
+            schedule,
         }
+    }
+
+    /// What this Month hands on to the next; `None` until "Close the Month" is pressed (H8).
+    pub fn carried_over(&self) -> Option<CarriedOver> {
+        CarriedOver::from_closed(&self.state, &self.setup, &self.data)
     }
 
     pub fn step(&mut self, commands: &[HomeCommand]) {
@@ -196,7 +231,7 @@ impl HomeSim {
                 &mut self.state,
                 &self.data,
                 &mut self.events,
-                self.pack.as_ref(),
+                self.unproved_cards.as_ref(),
             );
             jobs::complete_at_dusk(&mut self.state, &self.data, &mut self.events);
         }
@@ -297,7 +332,12 @@ impl HomeSim {
         // Dawn item 2 (HA 3.15): the events go before the Echo, which comes last.
         events::pending_at_dawn(&mut self.state, &self.data, &mut self.events);
         events::benches_back_at_dawn(&mut self.state, &mut self.events);
-        events::open_at_dawn(&mut self.state, &self.data, &mut self.events);
+        events::open_at_dawn(
+            &mut self.state,
+            &self.data,
+            &mut self.events,
+            &self.schedule,
+        );
         covenant::echo_at_dawn(&mut self.state, &self.data, &mut self.events);
         jobs::fixed_jobs_at_dawn(&mut self.state, &self.data, &mut self.events);
         question::default_pick_at_dawn(&mut self.state, &mut self.events);
@@ -306,7 +346,7 @@ impl HomeSim {
             &mut self.state,
             &self.data,
             &mut self.events,
-            self.pack.as_ref(),
+            self.unproved_cards.as_ref(),
         );
         crate::shelf::appear_at_dawn(&mut self.state, &self.data, &mut self.events);
         tender::keepers_at_dawn(&mut self.state, &self.data, &mut self.events);
@@ -318,7 +358,7 @@ impl HomeSim {
         covenant::close_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
-        jobs::offers(&self.state, &self.data, self.pack.as_ref(), bench)
+        jobs::offers(&self.state, &self.data, self.unproved_cards.as_ref(), bench)
     }
     /// The Aether that `Assign` takes from the purse for `choice` now, every discount off; 0 for
     /// a job that is free or paid for already. The one price a screen shows.
@@ -374,9 +414,13 @@ impl HomeSim {
                 crate::shelf::check_place(&self.state, &self.data, *plot)
             }
             HomeAction::Stop { bench } => jobs::check_stop(&self.state, &self.data, *bench),
-            HomeAction::Assign { bench, job } => {
-                jobs::check_assign(&self.state, &self.data, self.pack.as_ref(), *bench, job)
-            }
+            HomeAction::Assign { bench, job } => jobs::check_assign(
+                &self.state,
+                &self.data,
+                self.unproved_cards.as_ref(),
+                *bench,
+                job,
+            ),
             HomeAction::FileTender { area } => tender::check_file(&self.state, &self.data, *area),
             HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
             HomeAction::GoToWeighing => Err(HomeRefusal::NotCalled),
@@ -463,8 +507,23 @@ impl HomeSim {
     pub fn pack(&self) -> Option<&SlicePack> {
         self.pack.as_ref()
     }
+    /// The cards of the pack that no earlier Month has proved, from which a question draws.
+    pub fn unproved_cards(&self) -> Option<&SlicePack> {
+        self.unproved_cards.as_ref()
+    }
     pub fn setup(&self) -> &HomeSetup {
         &self.setup
+    }
+    /// The days this Month has its events on.
+    pub fn schedule(&self) -> &Schedule {
+        &self.schedule
+    }
+    /// The number of this Month, counted from the first one played.
+    pub fn month(&self) -> NonZeroU16 {
+        self.setup.carried.month
+    }
+    pub fn date_of(&self, day: Day) -> CalendarDate {
+        self.data.date_of(self.month(), day)
     }
     pub fn events(&self) -> &[HomeEvent] {
         &self.events
@@ -499,8 +558,8 @@ mod tests {
         HomeSim::new(
             HomeData::builtin().unwrap(),
             &HomeSetup {
-                age_seed: 1,
                 fast_from_start,
+                ..HomeSetup::first_month(1)
             },
             None,
         )

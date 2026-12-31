@@ -10,6 +10,7 @@ use crate::{
     ids::{BenchId, PlotId},
     ledger::{DiscoveryState, HomeState, Job, Ledger, Tender},
     measures::Cause,
+    schedule::Schedule,
     sim::starting_discoveries,
     time::dawn_of,
 };
@@ -45,14 +46,18 @@ fn check_the_tick_is_of_its_day(state: &HomeState) -> Result<(), String> {
     Ok(())
 }
 
-/// A checked `state` as it goes on under `data`: unchanged, but for the discoveries its own rules
+/// A checked `state` as it goes on under `data`, whose `schedule` its Month has: unchanged, but for the discoveries its own rules
 /// did not have yet, which start as they do in a new Month.
 ///
 /// # Errors
 /// The first thing in `state` that `data` does not fit.
-pub(crate) fn fit_to_rules(mut state: HomeState, data: &HomeData) -> Result<HomeState, String> {
+pub(crate) fn fit_to_rules(
+    mut state: HomeState,
+    data: &HomeData,
+    schedule: &Schedule,
+) -> Result<HomeState, String> {
     if clock_runs_on(&state.ledger) {
-        check_course(&state.ledger, data)?;
+        check_course(&state.ledger, data, schedule)?;
     }
     for (id, start) in starting_discoveries(data) {
         state.ledger.discoveries.entry(id).or_insert(start);
@@ -282,9 +287,9 @@ fn clock_runs_on(ledger: &Ledger) -> bool {
 
 /// The Month can be played on to its close. `ledger.day` is the last day begun, so the next dawn
 /// is the day after it.
-fn check_course(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    check_open_cards_are_todays(ledger, data)?;
-    check_no_event_comes_again(ledger, data)?;
+fn check_course(ledger: &Ledger, data: &HomeData, schedule: &Schedule) -> Result<(), String> {
+    check_open_cards_are_todays(ledger, schedule)?;
+    check_no_event_comes_again(ledger, schedule)?;
     check_research(ledger, data)?;
     check_the_weighing_is_to_come(ledger, data)
 }
@@ -302,23 +307,26 @@ fn check_the_close_is_to_come(ledger: &Ledger, data: &HomeData) -> Result<(), St
 
 /// The rules put each effect of an event after the event's own day. On another day an answer
 /// could wait for a dawn already past, and a card moved to a later day would open twice.
-fn check_open_cards_are_todays(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    let mut cards = open_cards(ledger).filter_map(|id| events::event(data, id));
-    match cards.find(|event| event.day != ledger.day) {
-        Some(event) => Err(format!(
-            "the save has event {} open on day {}, and this game holds it on day {}",
-            event.id, ledger.day, event.day
-        )),
-        None => Ok(()),
+fn check_open_cards_are_todays(ledger: &Ledger, schedule: &Schedule) -> Result<(), String> {
+    let today = ledger.day;
+    for id in open_cards(ledger) {
+        let held = match schedule.day_of(id) {
+            Some(day) if day == today => continue,
+            Some(day) => format!("holds it on day {day}"),
+            None => "does not hold it this Month".to_owned(),
+        };
+        return Err(format!(
+            "the save has event {id} open on day {today}, and this game {held}"
+        ));
     }
+    Ok(())
 }
 
-fn check_no_event_comes_again(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    let mut answered = answered_events(ledger).filter_map(|id| events::event(data, id));
-    match answered.find(|event| event.day > ledger.day) {
-        Some(event) => Err(format!(
-            "the save has answered event {}, and this game holds it again on day {}",
-            event.id, event.day
+fn check_no_event_comes_again(ledger: &Ledger, schedule: &Schedule) -> Result<(), String> {
+    let mut answered = answered_events(ledger).filter_map(|id| Some((id, schedule.day_of(id)?)));
+    match answered.find(|(_, day)| *day > ledger.day) {
+        Some((id, day)) => Err(format!(
+            "the save has answered event {id}, and this game holds it again on day {day}"
         )),
         None => Ok(()),
     }
@@ -553,7 +561,7 @@ mod tests {
             .collect()
     }
 
-    /// The golden Months name all there is to name: they take every choice of every event, file each
+    /// The golden Months name all there is to name: they take every choice of their events, file each
     /// area, build and ready uses, place shelves and ask a question.
     #[test]
     fn no_state_of_a_golden_month_is_refused() {

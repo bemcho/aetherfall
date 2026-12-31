@@ -76,8 +76,8 @@ impl Script {
 
     /// Runs to the card of event `id` and takes `choice` on it.
     pub fn answer(&mut self, id: &str, choice: &str, pick: Pick) {
-        let event = events::event(self.sim.data(), id);
-        let day = event.unwrap_or_else(|| panic!("no event {id:?}")).day;
+        let day = self.sim.schedule().day_of(id);
+        let day = day.unwrap_or_else(|| panic!("no event {id:?} this Month"));
         self.run_to(dawn_of(day) + 1);
         let (bench, project) = match pick {
             Pick::Nothing => (None, None),

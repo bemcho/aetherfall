@@ -16,10 +16,7 @@ use af_sim::ids::Faction;
 
 /// Day 16 on the test pack and seed 1, after a Tidewarden Say for `area`: Bench 1 is free.
 fn day16(area: Area) -> HomeSim {
-    let setup = HomeSetup {
-        age_seed: 1,
-        fast_from_start: false,
-    };
+    let setup = HomeSetup::first_month(1);
     let mut sim = home_with(HomeData::builtin().unwrap(), setup, Some(test_pack()));
     to_covenant(&mut sim, area, carried(Faction::Tidewardens));
     sim

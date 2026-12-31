@@ -200,10 +200,7 @@ mod tests {
         HomeLog::new(
             HomeData::builtin().unwrap().hash(),
             None,
-            HomeSetup {
-                age_seed: 1,
-                fast_from_start: false,
-            },
+            HomeSetup::first_month(1),
         )
     }
     fn dismiss(tick: HomeTick, p: Prompt) -> HomeCommand {

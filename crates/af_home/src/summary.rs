@@ -142,7 +142,7 @@ fn aim_result(aim: Aim, value: i64, target: i64) -> AimResult {
 }
 
 /// The picked card of a proved question.
-fn sealed_card(ledger: &Ledger) -> Option<String> {
+pub(crate) fn sealed_card(ledger: &Ledger) -> Option<String> {
     let question = ledger.question.as_ref()?;
     question.pick.clone().filter(|_| question.proved)
 }
@@ -286,10 +286,7 @@ mod tests {
 
     /// Day 16 of a Month on the test pack, with a weather question just funded.
     fn month_with_a_funded_question() -> HomeSim {
-        let setup = HomeSetup {
-            age_seed: 7,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(7);
         let mut sim = home_with(HomeData::builtin().unwrap(), setup, Some(test_pack()));
         let won = report(
             Some(Faction::Tidewardens),

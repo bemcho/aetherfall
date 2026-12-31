@@ -25,10 +25,7 @@ fn home_clock_days_log() -> HomeLog {
     let mut log = HomeLog::new(
         HomeData::builtin().unwrap().hash(),
         None,
-        HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        },
+        HomeSetup::first_month(1),
     );
     log.push(HomeCommand {
         tick: 1,
@@ -328,10 +325,7 @@ impl Recorder {
     }
     fn on(pack: Option<SlicePack>) -> Self {
         let data = HomeData::builtin().unwrap();
-        let setup = HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(1);
         let pack_hash = pack.as_ref().map(|pack| pack.pack.content_hash.clone());
         let log = HomeLog::new(data.hash(), pack_hash, setup);
         let sim = HomeSim::new(data, &log.setup, pack).unwrap();
