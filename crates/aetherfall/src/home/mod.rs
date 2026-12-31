@@ -118,6 +118,7 @@ mod hud_model;
 mod input;
 mod kite;
 mod library;
+mod month_words;
 pub(crate) mod nature;
 #[allow(
     dead_code,
@@ -126,6 +127,7 @@ pub(crate) mod nature;
 mod news;
 mod news_fetch;
 mod news_panel;
+mod next_step_words;
 
 #[cfg(test)]
 pub(crate) use news_panel::TestNewsCache;
