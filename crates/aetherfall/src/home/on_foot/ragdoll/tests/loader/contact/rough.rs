@@ -4,7 +4,9 @@
 //! prints the stone ahead and what refused.
 use super::*;
 use crate::home::on_foot::{
+    city_doors,
     climb::{ClimbRefusal, take_refusals},
+    fixtures::MovingSolids,
     ground::{CityPins, Ground},
     walker::{ANY_VELOCITY, direction_of},
 };
@@ -243,7 +245,6 @@ fn the_raised_door_waits_while_the_walker_hangs_at_its_sill() {
 }
 
 fn check_raised_door(pull_s: f32) {
-    use crate::home::on_foot::{city_doors, fixtures::MovingSolids};
     let rules = WalkRules::trial();
     for source in [Source::Tidewarden, Source::Missing] {
         let (app, _file) = loaded(source);
@@ -252,16 +253,8 @@ fn check_raised_door(pull_s: f32) {
         let stone = installed_stone(SILL);
         let feet = feet_under(&stone, SILL, &rules);
         for rate in [20_u16, 60, 144] {
-            let mut world = city_doors::tests::installed("detail", ROOT);
+            let mut world = door_world(ready, feet, EAST);
             assert!(!world.resource::<city_doors::CityDoors>().is_open(16));
-            let mut walk = OnFoot::at(feet, Vec2::ZERO);
-            walk.walker = Walker {
-                feet,
-                facing: EAST,
-                ..ready
-            };
-            walk.active = true;
-            world.insert_resource(walk);
             let dt = 1. / f32::from(rate);
             let tick = |s: f32| (s * f32::from(rate)).round() as u32;
             let pull = tick(pull_s);
@@ -272,8 +265,8 @@ fn check_raised_door(pull_s: f32) {
             take_refusals();
             for frame in 0..tick(pull_s + 3.75) {
                 city_doors::tests::advance(&mut world, dt);
-                let mut w = world.resource::<OnFoot>().walker;
                 if frame == pull {
+                    let w = world.resource::<OnFoot>().walker;
                     assert!(crate::home::on_foot::hanging(world.resource::<OnFoot>()));
                     assert!(
                         world.resource::<city_doors::CityDoors>().is_open(16),
@@ -289,13 +282,7 @@ fn check_raised_door(pull_s: f32) {
                     right: -f32::from((step..enter).contains(&frame)),
                     ..default()
                 };
-                let solid = world.resource::<MovingSolids>().around(w.feet, &stone);
-                w.follow_keys(keys, EAST, &solid, &rules);
-                let way = w.pace(keys, EAST, ANY_VELOCITY, &rules, dt);
-                w.step(&solid, way, &rules, dt);
-                w.settle(dt);
-                world.resource_mut::<OnFoot>().walker = w;
-                world.resource_mut::<MovingSolids>().settle();
+                let w = among_doors(&mut world, &stone, keys, EAST, dt);
                 held += u32::from(crate::home::on_foot::hanging(world.resource::<OnFoot>()));
                 if frame == step - 1 {
                     let notes = take_refusals();
@@ -316,6 +303,85 @@ fn check_raised_door(pull_s: f32) {
                 inside.x > -94. && inside.y > rest.unwrap().y,
                 "{source:?} at {rate} Hz, sill {rest:?}, next step {inside:?}"
             );
+        }
+    }
+}
+
+fn door_world(ready: Walker, feet: Vec3, facing: f32) -> World {
+    let mut world = city_doors::tests::installed("detail", ROOT);
+    let mut walk = OnFoot::at(feet, Vec2::ZERO);
+    walk.walker = Walker {
+        feet,
+        facing,
+        ..ready
+    };
+    walk.active = true;
+    world.insert_resource(walk);
+    world
+}
+
+fn among_doors(world: &mut World, stone: &Stone, keys: Steering, yaw: f32, dt: f32) -> Walker {
+    let walk = world.resource::<OnFoot>();
+    let rules = walk.rules;
+    let mut w = walk.walker;
+    let solid = world.resource::<MovingSolids>().around(w.feet, stone);
+    w.follow_keys(keys, yaw, &solid, &rules);
+    let way = w.pace(keys, yaw, ANY_VELOCITY, &rules, dt);
+    w.step(&solid, way, &rules, dt);
+    w.settle(dt);
+    world.resource_mut::<OnFoot>().walker = w;
+    world.resource_mut::<MovingSolids>().settle();
+    w
+}
+
+/// At 60 and 144 Hz the original R25 apron caught the returning walker
+/// at south 210.30. Entry alone, or checking only at 20 Hz, missed it.
+#[test]
+#[ignore = "opens the installed city, door 001 and the surveyor"]
+fn stair_pavilion_walk_from_the_stair_and_back() {
+    let (app, _file) = loaded(Source::Tidewarden);
+    let ready = app.world().resource::<OnFoot>().walker;
+    let outside = Vec3::new(70.9, ROOT + 11.55, 210.5137);
+    let stone = installed_stone(outside);
+    let feet = feet_under(&stone, outside, &WalkRules::trial());
+    for hz in [20_u16, 60, 144] {
+        let dt = 1. / f32::from(hz);
+        let mut world = door_world(ready, feet, 0.);
+        for inbound in [true, false] {
+            let yaw = if inbound { 0. } else { std::f32::consts::PI };
+            let mut arrived = false;
+            let mut lowest = f32::INFINITY;
+            for frame in 0..4 * hz {
+                city_doors::tests::advance(&mut world, dt);
+                let keys = Steering {
+                    forward: f32::from(frame >= hz && !arrived),
+                    ..default()
+                };
+                let w = among_doors(&mut world, &stone, keys, yaw, dt);
+                assert!(!matches!(w.posture, Posture::InTheAir(_)), "{w:?}");
+                if (209.35..210.8).contains(&w.feet.z) && frame >= hz {
+                    lowest = lowest.min(w.feet.y);
+                }
+                arrived |= if inbound {
+                    w.feet.z <= 205.15
+                } else {
+                    w.feet.z >= 210.52
+                };
+                if arrived && w.velocity_m_s == Vec2::ZERO {
+                    break;
+                }
+            }
+            let w = world.resource::<OnFoot>().walker;
+            println!(
+                "Door 001 at {hz} Hz, inbound {inbound}, feet {:?}, minimum {lowest}",
+                w.feet
+            );
+            assert!(
+                arrived && lowest.is_finite() && lowest >= ROOT + 10.9,
+                "door 001 at {hz} Hz, inbound {inbound}, {w:?}"
+            );
+            assert_eq!(w.posture, Posture::Standing);
+            assert!(world.resource::<city_doors::CityDoors>().is_open(1));
         }
     }
 }
