@@ -354,6 +354,9 @@ fn the_surveyor_walks_through_where_the_lantern_railings_stood() {
     }
 }
 
+/// Where the hands catch the edge over the bed and do not pull up from a walk. A run gets over.
+const HANGS_AT_THE_BED: [f32; 2] = [-16.5, 22.5];
+
 /// 4.4 real metres north of the lanterns the paving ends over a planted bed.
 #[test]
 #[ignore = "opens the private R26 cells and the surveyor"]
@@ -374,12 +377,13 @@ fn space_takes_the_surveyor_back_up_from_the_bed_by_the_lanterns() {
                 walker.step(stone, way, &rules, FRAME_S);
                 walker.settle(FRAME_S);
             }
-            println!(
-                "BED {east} {keys:?}: south {:.2}, {:+.2} m, {:?}",
-                walker.feet.z,
-                rules.scale.real(walker.feet.y - start.feet.y),
-                walker.posture
-            );
+            let place = format!("{east} {keys:?}: {:?} at {}", walker.posture, walker.feet);
+            if HANGS_AT_THE_BED.contains(&east) && matches!(keys, Keys::SpaceWhileWalking) {
+                assert!(matches!(walker.posture, Posture::Climbing(_)), "{place}");
+            } else {
+                assert_eq!(walker.posture, Posture::Standing, "{place}");
+                assert!(walker.feet.z > 262., "{place}");
+            }
         }
     }
 }
