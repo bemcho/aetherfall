@@ -592,12 +592,34 @@ mod tests {
         assert!(!matches!(hint, NextStep::PutToWork { .. }), "{hint:?}");
     }
 
-    #[test]
-    fn a_stopped_research_shuts_the_question_out_by_the_days_it_still_needs() {
-        let ask = |sim: &HomeSim| match next_step(sim) {
+    fn is_sent_to_ask(sim: &HomeSim) -> bool {
+        match next_step(sim) {
             NextStep::PutToWork { work, .. } => work.job.kind() == JobKind::AskQuestion,
             other => panic!("{other:?}"),
-        };
+        }
+    }
+
+    #[test]
+    fn a_question_with_no_day_left_to_do_still_needs_a_dusk_on_its_bench() {
+        let mut sim = question_beside_storm_salt_at(21);
+        for (job, until) in [(research("PLA-2d"), 28), (ask_about_weather(), 33)] {
+            act_accepted(&mut sim, assign(BENCH_1, job));
+            run_quietly_to_tick(&mut sim, dawn_of(until) + 1);
+            act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
+        }
+        // Storm Salt has 1 day left. An event gave the question its last ones.
+        let question = sim.ledger().question.as_ref().unwrap().project;
+        let projects = &mut sim.state_mut().ledger.projects;
+        let question = projects.get_mut(&question).unwrap();
+        question.done = question.needed;
+        run_quietly_to_tick(&mut sim, dawn_of(44) + 1);
+        assert!(!is_sent_to_ask(&sim));
+        run_quietly_to_tick(&mut sim, dawn_of(45) + 1);
+        assert!(is_sent_to_ask(&sim));
+    }
+
+    #[test]
+    fn a_stopped_research_shuts_the_question_out_by_the_days_it_still_needs() {
         for (days_done, asks) in [(5, false), (4, true)] {
             let mut sim = question_beside_storm_salt_at(21);
             act_accepted(&mut sim, assign(BENCH_1, research("PLA-2d")));
@@ -605,7 +627,7 @@ mod tests {
             act_accepted(&mut sim, HomeAction::Stop { bench: BENCH_1 });
             run_quietly_to_tick(&mut sim, dawn_of(35) + 1);
             // With 3 days left Storm Salt ends on day 37, with 4 on day 38.
-            assert_eq!(ask(&sim), asks, "{days_done} days done");
+            assert_eq!(is_sent_to_ask(&sim), asks, "{days_done} days done");
         }
     }
 
