@@ -9,7 +9,7 @@ use bevy::{
     render::render_resource::TextureDimension,
 };
 
-use super::{GARDENS_SOURCE, SOURCE, StartupGraphics};
+use super::{GARDENS_SOURCE, GREENHOUSE_SOURCE, SOURCE, StartupGraphics};
 
 /// The 4 GB profile also packs the assets inside city modules. Shared maps
 /// already have a separate pre-load pass before any module is requested.
@@ -18,6 +18,11 @@ fn compact_city_asset(graphics: StartupGraphics, path: &AssetPath) -> bool {
         && path.source().as_str() == Some(SOURCE)
         && path.path().starts_with("modules/detail")
         && path.label().is_some()
+}
+
+/// The greenhouse streams separately from the city's shared map register.
+fn greenhouse_map(path: &AssetPath) -> bool {
+    path.source().as_str() == Some(GREENHOUSE_SOURCE) && path.path().starts_with("maps")
 }
 
 /// Garden GLBs load their maps as dependencies, without the city's pre-load pass.
@@ -49,13 +54,13 @@ pub(super) fn limit_garden_images(
 pub(super) fn add_city_packing(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        (limit_embedded_images, pack_city_meshes, walk::limit_images)
+        (limit_streamed_images, pack_city_meshes, walk::limit_images)
             .after(bevy::asset::AssetTrackingSystems)
             .run_if(resource_equals(StartupGraphics::Minimum)),
     );
 }
 
-fn limit_embedded_images(
+fn limit_streamed_images(
     graphics: Res<StartupGraphics>,
     mut events: MessageReader<AssetEvent<Image>>,
     server: Res<AssetServer>,
@@ -67,7 +72,7 @@ fn limit_embedded_images(
     for event in events.read() {
         if let AssetEvent::LoadedWithDependencies { id } = *event
             && let Some(path) = server.get_path(id)
-            && compact_city_asset(*graphics, &path)
+            && (compact_city_asset(*graphics, &path) || greenhouse_map(&path))
             && let Some(image) = images.get_mut_untracked(id)
             && let Some(saved) = drop_large_mips(image, edge)
         {
@@ -212,6 +217,19 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn greenhouse_maps_exclude_other_sources_and_the_model_itself() {
+        assert!(greenhouse_map(&AssetPath::from(
+            "greenhouse://maps/stair-post-normal.ktx2"
+        )));
+        assert!(!greenhouse_map(&AssetPath::from(
+            "greenhouse://level-1.glb"
+        )));
+        assert!(!greenhouse_map(&AssetPath::from(
+            "gardens://maps/stair-post-normal.ktx2"
+        )));
     }
 
     #[test]
