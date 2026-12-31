@@ -2263,16 +2263,16 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r25.name, "2c4e6706-r25-ktx2")
         self.assertIs(release.COMPRESSED[r25.name], r25)
         self.assertEqual(r25.pins, dict(r24.pins) | {
-            release.PLACEMENT: "6152b61b00a57e7af7f823e51e4e11aa29904c74db206ffe4ce7a02b417686f7",
+            release.PLACEMENT: "ea6799e45d95f65267c38104866a7884a477089bf417dc496bfb5b31290af271",
         })
         self.assertEqual(r25.canal, dict(r24.canal) | {
             "island": "a12ee5a70fcd122d18aa8415b71347b2a3411144295ef533133bfe497ff35b78",
         })
-        own = {"register": "5f1b531d8df7de0205a5aefc4e4b438c089a35bddd0f5ebbe9251fa1e758104b",
-               "register_size": 170819,
+        own = {"register": "a05210159bfe01b1f5542bc2cf0b161081c0e23763e6752d08b7ce47da6bc8ad",
+               "register_size": 170818,
                "table": "370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
-               "distance_bounds": "bd20d9ed54b26a374e3e5429734a70f1e040197e3903f9c656bcd60bfa381098",
-               "sums": "7b5016764cbb014159c508765eadc940de01aa4ff287b778f31b30d56a8d0e6c"}
+               "distance_bounds": "bcec2b518db22c4ced87287647ad3e7bde44a581a6abbdcb2e48a2a33f254d44",
+               "sums": "d8e1425c49432f1e65578dffc24d2244848757ce2871cdbd687c95562fe6f35a"}
         for field, pin in own.items():
             with self.subTest(field=field):
                 self.assertEqual(getattr(r25, field), pin)
@@ -6228,9 +6228,9 @@ class InstalledR25Ktx2(SealedCompressedRelease, unittest.TestCase):
 
     def test_the_gardens_greenhouse_and_walking_ground_match_the_open_entrances(self):
         for folder, expected in (
-            ("gardens", "152382a2271a17405c4cac5c9cac800bbf41fa32f0179a3a7e1b9a668c8cace1"),
-            ("greenhouse", "4d9e9a91077e4ec4acec7e53f588b8b4ed3ef6b30369d59923d90f43fd4aaf5b"),
-            ("walk", "b695530a756677d2f079984e6b66d2870e6e8671112a57d0adf526f9f5e3ed16"),
+            ("gardens", "0579b53abf5976fe3d4803ce011f8212da9910010d3e49b61064d2365e75bbb2"),
+            ("greenhouse", "8edd440dd19e0175e1f121627ed5784e35cf334844961d7a2c650625508ef8ce"),
+            ("walk", "d2543ca2402210f64b87cce7476510bc70bae845261d7b13311f434da47f5195"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()
