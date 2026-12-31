@@ -847,7 +847,7 @@ mod tests {
     fn ways_with_benches(is_missing: impl Fn(Cell) -> bool) -> Streets {
         let (grid, origin) = square_map(is_missing);
         let lanes = proven_lanes(&grid, origin, &ways_of(&square_runs(), HALF_WIDTH_M)).unwrap();
-        with_places(&grid, origin, lanes, &room(), &Benches::shipped()).unwrap()
+        with_places(&grid, origin, lanes, &room(), &Benches::to_visit()).unwrap()
     }
 
     /// The places to wait in, without those before the benches.
@@ -868,7 +868,7 @@ mod tests {
     fn there_is_a_way_to_every_shipped_bench_clear_of_all_who_wait() {
         let streets = ways_with_benches(|_| false);
         let room = room();
-        let shipped = Benches::shipped();
+        let shipped = Benches::to_visit();
         let benches = benches_of(&streets);
         assert_eq!(benches.len(), shipped.all.len());
         let waiting = waits_of(&streets);
@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn a_bench_before_uneven_ground_is_left_out_as_not_level() {
-        let shipped = Benches::shipped();
+        let shipped = Benches::to_visit();
         let under_it = shipped.stand_at(shipped.all[0]).map(|m| m.floor() as i32);
         let step_m = room().level_m + 0.01;
         let (grid, origin) = square_map_of(|cell| {
@@ -949,7 +949,7 @@ mod tests {
 
     #[test]
     fn a_bench_with_a_hole_on_the_way_to_it_is_left_out() {
-        let shipped = Benches::shipped();
+        let shipped = Benches::to_visit();
         let first = shipped.stand_at(shipped.all[0]);
         let ways = ways_with_benches(|_| false);
         let ways = benches_of(&ways);
@@ -969,7 +969,7 @@ mod tests {
 
     #[test]
     fn a_bench_without_ground_before_it_is_left_out_and_the_others_stay() {
-        let shipped = Benches::shipped();
+        let shipped = Benches::to_visit();
         let at = shipped.stand_at(shipped.all[0]);
         let under_it = at.map(|m| m.floor() as i32);
 
@@ -985,7 +985,7 @@ mod tests {
         // One bench on the only place where a party can wait at the head of the stair.
         let is_missing = |[x, z]: Cell| z > 270 && (x == -6 || x == 12);
         let (grid, origin) = square_map(is_missing);
-        let mut benches = Benches::shipped();
+        let mut benches = Benches::to_visit();
         benches.all.truncate(1);
         let to_the_place = benches.stand_at(benches.all[0]);
         let past = [3.0, 295.0 + room().row_m];

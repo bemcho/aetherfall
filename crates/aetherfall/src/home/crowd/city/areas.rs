@@ -428,10 +428,13 @@ mod tests {
     }
 
     #[test]
-    fn every_shipped_bench_belongs_to_the_square() {
+    fn people_set_out_for_the_benches_of_the_square_alone_and_wait_on_those_elsewhere() {
         let (areas, benches) = (shipped(), Benches::shipped());
-        assert_eq!(benches_of(0, &areas, &benches).all, benches.all);
-        assert!((1..areas.len()).all(|index| benches_of(index, &areas, &benches).all.is_empty()));
+        assert_eq!(benches_of(0, &areas, &benches).all, Benches::to_visit().all);
+        for index in 1..areas.len() {
+            let own = benches_of(index, &areas, &benches).all;
+            assert!(own.iter().all(|bench| bench.to_wait_on), "{own:?}");
+        }
     }
 
     #[test]

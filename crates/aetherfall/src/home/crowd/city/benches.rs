@@ -19,6 +19,9 @@ pub(super) struct Bench {
     pub at: Point,
     /// The way a seated person looks, one long.
     pub looks: Point,
+    /// Nobody sets out for it: it is for those who wait long for a free way.
+    #[serde(default)]
+    pub to_wait_on: bool,
 }
 
 impl Bench {
@@ -98,6 +101,14 @@ impl Benches {
         Self::parse(BENCHES_RON)
             .unwrap_or_else(|error| panic!("benches.ron: {error}"))
             .in_city(CityScale::shipped())
+    }
+
+    /// The shipped benches that people set out for.
+    #[cfg(test)]
+    pub fn to_visit() -> Self {
+        let mut benches = Self::shipped();
+        benches.all.retain(|bench| !bench.to_wait_on);
+        benches
     }
 
     fn in_city(self, scale: CityScale) -> Self {

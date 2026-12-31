@@ -117,10 +117,8 @@ impl Planner<'_> {
         if !self.band.fits(self.town.streets.stops[from]) {
             return;
         }
-        let all_others = (0..self.town.streets.stops.len()).filter(|&stop| stop != to);
-        let taken: BTreeSet<usize> = all_others.collect();
         let number = u64::from(seen.is_turned_round);
-        let Some(trip) = self.plan(number, 0, from, 0.0, &taken, None) else {
+        let Some(trip) = self.plan(number, 0, from, 0.0, Goal::Only(to), None) else {
             return;
         };
         let outing = Outing {

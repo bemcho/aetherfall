@@ -298,7 +298,13 @@ impl Taken<'_> {
             return Err(BenchRefusal::NotLevel);
         }
         self.spots.push(spot);
-        Ok(stop(node, StopKind::Bench(benches.seat_of(bench)), berth))
+        let seat = benches.seat_of(bench);
+        let kind = if bench.to_wait_on {
+            StopKind::BenchToWaitOn(seat)
+        } else {
+            StopKind::Bench(seat)
+        };
+        Ok(stop(node, kind, berth))
     }
 
     /// The shortest way in to a bench's place `at`, with the node it is reached from. People turn

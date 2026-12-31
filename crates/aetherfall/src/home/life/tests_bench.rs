@@ -220,14 +220,13 @@ fn who_finds_no_free_way_sits_on_by_whole_pieces_until_one_is_free() {
     let Some(table) = city_table() else {
         return;
     };
-    let (mut life, residents) = life_with_many_visits(&table);
-    let most_pieces = residents.benches.most_pieces;
+    let (mut life, _) = life_with_many_visits(&table);
     let index = first_to_sit(&mut life);
     let trip = &mut life.first_mut().parties[index].trip;
 
     for _ in 0..WAITS_ON_FOR_PIECES {
         let before_s = trip.over_s();
-        trip.stay_on(WAIT_S, most_pieces);
+        trip.stay_on(WAIT_S);
         assert_eq!(trip.activity, Activity::Sit);
         assert!((trip.over_s() - before_s - PIECE_S).abs() < 1e-3);
     }

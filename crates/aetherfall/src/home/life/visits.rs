@@ -7,8 +7,8 @@ use bevy::math::{Vec2, Vec3, Vec3Swizzles};
 use serde::Deserialize;
 
 use super::{
-    Activity, AreaLife, Gait, LifeState, Moment, Party, Planner, Role, Side, Stood, StreetLife,
-    TRIPS_LOOKED_AT, Talk, Walker, WalkerId,
+    Activity, AreaLife, Gait, Goal, LifeState, Moment, Party, Planner, Role, Side, Stood,
+    StreetLife, TRIPS_LOOKED_AT, Talk, Walker, WalkerId,
 };
 use crate::home::{
     crowd::{StopKind, walker_altitude_m},
@@ -95,9 +95,6 @@ impl HouseRoute {
         if origin == self.stop || area.taken_stops(index, departs_s).contains(&self.stop) {
             return false;
         }
-        let taken = (0..area.town.streets.stops.len())
-            .filter(|&stop| stop != self.stop)
-            .collect();
         let stood = Stood {
             facings: vec![party.trip.standing_facing(0)],
             on_the_bench: party.trip.bench_place(0).copied().map(|place| vec![place]),
@@ -115,7 +112,7 @@ impl HouseRoute {
                     look,
                     origin,
                     departs_s,
-                    &taken,
+                    Goal::Only(self.stop),
                     Some(&stood),
                 )
             })
