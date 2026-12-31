@@ -1,6 +1,7 @@
 //! The one save file (M13 Task 7, HA 3.16): it reloads to the same hash, holds every V2 field,
 //! is written whole, outlives a change of the rules' numbers, and refuses saves of another format,
-//! game or pack and those that the loaded rules do not fit.
+//! game or pack and those that the loaded rules do not fit. A day book that does not fit costs only
+//! the list of past days, never the Month.
 
 use af_cards::{
     pack::{SlicePack, builtin_slice},
@@ -11,6 +12,7 @@ use af_home::{
     carried::CarriedOver,
     command::{HomeAction, HomeEvent, Prompt},
     data::HomeData,
+    day_book::DayBook,
     events::ScriptedEvent,
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
@@ -867,4 +869,128 @@ fn a_golden_log_on_other_data_still_differs_from_its_recording() {
     assert_ne!(log.data_hash, other.hash());
     assert_eq!(run_log(builtin, None, &log, 720), recorded);
     assert_ne!(run_log(other, None, &log, 720), recorded);
+}
+
+/// A home on day 8 with a page for each day it has lived.
+fn day_8_with_its_book() -> HomeSim {
+    let mut sim = testkit::home();
+    testkit::start_day1(&mut sim);
+    testkit::run_to_tick(&mut sim, dawn_of(8) + 1);
+    assert_eq!(sim.day_book().pages().len(), 8);
+    sim
+}
+
+/// The save of `sim` with the day book that `text` writes.
+fn save_with_book(sim: &HomeSim, text: &str) -> SaveFile {
+    SaveFile {
+        day_book: ron::from_str(text).unwrap(),
+        ..sim.save()
+    }
+}
+
+/// A book of day 8 whose third line builds a use that the state of the save does not name.
+fn save_that_names_a_use_in_its_book_alone(sim: &HomeSim) -> SaveFile {
+    let purse = sim.ledger().aether;
+    let built = r#"(fact:UseBuilt(use_id:"PLA-2c.People",from:Say))"#;
+    let lines = format!("(fact:LampOut),(fact:EchoFired),{built}");
+    save_with_book(
+        sim,
+        &format!("(pages:[(day:8,purse:{purse},lines:[{lines}])])"),
+    )
+}
+
+/// `loaded` stands where `sim` does, and its book has no more than the page of day 8, still empty.
+fn assert_only_the_book_is_new(loaded: &HomeSim, sim: &HomeSim) {
+    assert_eq!(loaded.state_hash(), sim.state_hash());
+    let pages = loaded.day_book().pages();
+    assert_eq!(pages.len(), 1);
+    assert_eq!((pages[0].day, pages[0].lines.len()), (8, 0));
+    assert_eq!(pages[0].purse, sim.ledger().aether);
+}
+
+#[test]
+fn a_save_keeps_the_day_book_and_loads_it_as_it_was() {
+    let sim = day_8_with_its_book();
+    let back = reload(&sim, &scratch("day_book"));
+    assert_eq!(back.day_book(), sim.day_book());
+    assert_eq!(back.refused_day_book(), None);
+    assert_eq!(back.state_hash(), sim.state_hash());
+}
+
+#[test]
+fn a_save_without_a_day_book_begins_one_today() {
+    let sim = day_8_with_its_book();
+    let old = SaveFile {
+        day_book: DayBook::default(),
+        ..sim.save()
+    };
+    let text = save_text(&old);
+    assert!(!text.contains("day_book"), "{text}");
+    let loaded = load(HomeData::builtin().unwrap(), ron::from_str(&text).unwrap());
+    assert_only_the_book_is_new(&loaded, &sim);
+    assert_eq!(loaded.refused_day_book(), None);
+}
+
+#[test]
+fn a_day_book_that_does_not_fit_costs_the_list_of_past_days_and_not_the_month() {
+    let sim = day_8_with_its_book();
+    let purse = sim.ledger().aether;
+    let another_purse = format!("(pages:[(day:8,purse:{},lines:[])])", purse + 1);
+    let loaded = load(
+        HomeData::builtin().unwrap(),
+        save_with_book(&sim, &another_purse),
+    );
+    assert_only_the_book_is_new(&loaded, &sim);
+    let refused = loaded.refused_day_book().expect("the book was refused");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the day book ends day 8 with {} sixtieths of Aether in the purse, and the save has {purse}",
+            purse + 1
+        )
+    );
+    // The next save holds a book that fits.
+    let again = load(HomeData::builtin().unwrap(), loaded.save());
+    assert_eq!(again.refused_day_book(), None);
+    assert_eq!(again.day_book(), loaded.day_book());
+}
+
+#[test]
+fn an_update_that_drops_a_name_of_the_day_book_alone_does_not_cost_the_month() {
+    let sim = day_8_with_its_book();
+    let save = save_that_names_a_use_in_its_book_alone(&sim);
+    let before = load(HomeData::builtin().unwrap(), save.clone());
+    assert_eq!(before.refused_day_book(), None);
+    assert_eq!(before.day_book(), &save.day_book);
+
+    let updated = load(rules_without_use("PLA-2c.People"), save);
+    assert_only_the_book_is_new(&updated, &sim);
+    let refused = updated.refused_day_book().expect("the book was refused");
+    assert_eq!(
+        refused.to_string(),
+        "the day book names, at line 3 of day 8, use PLA-2c.People, which this game does not have"
+    );
+}
+
+#[test]
+fn a_month_that_does_not_fit_is_refused_whatever_its_day_book_is() {
+    let sim = covenant_on_day_16();
+    let misfit = save_with_book(&sim, "(pages:[(day:44,purse:0,lines:[])])");
+    for save in [sim.save(), misfit] {
+        assert_eq!(
+            refusal(rules_without_use("PLA-2c.People"), save),
+            "the save holds use PLA-2c.People, which this game does not have"
+        );
+    }
+}
+
+#[test]
+fn a_save_whose_day_book_cannot_be_parsed_cannot_be_read() {
+    let path = scratch("unparsed_day_book").join("save.ron");
+    write_save(&path, &day_8_with_its_book().save()).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("fact: Income("), "{text}");
+    std::fs::write(&path, text.replacen("fact: Income(", "fact: Incomes(", 1)).unwrap();
+    let e = read_save(&path).unwrap_err();
+    assert!(e.contains(&path.display().to_string()), "{e}");
 }

@@ -9,20 +9,21 @@ use af_home::{
     calendar::{DayKind, ListEntry, calendar, day_list, next_marked_day},
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     day_book::{
-        AetherSource, Before, ChoiceTarget, DayBook, DayBookMisfit, EventIncome, Fact, Line,
+        AetherSource, Before, ChoiceTarget, DayBook, DayBookMisfit, Entry, EventIncome, Fact, Line,
         Moment, Page,
     },
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
     ledger::{Job, Ledger, TrialManner},
     measures::{BuildFrom, Cause, CauseLine},
+    save::{SaveFile, save_text},
     sim::HomeSim,
     testkit::{
-        Staged, carried, home, home_with, open_event, refusal, run_quietly_to_tick, run_to_dawn,
-        staged, to_covenant, to_gate, weighing_report,
+        Staged, carried, home, home_with, month_after, open_event, refusal, run_quietly_to_tick,
+        run_to_dawn, staged, to_covenant, to_gate, weighing_report,
     },
     time::{Day, HomeTick, dawn_of, dusk_of},
-    trace::{HomeLog, hash_line_after},
+    trace::{HomeLog, hash_line_after, replay_steps},
     weighing::ResultName,
 };
 use af_sim::{
@@ -37,28 +38,33 @@ const BENCH_1: BenchId = BenchId(0);
 const BENCH_2: BenchId = BenchId(1);
 const MONTH_DAYS: Day = 45;
 
-/// A home and its day book, written as `HomeSim` is to write it: a moment for each command and
-/// one for the clock.
+/// A home whose every moment is checked: the lines its day book has more of add up to what the
+/// moment did to the purse.
 struct Player {
     sim: HomeSim,
-    book: DayBook,
 }
 
 impl Player {
     fn new(sim: HomeSim) -> Self {
-        Self {
-            sim,
-            book: DayBook::default(),
-        }
+        Self { sim }
+    }
+
+    /// `sim` with a day book that begins now.
+    fn with_a_new_book(sim: &HomeSim) -> Self {
+        Self::new(reloaded(sim, DayBook::default()))
+    }
+
+    fn book(&self) -> &DayBook {
+        self.sim.day_book()
     }
 
     fn choose(&mut self, action: HomeAction) {
-        self.live(Some(&action), |sim| {
-            sim.apply_held(&[HomeCommand {
-                tick: sim.tick(),
-                action: action.clone(),
-            }]);
-        });
+        let told = format!("{action:?}");
+        let command = HomeCommand {
+            tick: self.sim.tick(),
+            action,
+        };
+        self.live(&told, |sim| sim.apply_held(&[command]));
     }
 
     fn choose_accepted(&mut self, action: HomeAction) {
@@ -67,7 +73,7 @@ impl Player {
     }
 
     fn run_clock(&mut self) {
-        self.live(None, |sim| sim.step(&[]));
+        self.live("the clock", |sim| sim.step(&[]));
     }
 
     fn run_clock_to(&mut self, tick: HomeTick) {
@@ -77,33 +83,23 @@ impl Player {
         }
     }
 
-    /// Does `happen` to the home as one moment of the book, and checks that the lines it wrote add
-    /// up to what it did to the purse.
-    fn live(&mut self, command: Option<&HomeAction>, happen: impl FnOnce(&mut HomeSim)) {
-        let before = Before::of(self.sim.ledger());
+    fn live(&mut self, what: &str, happen: impl FnOnce(&mut HomeSim)) {
         let (purse, told) = (self.sim.ledger().aether, self.aether_told());
         happen(&mut self.sim);
-        self.book.record(&Moment {
-            before,
-            command,
-            events: self.sim.events(),
-            after: self.sim.ledger(),
-            data: self.sim.data(),
-        });
         let day = self.sim.day();
         assert_eq!(
             self.aether_told() - told,
             self.sim.ledger().aether - purse,
-            "day {day}: {command:?}"
+            "day {day}: {what}"
         );
     }
 
     fn aether_told(&self) -> Aether60 {
-        self.book.pages().iter().map(Page::aether).sum()
+        self.book().pages().iter().map(Page::aether).sum()
     }
 
-    /// Plays `log` to its end and returns the hash lines of the Month.
-    fn replay(&mut self, log: &HomeLog) -> Vec<String> {
+    /// Plays `log` to its end, each command by itself, and returns the hash lines of the Month.
+    fn play(&mut self, log: &HomeLog) -> Vec<String> {
         let mut hashes = vec![];
         while !self.sim.ledger().closed {
             let tick = self.sim.tick();
@@ -120,21 +116,35 @@ impl Player {
     }
 
     fn page(&self, day: Day) -> &Page {
-        self.book.page(day).unwrap()
+        self.book().page(day).unwrap()
     }
+}
+
+/// The same home loaded from its save, with `day_book` in the place of its own.
+fn reloaded(sim: &HomeSim, day_book: DayBook) -> HomeSim {
+    let save = SaveFile {
+        day_book,
+        ..sim.save()
+    };
+    HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned()).unwrap()
 }
 
 fn played(log: &str, pack: Option<SlicePack>) -> (Player, Vec<String>) {
     played_log(&HomeLog::from_text(log).unwrap(), pack)
 }
 
+fn begun_as(log: &HomeLog, pack: Option<SlicePack>) -> HomeSim {
+    home_with(home().data().clone(), log.setup.clone(), pack)
+}
+
 fn played_log(log: &HomeLog, pack: Option<SlicePack>) -> (Player, Vec<String>) {
-    let mut player = Player::new(home_with(home().data().clone(), log.setup.clone(), pack));
-    let hashes = player.replay(log);
+    let mut player = Player::new(begun_as(log, pack));
+    let hashes = player.play(log);
     (player, hashes)
 }
 
 const TWO_TOPICS: &str = include_str!("fixtures/two_topics_four_aims.log");
+const STORM_SALT_FIRST: &str = include_str!("fixtures/storm_salt_first.log");
 const FREE_USE: &str = include_str!("fixtures/free_use_close.log");
 
 fn two_topics_month() -> Player {
@@ -269,7 +279,7 @@ fn a_paid_job_writes_its_price_and_that_it_began() {
 fn a_job_for_nothing_writes_only_that_it_began_and_then_that_it_was_stopped() {
     let mut sim = home();
     to_covenant(&mut sim, Area::Planet, carried(Faction::Tidewardens));
-    let mut player = Player::new(sim);
+    let mut player = Player::with_a_new_book(&sim);
     let use_id = || "PLA-2c.People".to_owned();
     player.choose_accepted(HomeAction::Assign {
         bench: BENCH_1,
@@ -545,7 +555,7 @@ fn aether_banked_by_the_players_choice_comes_from_the_quiet_say() {
 
 #[test]
 fn a_refused_command_writes_no_line() {
-    let mut player = Player::new(staged(Staged::DayOneWork));
+    let mut player = Player::with_a_new_book(&staged(Staged::DayOneWork));
     let unknown = || "unknown".to_owned();
     for refused in [
         assign("PLA-2d"),
@@ -568,10 +578,10 @@ fn a_refused_command_writes_no_line() {
 
 /// Checks a whole Month: a page a day, whose sum is the change of the purse.
 fn assert_books_the_whole_month(player: &Player) {
-    let days: Vec<_> = player.book.pages().iter().map(|page| page.day).collect();
+    let days: Vec<_> = player.book().pages().iter().map(|page| page.day).collect();
     assert_eq!(days, (1..=MONTH_DAYS).collect::<Vec<_>>());
     let mut purse = home().ledger().aether;
-    for page in player.book.pages() {
+    for page in player.book().pages() {
         purse += page.aether();
         assert_eq!(purse, page.purse, "day {}: {page:?}", page.day);
     }
@@ -582,17 +592,14 @@ fn assert_books_the_whole_month(player: &Player) {
 fn a_whole_month_has_a_page_a_day_and_every_aether_has_its_source() {
     for (log, pack) in [
         (TWO_TOPICS, Some(test_pack())),
-        (
-            include_str!("fixtures/storm_salt_first.log"),
-            Some(test_pack()),
-        ),
+        (STORM_SALT_FIRST, Some(test_pack())),
         (FREE_USE, None),
     ] {
         let (player, _) = played(log, pack);
         assert!(player.sim.ledger().closed);
         assert_books_the_whole_month(&player);
         let ledger = player.sim.ledger();
-        assert_eq!(player.book.check(ledger, player.sim.data()), Ok(()));
+        assert_eq!(player.book().check(ledger, player.sim.data()), Ok(()));
     }
 }
 
@@ -648,14 +655,13 @@ fn every_kind_of_command_tells_what_it_did_to_the_purse() {
         }
     }
     assert_eq!(kinds.len(), 14, "all of them");
-    // `Player::live` checks each of them and each step of the clock.
+    // `Player` checks each of them and each step of the clock.
     let (player, _) = played_log(&log, Some(test_pack()));
     assert!(player.sim.ledger().closed);
     assert_books_the_whole_month(&player);
 }
 
-/// The book takes each command as a moment of its own. This shows that a home may be run so; that
-/// the book leaves the state alone is for the test of the home that holds one.
+/// Recorded before a home held a day book.
 #[test]
 fn commands_applied_one_at_a_time_give_the_recorded_state_hashes() {
     for (log, hashes, pack) in [
@@ -705,7 +711,7 @@ fn the_dawn_that_closes_the_month_stands_on_its_last_day() {
 #[test]
 fn the_calendar_of_a_played_month_has_a_sign_on_each_day_that_had_something() {
     let player = two_topics_month();
-    let days = calendar(&player.book, &player.sim.docket());
+    let days = calendar(player.book(), &player.sim.docket());
     assert_eq!(days.len(), usize::from(MONTH_DAYS));
     assert!(days.iter().all(|day| day.purse.is_some()));
     for (day, sign) in [
@@ -721,7 +727,7 @@ fn the_calendar_of_a_played_month_has_a_sign_on_each_day_that_had_something() {
 
 #[test]
 fn a_book_is_the_same_after_it_is_written_as_text_and_read() {
-    let book = two_topics_month().book;
+    let book = two_topics_month().book().clone();
     let text = ron::to_string(&book).unwrap();
     assert_eq!(ron::from_str::<DayBook>(&text), Ok(book));
 }
@@ -906,7 +912,7 @@ fn a_book_that_names_what_the_game_does_not_have_is_refused() {
         let book = book_with(&[12], sim.ledger().aether, &format!("(fact:{fact})"));
         let refused = book.check(sim.ledger(), sim.data()).map_err(|misfit| misfit.to_string());
         let message =
-            format!("the day book's day 12 names {unknown}, which this game does not have");
+            format!("the day book names, at line 1 of day 12, {unknown}, which this game does not have");
         assert_eq!(refused, Err(message), "{fact}");
     }
 }
@@ -919,7 +925,7 @@ fn a_book_with_a_trial_of_what_the_month_does_not_research_is_refused() {
     let misfit = book.check(sim.ledger(), sim.data()).unwrap_err();
     assert_eq!(
         misfit.to_string(),
-        "the day book's day 12 names a Trial of discovery PLA-2b, which this game's Month does not research"
+        "the day book names, at line 1 of day 12, a Trial of discovery PLA-2b, which this game's Month does not research"
     );
 }
 
@@ -928,13 +934,10 @@ fn a_book_begun_within_the_month_leaves_the_days_before_empty() {
     let mut sim = home();
     af_home::testkit::to_covenant(&mut sim, Area::Planet, carried(Faction::Tidewardens));
     run_quietly_to_tick(&mut sim, dawn_of(23) + 1);
-    let mut player = Player::new(sim);
-    assert_eq!(player.book.from_day(), None);
-    while player.sim.tick() < dawn_of(24) {
-        player.run_clock();
-    }
-    assert_eq!(player.book.from_day(), Some(23));
-    let days = calendar(&player.book, &player.sim.docket());
+    let mut player = Player::with_a_new_book(&sim);
+    player.run_clock_to(dawn_of(24));
+    assert_eq!(player.book().from_day(), Some(23));
+    let days = calendar(player.book(), &player.sim.docket());
     let is_empty =
         |day: &af_home::calendar::CalendarDay| day.purse.is_none() && day.kinds.is_empty();
     assert!(days[..22].iter().all(is_empty));
@@ -991,20 +994,21 @@ fn a_book_that_does_not_fit_its_month_is_refused_with_a_message() {
         (
             book_with(&[12], purse - 1, ""),
             DayBookMisfit::PurseNotTheLedgers {
+                day: 12,
                 book: purse - 1,
                 ledger: purse,
             },
-            "the day book ends with 25499 sixtieths of Aether in the purse, and the save has 25500",
+            "the day book ends day 12 with 25499 sixtieths of Aether in the purse, and the save has 25500",
         ),
         (
             book_with(&[12], purse, &too_much),
-            DayBookMisfit::AetherBeyondCount { day: 12 },
-            "the day book's Aether is more than can be counted on day 12",
+            DayBookMisfit::AetherBeyondCount(Entry { day: 12, line: 2 }),
+            "the day book's Aether is more than can be counted at line 2 of day 12",
         ),
         (
             book_with(&[11, 12], purse, &too_little),
-            DayBookMisfit::AetherBeyondCount { day: 11 },
-            "the day book's Aether is more than can be counted on day 11",
+            DayBookMisfit::AetherBeyondCount(Entry { day: 11, line: 1 }),
+            "the day book's Aether is more than can be counted at line 1 of day 11",
         ),
     ] {
         assert_eq!(misfit.to_string(), message);
@@ -1072,7 +1076,7 @@ fn a_job_replaced_on_its_day_keeps_its_price_on_the_page() {
 fn a_battle_started_a_thousand_times_does_not_lengthen_the_page() {
     let mut sim = home();
     to_gate(&mut sim, Area::People);
-    let mut player = Player::new(sim);
+    let mut player = Player::with_a_new_book(&sim);
     for _ in 0..1_000 {
         player.choose_accepted(HomeAction::StartWeighing);
     }
@@ -1143,9 +1147,8 @@ fn a_job_resumed_after_another_was_tried_leaves_only_the_other_on_the_page() {
 
 /// What the answer `choice` to event `id` was used on, with both Benches at work since day 1.
 fn target_of(id: &str, choice: &str, picks: (Option<BenchId>, Option<ProjectId>)) -> Fact {
-    let mut sim = staged(Staged::ShelfDayEight);
-    open_event(&mut sim, id);
-    let mut player = Player::new(sim);
+    let mut player = Player::with_a_new_book(&staged(Staged::ShelfDayEight));
+    open_event(&mut player.sim, id);
     let (bench, project) = picks;
     player.choose_accepted(HomeAction::AnswerEvent {
         id: id.into(),
@@ -1198,7 +1201,7 @@ fn a_day_whose_income_an_event_lowers_is_not_quiet_and_says_why() {
     // The torn net is left on day 30: 5 Aether a day less, to the dusk of day 39.
     let (player, _) = played(FREE_USE, None);
     let id = || "mist-net-tear".to_owned();
-    let list = day_list(&player.book, player.sim.ledger(), player.sim.data());
+    let list = day_list(player.book(), player.sim.ledger(), player.sim.data());
     let taken = EventIncome {
         id: id(),
         aether: aether(-5),
@@ -1211,11 +1214,11 @@ fn a_day_whose_income_an_event_lowers_is_not_quiet_and_says_why() {
         assert!(page.lines.iter().any(|line| line.fact == lowered));
     }
     let over = free(Fact::EventIncomeEnded { id: id() });
-    let days_over = player.book.pages().iter();
+    let days_over = player.book().pages().iter();
     let days_over = days_over.filter(|page| page.lines.contains(&over));
     assert_eq!(days_over.map(|page| page.day).collect::<Vec<_>>(), [40]);
     assert!(player.page(41).is_quiet());
-    let days = calendar(&player.book, &player.sim.docket());
+    let days = calendar(player.book(), &player.sim.docket());
     assert_eq!(
         (days[34].sign(), days[39].sign()),
         (None, Some(DayKind::Event))
@@ -1232,4 +1235,121 @@ fn a_shelf_due_today_is_ahead_until_its_dawn_has_been_stepped() {
     sim.step(&[]);
     // The nets pay on day 10.
     assert_eq!(next_marked_day(&sim.docket(), sim.tick()), Some(10));
+}
+
+/// The whole Months played by hand: each log with its pack.
+fn whole_months() -> [(HomeLog, Option<SlicePack>); 3] {
+    let free_use = HomeLog::from_text(FREE_USE).unwrap();
+    let salt_first = HomeLog::from_text(STORM_SALT_FIRST).unwrap();
+    [
+        (month_of_every_command(), Some(test_pack())),
+        (salt_first, Some(test_pack())),
+        (free_use, None),
+    ]
+}
+
+#[test]
+fn the_replay_of_a_log_writes_the_same_book_as_the_play() {
+    for (log, pack) in whole_months() {
+        let mut replayed = begun_as(&log, pack.clone());
+        replay_steps(&mut replayed, &log, HomeTick::MAX, |_, _| {});
+        let (played, _) = played_log(&log, pack);
+        assert_eq!(replayed.state_hash(), played.sim.state_hash());
+        assert_eq!(replayed.day_book(), played.book());
+        assert_books_the_whole_month(&played);
+    }
+}
+
+#[test]
+fn a_home_with_a_book_and_one_without_have_the_same_hash_at_each_step() {
+    for (log, pack) in whole_months() {
+        let mut with_book = begun_as(&log, pack);
+        replay_steps(&mut with_book, &log, dawn_of(9), |_, _| {});
+        let mut without = reloaded(&with_book, DayBook::default());
+        assert_eq!(without.day_book().from_day(), Some(with_book.ledger().day));
+
+        let hashes = hash_of_each_step(&mut with_book, &log);
+        assert_eq!(hashes, hash_of_each_step(&mut without, &log));
+        assert!(with_book.ledger().closed && hashes.len() > 5_000);
+        assert_ne!(with_book.day_book(), without.day_book());
+    }
+}
+
+fn hash_of_each_step(sim: &mut HomeSim, log: &HomeLog) -> Vec<u64> {
+    let mut hashes = vec![];
+    replay_steps(sim, log, HomeTick::MAX, |_, sim| {
+        hashes.push(sim.state_hash());
+    });
+    hashes
+}
+
+#[test]
+fn a_new_month_begins_a_book_of_its_own_and_the_finished_one_keeps_its_book() {
+    let finished = two_topics_month().sim;
+    let mut next = Player::new(month_after(&finished));
+    assert!(next.book().is_empty());
+    next.run_clock();
+    assert_eq!(next.book().pages().len(), 1);
+    assert_eq!(next.book().from_day(), Some(1));
+
+    let loaded = reloaded(&finished, finished.day_book().clone());
+    assert_eq!(loaded.day_book(), finished.day_book());
+    assert_eq!(loaded.day_book().pages().len(), usize::from(MONTH_DAYS));
+}
+
+#[test]
+fn a_command_given_while_a_card_holds_the_clock_is_written_on_that_day() {
+    let mut player = Player::with_a_new_book(&staged(Staged::ShelfDayEight));
+    open_event(&mut player.sim, "fever-on-a-terrace");
+    let held_at = player.sim.tick();
+    for _ in 0..5 {
+        player.run_clock();
+    }
+    assert_eq!(
+        (player.sim.tick(), player.page(8).lines.len()),
+        (held_at, 0)
+    );
+    player.choose_accepted(HomeAction::AnswerEvent {
+        id: "fever-on-a-terrace".into(),
+        choice: "courier".into(),
+        bench: None,
+        project: None,
+    });
+    assert_eq!(player.book().pages().len(), 1);
+    assert_eq!(player.page(8).aether(), aether(-40));
+}
+
+/// Two commands of one step, each with its own price: one moment for the step would tell the
+/// whole price twice.
+#[test]
+fn each_command_of_one_step_is_a_moment_of_its_own() {
+    let mut sim = day_one().sim;
+    let tick = sim.tick();
+    let shelf = HomeAction::PlaceShelf { plot: PlotId(0) };
+    let commands = [shelf, assign("PLA-2c")].map(|action| HomeCommand { tick, action });
+    sim.step(&commands);
+    assert_eq!(refusal(sim.events()), None);
+    let page = sim.day_book().page(1).unwrap();
+    let costs: Vec<_> = page.parts().map(|line| &line.fact).collect();
+    let (placed, paid) = (
+        Fact::ShelfPlaced { plot: PlotId(0) },
+        Fact::JobPaid { job: long_count() },
+    );
+    assert_eq!(costs, [&placed, &paid]);
+    assert_eq!(page.aether(), sim.ledger().aether - home().ledger().aether);
+}
+
+/// The size is for the report: run with `--show-output`.
+#[test]
+fn the_book_of_a_whole_month_stays_small_in_the_save() {
+    for (log, pack) in whole_months() {
+        let sim = played_log(&log, pack).0.sim;
+        let without = SaveFile {
+            day_book: DayBook::default(),
+            ..sim.save()
+        };
+        let (with_book, without) = (save_text(&sim.save()).len(), save_text(&without).len());
+        println!("a finished Month's save: {with_book} bytes, {without} without its book");
+        assert!(with_book - without < 64 * 1024);
+    }
 }
