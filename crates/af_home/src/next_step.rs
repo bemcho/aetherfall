@@ -262,7 +262,7 @@ mod tests {
     }
 
     /// Just after the dawn of `day` in a Month whose lamp, lit for Season Tables, goes out on
-    /// day 31. Both Benches are idle.
+    /// day 31. Bench 1 is idle from the start, Bench 2 once its fixed nets are done on day 20.
     fn covenant_month_at(mut sim: HomeSim, day: Day) -> HomeSim {
         to_covenant(&mut sim, Area::Science, close(Faction::Tidewardens));
         run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_purse_too_small_for_research_leaves_the_nets_for_their_pay() {
-        let sim = with_purse(&covenant_month_at(home(), 17), aether(200) - 1);
+        let sim = with_purse(&covenant_month_at(home(), 21), aether(200) - 1);
         assert_eq!(next_step(&sim), mend_the_nets());
     }
 
