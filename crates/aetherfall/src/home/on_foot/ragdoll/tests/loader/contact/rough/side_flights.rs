@@ -269,7 +269,9 @@ fn space_takes_the_surveyor_over_the_side_railings_but_where_named() {
 }
 
 /// The railings of `found` where it happened at all.
-fn where_any(found: &[(&'static str, Vec<f32>, Vec<f32>)]) -> Vec<(&'static str, &[f32], &[f32])> {
+fn where_any<'a>(
+    found: &'a [(&'static str, Vec<f32>, Vec<f32>)],
+) -> Vec<(&'static str, &'a [f32], &'a [f32])> {
     found
         .iter()
         .filter(|(_, standing, running)| !(standing.is_empty() && running.is_empty()))
