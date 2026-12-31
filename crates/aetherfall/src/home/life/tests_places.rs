@@ -2,7 +2,7 @@
 //! street life somebody who finds none only stands a little longer.
 
 use super::*;
-use crate::home::crowd::Berth;
+use crate::home::crowd::{Berth, off_path_m};
 
 /// How exactly two f32 places on the map can be compared.
 const ROUNDING_M: f32 = 1e-3;
@@ -67,6 +67,11 @@ fn trips_of_a_party(area: &AreaLife, party: usize) -> Vec<Trips> {
     trips
 }
 
+fn is_on_the_strip_of_a_lane(streets: &Streets, at: Point) -> bool {
+    let mut lanes = streets.lanes.iter();
+    lanes.any(|lane| off_path_m(&lane.path, at) < lane.half_width_m)
+}
+
 fn places_at_narrow_ways(streets: &Streets, band: &Band) -> Vec<usize> {
     let is_at_a_narrow_way = |stop: Stop| {
         let lane = &streets.lanes[stop.berth.expect("a berth").lane];
@@ -129,7 +134,7 @@ impl Planner<'_> {
 
     /// Who comes so near to a place other than the trip's own two that they could touch somebody who
     /// stands there. They are looked at off the lanes, on the way out of the first place or into the
-    /// last one.
+    /// last one. On the strip of a lane the parties themselves are compared before one sets off.
     fn touches(&self, trip: &Trip, leads_out: bool) -> Option<String> {
         let stops = &self.town.streets.stops;
         let berths = ResidentRules::shipped().berth;
@@ -148,10 +153,10 @@ impl Planner<'_> {
                 } else {
                     along_m > passages[passages.len() - 1].along_m
                 };
-                if !is_off_the_lane {
+                let at = self.band.pose(self.town, trip, seat, at_s).at;
+                if !is_off_the_lane || is_on_the_strip_of_a_lane(&self.town.streets, at) {
                     continue;
                 }
-                let at = self.band.pose(self.town, trip, seat, at_s).at;
                 let is_near = |other: &&Berth| {
                     let both_reach_m = companion.reach_m + berths.reach_of_m(other.size);
                     distance(at, other.at) < both_reach_m - ROUNDING_M
