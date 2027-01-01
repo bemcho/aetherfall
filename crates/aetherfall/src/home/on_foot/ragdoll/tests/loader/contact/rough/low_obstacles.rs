@@ -581,7 +581,8 @@ fn railing_at(city: &mut OnTheStairs, (place, heading): (Vec3, Vec2)) -> Obstacl
         .standing_at(place + Vec3::Y * (ROOT + 0.5), heading)
         .feet;
     let rules = city.rules;
-    obstacle_ahead(city.stone_at(feet), feet, heading, &rules).expect("a railing there")
+    obstacle_ahead(city.stone_at(feet), feet, heading, &rules)
+        .unwrap_or_else(|| panic!("no railing toward {heading} from {place}, feet at {feet}"))
 }
 
 /// In the corner of the landing the railing ahead may come before the one they walked into.
@@ -684,8 +685,8 @@ fn the_edge_beside_the_house_with_rooms_is_gone_over() {
 
 /// The low walls that run from the lanterns to the front of the Weigh House: between the faces of each, east.
 const RAILS_TO_THE_HOUSE: [[f32; 2]; 2] = [[25.8, 27.4], [-23.2, -21.6]];
-/// From the lanterns to where a body meets the front, south.
-const RAIL_ENDS: [f32; 2] = [-8.4, -0.9];
+/// From where a body meets the side doors, whose frames stand out to -8.41, to the lanterns, south.
+const RAIL_ENDS: [f32; 2] = [-7.4, -0.9];
 /// In city units.
 const ALONG_THE_RAIL: f32 = 0.25;
 
