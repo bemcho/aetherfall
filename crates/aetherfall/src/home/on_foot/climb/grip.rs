@@ -779,7 +779,7 @@ impl Climb {
         }
         if (auto_pull || (forward && !grip.wait_for_w))
             && grip.age >= CATCH_S
-            && self.can_pull(solid, rules)
+            && self.can_leave_the_hang(solid, rules)
         {
             self.grip.as_mut().unwrap().pulling = true;
         }

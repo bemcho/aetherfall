@@ -147,22 +147,39 @@ impl Climb {
     /// Without a hang nobody can let go again, so the press asks for the whole
     /// way. The pictures ask for the swing from ever higher up: slanted from the
     /// ground at first and level at last. What shuts it after that ends the
-    /// climb, see `ends_without_a_hang`.
+    /// climb, see `falls_without_a_hang`.
     pub(super) fn can_go_over(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
         let Some(grip) = self.grip else {
             return false;
         };
-        let raised = self.start.with_y(self.exit.y + rules.scale.metres(CLEAR_M));
-        let launch = ClimbCheck::Launch;
         self.can_pull(solid, rules)
             && (self.hanging()
-                || require(
-                    self.way_on_is_clear(grip.begins(), solid, rules, launch)
-                        && self.swing_is_clear(raised, solid, rules, launch),
-                    || Refusal::NoPull {
-                        part: "the swing past the landing",
-                    },
-                ))
+                || self.swings_past_the_landing(grip.begins(), solid, rules, ClimbCheck::Launch))
+    }
+
+    /// Hands that hold can wait, a pull that has begun cannot. So it only begins
+    /// where no more than people are in the way of its swing.
+    pub(super) fn can_leave_the_hang(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
+        self.can_pull(solid, rules)
+            && self.swings_past_the_landing(self.start, solid, rules, ClimbCheck::AfterCrowdWait)
+    }
+
+    /// The swing as the first picture asks for it and as the last ones do.
+    fn swings_past_the_landing(
+        &self,
+        from: Vec3,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        check: ClimbCheck,
+    ) -> bool {
+        let raised = self.start.with_y(self.exit.y + rules.scale.metres(CLEAR_M));
+        require(
+            self.way_on_is_clear(from, solid, rules, check)
+                && self.swing_is_clear(raised, solid, rules, check),
+            || Refusal::NoPull {
+                part: "the swing past the landing",
+            },
+        )
     }
 
     fn walked_from(mut self, way: WayToTheHold, start: Vec3, rules: &WalkRules) -> Self {
@@ -193,21 +210,12 @@ impl Climb {
         }
     }
 
-    /// How a climb without a hang ends where its way is refused for good: nobody
-    /// could let go of it. On the walk to the hold the boots still stand, and
-    /// from anywhere else the body falls.
-    pub(super) fn ends_without_a_hang(&self, feet: Vec3, rules: &WalkRules) -> Option<Posture> {
-        let hung = self
-            .grip
-            .is_none_or(|grip| grip.pulls_from == PullsFrom::Hang);
-        if hung {
-            return None;
-        }
-        Some(if self.walks_to_the_hold() {
-            Posture::Standing
-        } else {
-            Posture::InTheAir(self.let_go(feet, false, rules).0)
-        })
+    /// The fall out of a pull that began without a hang. Its way is refused for
+    /// good, and nobody could let go of it.
+    pub(super) fn falls_without_a_hang(&self, feet: Vec3, rules: &WalkRules) -> Option<Jump> {
+        self.grip
+            .filter(|grip| grip.pulls_from != PullsFrom::Hang)
+            .map(|_| self.let_go(feet, false, rules).0)
     }
 
     /// The boots can meet the ground: until the fitted clip lifts the body,
@@ -216,7 +224,7 @@ impl Climb {
     pub(in super::super) fn is_near_the_ground(&self) -> bool {
         let lifts_off = match self.grip {
             Some(_) => self.approach_s > 0. && self.bracing_feet(),
-            None => self.phase() < FIRST_HAND,
+            None => self.boots_are_on_the_ground(),
         };
         lifts_off || self.phase() >= 1.
     }

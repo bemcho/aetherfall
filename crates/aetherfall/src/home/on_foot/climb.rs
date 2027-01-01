@@ -487,6 +487,15 @@ impl Climb {
         ((self.elapsed_s - self.approach_s) / self.rise_s).clamp(0., 1.)
     }
 
+    /// The walk to the obstacle, before anything lifts the body.
+    fn boots_are_on_the_ground(&self) -> bool {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.grip.is_some() {
+            return self.walks_to_the_hold();
+        }
+        self.phase() < FIRST_HAND
+    }
+
     pub(super) fn is_high_step(&self) -> bool {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         {
@@ -575,11 +584,19 @@ impl Climb {
             };
         }
         // People and gates get a while to clear the way. Stone never does.
-        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if clear || self.waiting_s >= rules.climb.crowd_wait_s {
-            let gives_up_for = self.ends_without_a_hang(feet, rules);
-            if gives_up_for.is_some() {
-                return Progress { feet, gives_up_for };
+            if self.boots_are_on_the_ground() {
+                return Progress {
+                    feet,
+                    gives_up_for: Some(Posture::Standing),
+                };
+            }
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            if let Some(fall) = self.falls_without_a_hang(feet, rules) {
+                return Progress {
+                    feet,
+                    gives_up_for: Some(Posture::InTheAir(fall)),
+                };
             }
         }
         self.waiting_s = (self.waiting_s + seconds).min(rules.climb.crowd_wait_s);
@@ -606,7 +623,15 @@ impl Climb {
         }
         if self.elapsed_s < end_s {
             let here = self.on_the_way(rules);
-            return solid.is_clear(here, rules.body()).then_some(here);
+            // The press swept the legs on the ground this much higher, so that the
+            // edge of a higher slab does not refuse them.
+            let lift_m = if self.boots_are_on_the_ground() {
+                CLEAR_M
+            } else {
+                0.
+            };
+            let asked = here + Vec3::Y * rules.scale.metres(lift_m);
+            return solid.is_clear(asked, rules.body()).then_some(here);
         }
         let left = self.elapsed_s - before.max(end_s);
         if !self.drops(rules) {
