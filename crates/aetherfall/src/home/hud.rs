@@ -18,7 +18,7 @@ use af_home::{
 use bevy::{
     picking::events::PointerClick,
     prelude::*,
-    text::LineBreak,
+    text::{LineBreak, detect_text_needs_rerender},
     ui::{ComputedUiRenderTargetInfo, UiSystems},
     ui_widgets::{Activate, Button},
 };
@@ -26,6 +26,7 @@ use gt_hud::Notice;
 
 use super::{
     HomeLook, HomeScene,
+    alert_rows::{BAR_FRAME_PX, BarFit, BarPlace, Notices, WheelTravel},
     driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
     hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
@@ -528,10 +529,11 @@ pub(crate) fn add_hud(app: &mut App) {
                     .after(reserve_edges)
                     .after(UiSystems::Content)
                     .before(widgets::keep_moved_windows_in_place),
+                widgets::fit_alert_labels.before(detect_text_needs_rerender),
+                // A new notice has no size before its words are measured.
                 fit_alerts
-                    .after(UiSystems::Propagate)
+                    .after(UiSystems::Content)
                     .before(widgets::keep_moved_windows_in_place),
-                widgets::fit_alert_labels.after(fit_alerts),
                 place_stack_below_board.after(reserve_edges),
             )
                 .before(UiSystems::Layout)
@@ -1794,7 +1796,7 @@ fn alert_capacity(rect: Rect) -> f32 {
 /// that edge no longer restricts the row (notably the Docket's controls).
 fn alert_space(view: Vec2, bottom: f32, obstacles: &[Rect]) -> Option<Rect> {
     let edge = widgets::PANEL_MARGIN_PX;
-    let minimum = ACTION_HEIGHT_PX + 2. * (ACTION_GAP_PX + crate::ui_theme::SURFACE_BORDER_PX);
+    let minimum = ACTION_HEIGHT_PX + BAR_FRAME_PX;
     let mut best = None;
     let mut area = 0.;
     let floor = super::BELOW_TOP_ROW_PX;
@@ -1836,17 +1838,20 @@ type AlertNeighbours<'w, 's> = Query<
     Without<hud_alerts::AlertsBar>,
 >;
 
-fn fit_alerts(
+pub(super) fn fit_alerts(
     state: super::ui_toggle::WindowsInFull,
     windows: AlertNeighbours,
     edges: Res<widgets::HudEdges>,
+    notices: Notices,
     mut bars: Query<(
         &ComputedUiRenderTargetInfo,
         &mut widgets::DragBounds,
+        &WheelTravel,
+        &mut BarFit,
         &mut Node,
     )>,
 ) {
-    let Ok((target, mut bounds, mut bar)) = bars.single_mut() else {
+    let Ok((target, mut bounds, travel, mut fit, mut bar)) = bars.single_mut() else {
         return;
     };
     let view = target.logical_size();
@@ -1881,27 +1886,17 @@ fn fit_alerts(
         return;
     };
     bounds.0 = space;
+    let place = BarPlace::in_space(&notices.sizes(), space, view.x / 2., travel.stop());
+    fit.set_if_neq(place.fit);
     let mut fitted = Node {
         display: Display::Flex,
-        max_width: px(space.width()),
+        max_width: px(place.width_px),
         max_height: px(space.height()),
-        overflow: Overflow::scroll_y(),
-        flex_wrap: FlexWrap::Wrap,
-        align_content: AlignContent::Start,
-        justify_content: JustifyContent::Center,
+        flex_direction: place.fit.direction(),
         ..bar.clone()
     };
-    // Centre on screen if doing so retains at least four fifths of the available width.
-    let middle = view.x / 2.;
-    let centred_width = 2. * (space.max.x - middle).min(middle - space.min.x);
-    let centre = if centred_width >= space.width() * 0.8 {
-        fitted.max_width = px(centred_width);
-        middle
-    } else {
-        space.center().x
-    };
     if bar.bottom != Val::Auto {
-        fitted.left = px(centre);
+        fitted.left = px(place.centre_px);
         fitted.bottom = px(view.y - space.max.y);
     }
     bar.set_if_neq(fitted);

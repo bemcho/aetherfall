@@ -11,24 +11,40 @@ use super::UiTheme;
 #[derive(Component)]
 pub(crate) struct FadeButtonLabels;
 
+/// The first rows that fit whole into a room, and their height with the gaps between them.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) struct WholeRows {
+    pub(crate) count: usize,
+    pub(crate) height: f32,
+}
+
+pub(crate) fn whole_rows(
+    heights: impl IntoIterator<Item = f32>,
+    gap: f32,
+    available: f32,
+) -> WholeRows {
+    let mut whole = WholeRows::default();
+    for row in heights {
+        let height = if whole.height == 0.0 {
+            row
+        } else {
+            whole.height + gap + row
+        };
+        if height > available {
+            break;
+        }
+        whole.count += 1;
+        whole.height = height;
+    }
+    whole
+}
+
 pub(crate) fn fitting_height(
     heights: impl IntoIterator<Item = f32>,
     gap: f32,
     available: f32,
 ) -> f32 {
-    let mut height = 0.0;
-    for child in heights {
-        let next = if height == 0.0 {
-            child
-        } else {
-            height + gap + child
-        };
-        if next > available {
-            break;
-        }
-        height = next;
-    }
-    height
+    whole_rows(heights, gap, available).height
 }
 
 /// Bevy may round the end of the scroll down by one physical pixel, so one pixel is still the end.
@@ -229,8 +245,15 @@ mod tests {
 
     #[test]
     fn only_complete_children_and_internal_gaps_count() {
-        for (room, expected) in [(9., 0.), (10., 10.), (31., 10.), (32., 32.), (50., 32.)] {
-            assert_eq!(fitting_height([10., 20.], 2., room), expected);
+        for (room, count, height) in [
+            (9., 0, 0.),
+            (10., 1, 10.),
+            (31., 1, 10.),
+            (32., 2, 32.),
+            (50., 2, 32.),
+        ] {
+            let whole = whole_rows([10., 20.], 2., room);
+            assert_eq!(whole, WholeRows { count, height });
         }
     }
 

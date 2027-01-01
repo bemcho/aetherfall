@@ -631,6 +631,11 @@ pub struct Alert {
     pub day: Day,
 }
 
+/// "+2 more": the alerts that a line or the bar does not show.
+pub(super) fn more_words(left_out: usize) -> String {
+    format!("+{left_out} more")
+}
+
 /// The alerts the bar lists, newest first, and where Tab resumes.
 #[derive(Default)]
 pub struct Alerts {
@@ -651,7 +656,7 @@ impl Alerts {
         Some(if self.list.len() == 1 {
             current.text.clone()
         } else {
-            format!("{}  +{} more", current.text, self.list.len() - 1)
+            format!("{}  {}", current.text, more_words(self.list.len() - 1))
         })
     }
 
