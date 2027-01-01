@@ -623,9 +623,21 @@ impl SkinProbe {
         }
     }
 
+    /// How deep `p` is in the stone. A sole that touches a tread below a handrail reads as deep as
+    /// the tread is wide. What is clear a hair higher is no deeper than that hair.
+    fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
+        const HAIR_M: f32 = 0.002;
+        let depth = self.depth_at(stone, p);
+        if depth <= HAIR_M {
+            return depth;
+        }
+        let higher = p + Vec3::Y * HAIR_M * self.space.unit;
+        depth.min(self.depth_at(stone, higher) + HAIR_M)
+    }
+
     /// Check the top and the approaching face first. When the point is
     /// inside, cast from the skin to both sides to find a nearer exit.
-    fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
+    fn depth_at(&self, stone: &Stone, p: Vec3) -> f32 {
         const BACK_M: f32 = 0.02;
         let ground = self.space.origin.y;
         let m = |v| v * self.space.unit;
