@@ -41,8 +41,10 @@ const OVER_A_STOREY_M: f32 = 0.1;
 const WAY_IN: Vec2 = Vec2::new(0., 1.3);
 /// From here to the south its side walls and its lintel are about the player, and no eye has them behind it.
 const WAY_IN_FROM_M: f32 = 0.8;
-/// From this ring up the round wall goes on over the foot door, on the lintel of its passage.
+/// From this ring up the round wall goes on over the foot door, on the lintel of its passage. This strip has
+/// nothing else under it, and its neighbours reach over the door with their nearer halves.
 const OVER_THE_FOOT_DOOR_RING: u8 = 6;
+const OVER_THE_FOOT_DOOR_STRIP: u8 = 0;
 /// Over which step each lamp hangs, and how high its flame is over that step.
 const LAMP_STEPS: [u8; 3] = [1, 20, 41];
 const FLAME_OVER_STEP_M: f32 = 2.575;
@@ -324,8 +326,7 @@ impl Sight {
 
     fn shows_the_wall(&self, strip: u8, ring: u8) -> bool {
         let is_over_the_foot_door = ring >= OVER_THE_FOOT_DOOR_RING && matches!(strip, 11 | 0 | 1);
-        // The strip right over the door has only the passage under it and goes with it.
-        let stands_at = if strip == 0 {
+        let stands_at = if strip == OVER_THE_FOOT_DOOR_STRIP {
             WAY_IN
         } else {
             place(f32::from(strip) * STRIP_TURN, WALL_M)
@@ -366,7 +367,7 @@ impl Sight {
     }
 
     fn is_in_the_way_in(&self) -> bool {
-        self.feet.y < FLOOR_M / 2. && self.feet.z > WAY_IN_FROM_M
+        self.feet.y < f32::from(OVER_THE_FOOT_DOOR_RING) * RING_M && self.feet.z > WAY_IN_FROM_M
     }
 
     fn stands_on_the_terrace(&self) -> bool {
@@ -712,6 +713,8 @@ pub(super) mod tests {
                 let feet = Vec3::new(x, 0., z);
                 let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), -15.);
                 if sight.shows(&part(Piece::WayIn)) {
+                    let wall = Piece::Wall { strip: 0, ring: 6 };
+                    assert!(sight.shows(&part(wall)), "gone at {feet}, back {back}");
                     continue;
                 }
                 let over_the_door: &[u8] = if sight.is_in_the_way_in() {
