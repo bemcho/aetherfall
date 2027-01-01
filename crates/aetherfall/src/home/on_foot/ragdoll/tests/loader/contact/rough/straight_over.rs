@@ -10,8 +10,8 @@ const DEEPEST_M: f32 = 0.035;
 /// Enough of the skin to find the worst pictures, which are then measured whole.
 const SAMPLED: usize = 8_000;
 const WORST_PICTURES: usize = 6;
-/// Nearer than this an arm of the walking figure already hangs into the stone.
-const STANDS_BESIDE_M: f32 = 0.45;
+/// Right at it, as a walk into it ends, and an arm's width away.
+const STANDS_BESIDE_M: [f32; 2] = [0.31, 0.45];
 
 /// Where the skin goes deepest into the stone on one crossing.
 struct Deepest {
@@ -221,15 +221,17 @@ fn the_surveyors_skin_stays_out_of_the_citys_low_railings() {
 #[ignore = "opens the installed surveyor"]
 fn the_surveyors_skin_stays_out_of_a_low_obstacle_that_they_stood_beside() {
     let failures = unclean(|| {
-        low_obstacles()
+        STANDS_BESIDE_M
             .into_iter()
-            .map(|low| Start {
-                feet: rests_before(&low, STANDS_BESIDE_M),
-                name: format!("beside {}", low.name),
-                stone: low.stone,
-                rules: WalkRules::in_metres(),
-                heading: Vec2::NEG_Y,
-                facing: Vec2::X,
+            .flat_map(|before_m| {
+                low_obstacles().into_iter().map(move |low| Start {
+                    name: format!("{}, {before_m} m beside it", low.name),
+                    feet: rests_before(&low, before_m),
+                    stone: low.stone,
+                    rules: WalkRules::in_metres(),
+                    heading: Vec2::NEG_Y,
+                    facing: Vec2::X,
+                })
             })
             .collect()
     });
