@@ -3,9 +3,8 @@
 use super::*;
 
 const TERRACE: &str = "the north-east terrace";
-/// The longest rest anybody plans there, and the two looks for a way that may follow it: who stands
-/// longer waits for a free way.
-const STANDS_S: u16 = 20 + 2 * 2;
+/// A rest is planned for 20 s at the most. Then the way to the bench can be another one's for a moment.
+const STANDS_S: u16 = 30;
 /// West of this the narrow ways begin. Who waits there waits for the very way that leads to the bench.
 const BENCH_SIDE_FROM_EAST: f32 = 341.0;
 const FOUR_HOURS_S: u16 = 4 * 3_600;
@@ -16,8 +15,7 @@ struct Stays {
     /// How often a party sat down.
     seated: usize,
     longest_seat_s: u16,
-    /// How often a party on the bench's side stood for longer than it should although nobody had it.
-    stood_beside_a_free_bench: usize,
+    /// On the bench's side of the area's narrow ways.
     longest_stand_s: u16,
 }
 
@@ -56,16 +54,10 @@ fn stays_in_four_hours(
     for second in 0..=FOUR_HOURS_S {
         let clock_s = f32::from(second);
         life.advance(clock_s);
-        let now: Vec<(WalkerId, Moment)> = people
-            .iter()
-            .map(|&id| (id, life.moment(id, clock_s)))
-            .collect();
-        let is_free = now
-            .iter()
-            .all(|(_, moment)| moment.state.activity != Activity::Sit);
-        for (id, moment) in &now {
+        for &id in &people {
+            let moment = life.moment(id, clock_s);
             let sits = moment.state.activity == Activity::Sit;
-            let (at, sat, from) = since.entry(*id).or_insert((moment.at, sits, second));
+            let (at, sat, from) = since.entry(id).or_insert((moment.at, sits, second));
             if sits && !*sat {
                 stays.seated += 1;
             }
@@ -75,14 +67,8 @@ fn stays_in_four_hours(
             let for_s = second - *from;
             if sits {
                 stays.longest_seat_s = stays.longest_seat_s.max(for_s);
-                continue;
-            }
-            if !is_on_the_benchs_side(moment.at) {
-                continue;
-            }
-            stays.longest_stand_s = stays.longest_stand_s.max(for_s);
-            if is_free && for_s == STANDS_S + 1 {
-                stays.stood_beside_a_free_bench += 1;
+            } else if is_on_the_benchs_side(moment.at) {
+                stays.longest_stand_s = stays.longest_stand_s.max(for_s);
             }
         }
     }
@@ -97,5 +83,5 @@ fn whoever_waits_long_for_a_free_way_on_the_north_east_terrace_sits_down() {
     let stays = stays_in_four_hours(&mut life, TERRACE, |[east, _]| east > BENCH_SIDE_FROM_EAST);
     say(&format!("four hours of {TERRACE}: {stays:?}"));
     assert!(stays.seated > 0, "nobody sat down: {stays:?}");
-    assert_eq!(stays.stood_beside_a_free_bench, 0, "{stays:?}");
+    assert!(stays.longest_stand_s <= STANDS_S, "{stays:?}");
 }
