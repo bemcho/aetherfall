@@ -11,7 +11,7 @@ use af_home::{
     },
     sim::HomeSim,
     summary::Aim,
-    time::Day,
+    time::{Day, tick_of_day},
 };
 use af_sim::fixed::{Aether60, aether};
 
@@ -108,10 +108,14 @@ impl Words<'_> {
         }
     }
 
-    /// The Call is open on the day itself, and going to the Weighing settles the card.
+    /// The Call is open on the day itself, and going to the Weighing settles the card. The Ledger
+    /// begins its day with the first step of the dawn: until then the clock can read `on` already.
     fn settled(&self, on: Day) -> String {
-        if on <= self.sim.day() {
+        if on == self.sim.ledger().day {
             return self.line("next.why.settled_by_going");
+        }
+        if on == self.sim.day() {
+            return self.line("next.why.settled_at_once");
         }
         self.t
             .line("next.why.settled_on")
@@ -223,13 +227,22 @@ impl Words<'_> {
     }
 
     fn time(&self, until: Option<Day>) -> String {
-        match until {
-            Some(day) => self
-                .t
-                .line("next.time_until")
-                .replace("{d}", &day.to_string()),
-            None => self.line("next.time"),
-        }
+        let Some(day) = until else {
+            return self.line("next.time");
+        };
+        let key = if day > self.sim.day() {
+            "next.time_until"
+        } else if self.is_about_to_dawn() {
+            "next.time_dawn"
+        } else {
+            // What the dawn brings has come, so the rest of a day is its dusk.
+            "next.time_dusk"
+        };
+        self.t.line(key).replace("{d}", &day.to_string())
+    }
+
+    fn is_about_to_dawn(&self) -> bool {
+        tick_of_day(self.sim.tick()) == 0
     }
 
     /// "Or put Bench 2 to work: Mending nets, free.", with what it costs.
