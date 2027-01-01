@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn the_title_counts_the_days_of_the_played_month() {
         let closed = a_closed_month();
-        for day in [16, 31, 45] {
+        for day in [1, 16, 31, 45] {
             for (name, begins) in [("first", home()), ("second", month_after(&closed))] {
                 let words = date_words(&idle_to(begins, day), &text());
                 assert_eq!(words, format!("Day {day} of 45"), "the {name} Month");

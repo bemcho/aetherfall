@@ -1,9 +1,14 @@
 //! The notices in the live game as it is launched, with The Month over the city.
 
 use af_home::time::dusk_of;
+use bevy::{
+    input::{ButtonState, mouse::MouseScrollUnit},
+    ui::UiScale,
+};
 
 use super::*;
 use crate::{
+    camera::wheel_tests::camera_distance,
     home::{
         cards::card_homes::staged_at,
         hud::GATE_ALERTS,
@@ -13,10 +18,20 @@ use crate::{
         table_fixture::{settle, stand, table},
     },
     tests::Scratch,
-    widgets::ui_fixtures::{EDGE_TOLERANCE_PX, SCREEN, rect_on_screen, resize_view},
+    widgets::ui_fixtures::{
+        EDGE_TOLERANCE_PX, SCREEN, drag, press_at, queue_button, rect_on_screen, resize_view,
+        wheel_at,
+    },
 };
 
-const LOW_SCREEN: UVec2 = UVec2::new(720, 400);
+/// The size of the window and the UI scale.
+type View = (UVec2, f32);
+
+const USUAL: View = (SCREEN, 1.);
+const LOW: View = (UVec2::new(720, 400), 1.);
+/// As much room as in `LOW`.
+const LOW_SCALED: View = (UVec2::new(1080, 600), 1.5);
+const LARGE: View = (UVec2::new(2560, 1440), 1.);
 
 /// The notices of the play that showed the fault, newest first.
 const FOUR_NOTICES: [&str; 4] = [
@@ -31,16 +46,20 @@ fn home_with_notices(scratch: &Scratch, newest_first: &[&str]) -> (App, Entity) 
     stand(&mut app, staged_at(dusk_of(10) + 1));
     let mut notices = HomeAlerts::default();
     for &words in newest_first.iter().rev() {
-        notices.0.push(Alert {
-            kind: AlertKind::Prompt,
-            text: words.to_owned(),
-            place: None,
-            day: 16,
-        });
+        notices.0.push(notice(words));
     }
     app.insert_resource(notices);
     settle(&mut app);
     (app, screen)
+}
+
+fn notice(words: &str) -> Alert {
+    Alert {
+        kind: AlertKind::Prompt,
+        text: words.to_owned(),
+        place: None,
+        day: 16,
+    }
 }
 
 fn open_the_month(app: &mut App) {
@@ -48,8 +67,8 @@ fn open_the_month(app: &mut App) {
     settle(app);
 }
 
-fn see_at(app: &mut App, screen: Entity, size: UVec2) {
-    resize_view(app, screen, size, 1.);
+fn see_at(app: &mut App, screen: Entity, (size, scale): View) {
+    resize_view(app, screen, size, scale);
     settle(app);
 }
 
@@ -86,12 +105,24 @@ fn holds(outer: Rect, inner: Rect) -> bool {
     !inner.is_empty() && outer.contains(inner.min) && outer.contains(inner.max)
 }
 
-/// How many notices can be read whole in the bar. Panics at one that is cut.
 fn whole_notices(app: &mut App) -> usize {
-    all_with::<AlertButton>(app)
-        .into_iter()
-        .filter(|&button| is_whole(app, button))
-        .count()
+    whole_buttons(app).len()
+}
+
+/// The notices that can be read whole, newest first, with their places in the list. Panics at one
+/// that is cut.
+fn whole_buttons(app: &mut App) -> Vec<(usize, Entity)> {
+    let buttons = all_with::<AlertButton>(app);
+    let whole = buttons.into_iter().filter(|&button| is_whole(app, button));
+    let place_of = |button| app.world().get::<AlertButton>(button).unwrap().0;
+    let mut whole: Vec<_> = whole.map(|button| (place_of(button), button)).collect();
+    whole.sort_unstable();
+    whole
+}
+
+fn seen_notices(app: &mut App) -> Vec<usize> {
+    let whole = whole_buttons(app);
+    whole.into_iter().map(|(place, _)| place).collect()
 }
 
 fn is_whole(app: &App, notice: Entity) -> bool {
@@ -113,13 +144,10 @@ fn is_whole(app: &App, notice: Entity) -> bool {
 /// Each notice is whole, or the bar says how many more there are, clear of the whole ones. Only on the
 /// low screen may the bar have no room for the words: there the line in the corner says how many there
 /// are beside its own.
-fn assert_nothing_is_lost(app: &mut App, notices: usize, size: UVec2) {
+fn assert_nothing_is_lost(app: &mut App, notices: usize, view: View) {
     let left_out = notices - whole_notices(app);
-    let bar = the_bar(app);
-    let said = lines_under(app, bar)
-        .into_iter()
-        .find(|(words, at)| words.ends_with(" more") && !at.is_empty());
-    println!("{size}: {left_out} of {notices} notices left out, the bar says {said:?}");
+    let said = said_count(app);
+    println!("{view:?}: {left_out} of {notices} notices left out, the bar says {said:?}");
     match said {
         Some((words, at)) => {
             assert_eq!(words, more_words(left_out));
@@ -128,10 +156,21 @@ fn assert_nothing_is_lost(app: &mut App, notices: usize, size: UVec2) {
         }
         None if left_out == 0 => {}
         None => {
-            assert_eq!(size, LOW_SCREEN, "{left_out} notices are missing");
+            assert!(
+                [LOW, LOW_SCALED].contains(&view),
+                "{left_out} notices are missing"
+            );
             assert_the_corner_tells_of(app, notices);
         }
     }
+}
+
+/// "+2 more" and where it stands, if the bar says so.
+fn said_count(app: &mut App) -> Option<(String, Rect)> {
+    let bar = the_bar(app);
+    lines_under(app, bar)
+        .into_iter()
+        .find(|(words, at)| words.ends_with(" more") && !at.is_empty())
 }
 
 fn assert_stands_clear_in_the_bar(app: &mut App, words: Rect) {
@@ -160,7 +199,7 @@ fn assert_the_corner_tells_of(app: &mut App, notices: usize) {
 fn four_notices_under_the_month_are_all_readable_at_1280_by_720() {
     let scratch = Scratch::new("notices-under-the-month");
     let (mut app, screen) = home_with_notices(&scratch, &FOUR_NOTICES);
-    see_at(&mut app, screen, SCREEN);
+    see_at(&mut app, screen, USUAL);
     open_the_month(&mut app);
     assert_eq!(whole_notices(&mut app), FOUR_NOTICES.len());
 }
@@ -169,7 +208,7 @@ fn four_notices_under_the_month_are_all_readable_at_1280_by_720() {
 fn every_notice_shows_at_1280_by_720_with_no_window_open() {
     let scratch = Scratch::new("notices-over-the-city");
     let (mut app, screen) = home_with_notices(&scratch, &GATE_ALERTS);
-    see_at(&mut app, screen, SCREEN);
+    see_at(&mut app, screen, USUAL);
     assert_eq!(whole_notices(&mut app), GATE_ALERTS.len());
 }
 
@@ -178,16 +217,170 @@ fn no_notice_is_cut_and_the_bar_says_how_many_more_there_are() {
     for notices in [&FOUR_NOTICES[..1], &FOUR_NOTICES, &GATE_ALERTS] {
         let scratch = Scratch::new("notices-never-cut");
         let (mut app, screen) = home_with_notices(&scratch, notices);
-        for size in [SCREEN, LOW_SCREEN] {
-            see_at(&mut app, screen, size);
-            assert_nothing_is_lost(&mut app, notices.len(), size);
+        for view in [USUAL, LOW, LOW_SCALED, LARGE] {
+            see_at(&mut app, screen, view);
+            assert_nothing_is_lost(&mut app, notices.len(), view);
         }
         open_the_month(&mut app);
-        for size in [LOW_SCREEN, SCREEN] {
-            see_at(&mut app, screen, size);
-            assert_nothing_is_lost(&mut app, notices.len(), size);
+        for view in [LARGE, LOW_SCALED, LOW, USUAL] {
+            see_at(&mut app, screen, view);
+            assert_nothing_is_lost(&mut app, notices.len(), view);
         }
     }
+}
+
+/// What the player sees of the bar: its frame, the whole notices with their places, and the count.
+#[derive(PartialEq, Debug)]
+struct Seen {
+    frame: Rect,
+    notices: Vec<Rect>,
+    count: Option<(String, Rect)>,
+}
+
+fn seen(app: &mut App) -> Seen {
+    let bar = the_bar(app);
+    let whole = whole_buttons(app);
+    let places = whole.iter().map(|&(_, button)| rect_on_screen(app, button));
+    Seen {
+        frame: rect_on_screen(app, bar),
+        notices: places.collect(),
+        count: said_count(app),
+    }
+}
+
+/// One update after the list has changed.
+fn assert_the_bar_is_right_at_once(app: &mut App, notices: usize, view: View) {
+    let at_once = seen(app);
+    assert_nothing_is_lost(app, notices, view);
+    settle(app);
+    assert_eq!(at_once, seen(app), "{notices} notices at {view:?}");
+}
+
+fn click_the_first_notice(app: &mut App, screen: Entity) {
+    let first = seen(app).notices[0].center();
+    let at = on_the_window(app, first);
+    press_at(app, screen, at);
+    queue_button(app, screen, ButtonState::Released);
+    app.update();
+}
+
+/// Where the pointer is for a place in UI pixels.
+fn on_the_window(app: &App, place: Vec2) -> Vec2 {
+    place * app.world().resource::<UiScale>().0
+}
+
+#[test]
+fn the_bar_is_right_in_the_first_frame_after_a_notice_comes_or_goes() {
+    for (view, is_month_open) in [
+        (USUAL, false),
+        (USUAL, true),
+        (LOW, false),
+        (LOW_SCALED, false),
+    ] {
+        let scratch = Scratch::new("notices-at-once");
+        let (mut app, screen) = home_with_notices(&scratch, &[]);
+        see_at(&mut app, screen, view);
+        if is_month_open {
+            open_the_month(&mut app);
+        }
+        for (before, words) in GATE_ALERTS.iter().rev().enumerate() {
+            let mut alerts = app.world_mut().resource_mut::<HomeAlerts>();
+            alerts.0.push(notice(words));
+            app.update();
+            assert_the_bar_is_right_at_once(&mut app, before + 1, view);
+        }
+        for left in (1..GATE_ALERTS.len()).rev() {
+            click_the_first_notice(&mut app, screen);
+            let listed = app.world().resource::<HomeAlerts>().0.list().len();
+            assert_eq!(listed, left, "one click takes one notice");
+            assert_the_bar_is_right_at_once(&mut app, left, view);
+        }
+    }
+}
+
+/// Five notices of which each has a row of its own, and the bar has room for one row.
+fn one_notice_at_a_time(scratch: &Scratch, view: View) -> (App, Entity) {
+    let (mut app, screen) = home_with_notices(scratch, &GATE_ALERTS);
+    see_at(&mut app, screen, view);
+    assert_eq!(seen_notices(&mut app), [0]);
+    (app, screen)
+}
+
+fn turn_over_the_bar(app: &mut App, screen: Entity, unit: MouseScrollUnit, y: f32) {
+    let bar = the_bar(app);
+    let at = on_the_window(app, rect_on_screen(app, bar).center());
+    wheel_at(app, screen, at, unit, y);
+}
+
+#[test]
+fn each_notch_of_the_wheel_brings_the_next_whole_row_and_the_ends_hold() {
+    for view in [LOW, LOW_SCALED] {
+        let scratch = Scratch::new("notices-wheel");
+        let (mut app, screen) = one_notice_at_a_time(&scratch, view);
+        let down = [1, 2, 3, 4, 4, 4].map(|row| (-1., row));
+        let up = [3, 2, 1, 0, 0].map(|row| (1., row));
+        for (lines, row) in down.into_iter().chain(up) {
+            turn_over_the_bar(&mut app, screen, MouseScrollUnit::Line, lines);
+            assert_eq!(seen_notices(&mut app), [row], "{view:?}");
+            assert_nothing_is_lost(&mut app, GATE_ALERTS.len(), view);
+        }
+    }
+}
+
+#[test]
+fn the_small_steps_of_a_touchpad_add_up_to_whole_rows() {
+    const STEP_PX: f32 = 7.;
+    let scratch = Scratch::new("notices-touchpad");
+    let (mut app, screen) = one_notice_at_a_time(&scratch, LOW);
+    let steps_to_the_end = (rows_px(5.) / STEP_PX) as usize;
+    for (pixels, end) in [(-STEP_PX, 4), (STEP_PX, 0)] {
+        let mut shown = seen_notices(&mut app)[0];
+        for _ in 0..steps_to_the_end {
+            turn_over_the_bar(&mut app, screen, MouseScrollUnit::Pixel, pixels);
+            assert_nothing_is_lost(&mut app, GATE_ALERTS.len(), LOW);
+            let [now] = seen_notices(&mut app)[..] else {
+                panic!("one row shows at a time");
+            };
+            assert!(now.abs_diff(shown) <= 1, "{shown} to {now}");
+            shown = now;
+        }
+        assert_eq!(shown, end);
+    }
+}
+
+#[test]
+fn the_wheel_turns_one_row_wherever_it_is_over_the_bar_and_not_the_city() {
+    let scratch = Scratch::new("notices-wheel-anywhere");
+    let (mut app, screen) = one_notice_at_a_time(&scratch, LOW);
+    let bar = the_bar(&mut app);
+    let frame = rect_on_screen(&app, bar);
+    let notice = seen(&mut app).notices[0].center();
+    let (_, count) = said_count(&mut app).expect("the bar says how many more");
+    let edge = vec2(frame.min.x + SURFACE_BORDER_PX + 2., frame.center().y);
+    let height = camera_distance(&mut app);
+    for at in [notice, count.center(), edge] {
+        wheel_at(&mut app, screen, at, MouseScrollUnit::Line, -1.);
+        assert_eq!(seen_notices(&mut app), [1], "down over {at}");
+        wheel_at(&mut app, screen, at, MouseScrollUnit::Line, 1.);
+        assert_eq!(seen_notices(&mut app), [0], "up over {at}");
+    }
+    assert_eq!(camera_distance(&mut app), height);
+}
+
+#[test]
+fn a_press_between_two_notices_drags_the_bar() {
+    let scratch = Scratch::new("notices-drag");
+    let (mut app, screen) = home_with_notices(&scratch, &GATE_ALERTS);
+    see_at(&mut app, screen, USUAL);
+    let before = seen(&mut app);
+    let [first, second] = [before.notices[0], before.notices[1]];
+    assert_eq!(first.center().y, second.center().y);
+    let gap = vec2((first.max.x + second.min.x) / 2., first.center().y);
+    drag(&mut app, screen, gap, vec2(0., -40.));
+    settle(&mut app);
+    let after = seen(&mut app);
+    assert_eq!(after.frame.min.y, before.frame.min.y - 40.);
+    assert_eq!(after.notices.len(), before.notices.len());
 }
 
 /// Notices of one line, as wide as the long ones of the game.

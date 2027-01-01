@@ -1821,7 +1821,11 @@ pub(crate) mod ui_fixtures {
         asset::{AssetEventSystems, handle_internal_asset_events},
         camera::{CameraPlugin, visibility::update_frusta},
         image::{ImagePlugin, TextureAtlasPlugin},
-        input::{ButtonState, mouse::MouseButtonInput},
+        input::{
+            ButtonState,
+            mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
         mesh::MeshPlugin,
         picking::DefaultPickingPlugins,
         render::{camera::camera_system, texture::ManualTextureViews},
@@ -2246,6 +2250,28 @@ pub(crate) mod ui_fixtures {
     /// The last update shows the layout the release left.
     pub(crate) fn release(app: &mut App, screen: Entity) {
         left_button(app, screen, ButtonState::Released);
+        app.update();
+    }
+
+    /// Picking turns the `WindowEvent` into a `PointerScroll`. The Table reads the raw wheel.
+    pub(crate) fn wheel_at(
+        app: &mut App,
+        screen: Entity,
+        position: Vec2,
+        unit: MouseScrollUnit,
+        y: f32,
+    ) {
+        point_at(app, screen, position);
+        let wheel = MouseWheel {
+            unit,
+            x: 0.,
+            y,
+            window: screen,
+            phase: TouchPhase::Moved,
+        };
+        app.world_mut().write_message(wheel);
+        app.world_mut()
+            .write_message(WindowEvent::MouseWheel(wheel));
         app.update();
     }
 
