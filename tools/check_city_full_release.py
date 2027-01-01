@@ -1534,7 +1534,8 @@ SIDE_RAIL_COUNTS_TO_R25 = {"bay": 40, "end": 14, "tip": 0}
 # The flights' bays of one rise share a mesh, and each is as long as its own scale makes it.
 SHORTEST_SIDE_RAIL = {"bay": 0.39}
 # East, up and south in the mesh's own units, the length of a run lying south. Measured on R27 and
-# R13's railing: the feet of the bars end up to 0.612 apart, the ends of a bay 0.067.
+# R13's railing: the feet of a bay's bars end up to 0.612 apart, its ends 0.067, an end post's
+# sides 0.109.
 SIDE_RAIL_LEVELS_APART = {
     "bay": {"min": (0.12, 0.62, 0.07), "max": (0.12, 0.08, 0.03)},
     "end": {"min": (0.02, 0.01, 0.11), "max": (0.02, 0.01, 0.09)}}
@@ -1697,9 +1698,10 @@ def require_one_shape(doc, kind):
     for (shape, place), levels in level_shapes(doc, kind).items():
         for side, limits in kind.levels_apart.get(shape, {}).items():
             for axis, limit in enumerate(limits):
-                reached = [box[side][axis] for box in levels.values()]
-                require(max(reached) - min(reached) <= limit,
-                        f"{kind.noun} {shape}-{place}: its levels are not one shape")
+                reached = {level: box[side][axis] for level, box in levels.items()}
+                require(max(reached.values()) - min(reached.values()) <= limit,
+                        f"{kind.noun} {shape}-{place}: its levels are not one shape, "
+                        f"{side} {'xyz'[axis]} {reached}, at most {limit} apart")
 
 
 def require_own_places(stands, kind):
