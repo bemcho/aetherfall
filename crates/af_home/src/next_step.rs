@@ -1372,6 +1372,41 @@ mod tests {
         (sim, work)
     }
 
+    /// The home on the day of the Weighing, with the Call as the hint, after a Month that from `sim`
+    /// on did all its hints named.
+    fn obeyed_to_the_call(mut sim: HomeSim) -> HomeSim {
+        let battle = close(Faction::Tidewardens);
+        loop {
+            let step = next_step(&sim);
+            if step == NextStep::Answer(Prompt::Call) {
+                return sim;
+            }
+            assert!(sim.day() <= sim.data().tender.weighing_day, "{step:?}");
+            match obey(&sim, &step, |sim, card| answer(sim, card, &battle)) {
+                Some(action) => act_accepted(&mut sim, action),
+                None => sim.step(&[]),
+            }
+        }
+    }
+
+    #[test]
+    fn every_hint_obeyed_while_a_finding_can_be_proved_in_time_leads_to_the_weighing() {
+        // A research begun on day 5 is proved on day 14, the last day before the Weighing.
+        for day in 1..=5 {
+            let mut idle = home_with_the_pack();
+            dismiss_start_card(&mut idle);
+            run_quietly_to_tick(&mut idle, dawn_of(day) + 1);
+            // Each dusk until then brings 15, and the research costs 200.
+            let just_enough_on_day_5 = 200 - 15 * (5 - i64::from(day));
+            for purse in [just_enough_on_day_5, 200, 400, 1_200] {
+                let sim = obeyed_to_the_call(with_purse(&idle, aether(purse)));
+                let tender = tender::finders_tender(&state_of(&sim), sim.data()).cloned();
+                let tender = tender.unwrap_or_else(|| panic!("day {day}, purse {purse}"));
+                assert!(!tender.by_keepers);
+            }
+        }
+    }
+
     #[test]
     fn a_month_that_follows_every_hint_does_each_kind_of_work_and_closes() {
         let battle = close(Faction::Tidewardens);
