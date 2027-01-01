@@ -571,15 +571,15 @@ fn rows_of_different_heights_stay_whole_on_every_page() {
     let mut notices = notices_of(&[190., 190., 190.]);
     notices[1].y = HIGH_PX;
     let room = Vec2::new(300., BAR_FRAME_PX + HIGH_PX);
-    for (first_row, height, turned_px) in [
+    for (stop, height, turned_px) in [
         (0, LOW_PX, 0.),
         (1, HIGH_PX, TO_THE_HIGH_ONE_PX),
         (2, LOW_PX, TO_THE_LAST_PX),
         (9, LOW_PX, TO_THE_LAST_PX),
     ] {
-        let fit = BarFit::in_room(&notices, room, first_row);
+        let fit = BarFit::in_room(&notices, room, stop);
         assert_eq!((fit.rows.y, fit.turned_px), (height, turned_px));
-        assert_eq!((fit.left_out, fit.last_start), (2, 2));
+        assert_eq!((fit.left_out, fit.last_stop), (2, 2));
     }
 }
 

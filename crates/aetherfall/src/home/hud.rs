@@ -26,7 +26,7 @@ use gt_hud::Notice;
 
 use super::{
     HomeLook, HomeScene,
-    alert_rows::{BarFit, BarPlace, Notices, WheelTravel},
+    alert_rows::{BAR_FRAME_PX, BarFit, BarPlace, Notices, WheelTravel},
     driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
     hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
@@ -1796,7 +1796,7 @@ fn alert_capacity(rect: Rect) -> f32 {
 /// that edge no longer restricts the row (notably the Docket's controls).
 fn alert_space(view: Vec2, bottom: f32, obstacles: &[Rect]) -> Option<Rect> {
     let edge = widgets::PANEL_MARGIN_PX;
-    let minimum = ACTION_HEIGHT_PX + 2. * (ACTION_GAP_PX + crate::ui_theme::SURFACE_BORDER_PX);
+    let minimum = ACTION_HEIGHT_PX + BAR_FRAME_PX;
     let mut best = None;
     let mut area = 0.;
     let floor = super::BELOW_TOP_ROW_PX;
@@ -1886,7 +1886,7 @@ pub(super) fn fit_alerts(
         return;
     };
     bounds.0 = space;
-    let place = BarPlace::in_space(&notices.sizes(), space, view.x / 2., travel.first_row());
+    let place = BarPlace::in_space(&notices.sizes(), space, view.x / 2., travel.stop());
     fit.set_if_neq(place.fit);
     let mut fitted = Node {
         display: Display::Flex,

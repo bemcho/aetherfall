@@ -454,7 +454,7 @@ pub(super) fn live_key_hint_height_px() -> f32 {
 }
 
 /// The height of one line of `text_px` text at Bevy's default line height.
-fn one_line_px(text_px: f32) -> f32 {
+pub(super) fn one_line_px(text_px: f32) -> f32 {
     match LineHeight::default() {
         LineHeight::RelativeToFont(scale) => text_px * scale,
         LineHeight::Px(px) => px,

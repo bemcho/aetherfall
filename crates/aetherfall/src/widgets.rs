@@ -476,7 +476,8 @@ pub(crate) struct AlertFaces<'w, 's> {
 
 impl AlertFaces<'_, '_> {
     /// The size that the layout will give `button` with its words on one line. It is right between
-    /// `UiSystems::Content`, which measures the words, and the layout.
+    /// `UiSystems::Content`, which measures the words, and the layout. Words that the layout wraps
+    /// into three or more lines are higher than this, so such a notice is cut in its first frame.
     pub(crate) fn size_on_one_line(&self, button: Entity) -> Option<Vec2> {
         let inner = |entity| self.children.get(entity).ok()?.first().copied();
         let face = inner(button)?;
