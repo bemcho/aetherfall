@@ -17,7 +17,7 @@ use super::{
     hud_format::{signed, whole_aether},
     hud_model::job_name,
     text::{
-        HomeText, area_name, bench_title, cause_words, choice_words, date_line, discovery_name,
+        HomeText, area_name, bench_title, cause_words, choice_words, discovery_name,
         event_cause_words, event_title, event_words, faction_name, measure_word, play_name,
         result_name_text, unpicked_label, use_object_name,
     },
@@ -62,12 +62,13 @@ impl Change {
     }
 }
 
-/// "Year 340, Month 1, day 27 of 45".
+/// "Day 27 of 45", by the days of the played Month, as the Docket and the list count them. The
+/// clock has the city's own date, whose months are shorter.
 pub(super) fn date_words(sim: &HomeSim, t: &HomeText) -> String {
     let month_days = sim.data().clock.month_days;
     let today = sim.day().min(month_days);
     t.line("month.date")
-        .replace("{date}", &date_line(sim, today))
+        .replace("{d}", &today.to_string())
         .replace("{days}", &month_days.to_string())
 }
 

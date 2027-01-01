@@ -805,7 +805,7 @@
 
     // The window "The Month": the calendar, the list of its day book and the words of each fact.
     "month.title": (text: "The Month", draft: true, source: "owner 31/12/2026, The Month"),
-    "month.date": (text: "{date} of {days}", draft: true, source: "owner 31/12/2026, The Month"),
+    "month.date": (text: "Day {d} of {days}", draft: true, source: "lead 01/01/2027, The Month"),
     "month.aim": (text: "Aim {n}", draft: true, source: "owner 31/12/2026, The Month"),
     "month.purse": (text: "Aether {n}", draft: true, source: "owner 31/12/2026, The Month"),
     "month.today": (text: "today", draft: true, source: "owner 31/12/2026, The Month"),
