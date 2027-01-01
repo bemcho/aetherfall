@@ -84,10 +84,8 @@ impl TimeButton {
         }
     }
 
-    /// The sign under `look`: a lock where the button waits for its day.
-    fn sign(self, look: ButtonLook) -> StrokeIcon {
+    fn sign(self) -> StrokeIcon {
         match self {
-            _ if look == ButtonLook::Flat => StrokeIcon::Lock,
             Self::Pause => StrokeIcon::Pause,
             Self::Play => StrokeIcon::Play,
             Self::Double => StrokeIcon::Fast,
@@ -138,9 +136,7 @@ pub(crate) fn spawn_time_button<'a>(
     theme: &UiTheme,
     assets: &AssetServer,
 ) -> EntityCommands<'a> {
-    let sign = button
-        .sign(ButtonLook::Slate)
-        .bundle(assets, UiTheme::PRIMARY_TEXT, SIGN_PX);
+    let sign = button.sign().bundle(assets, UiTheme::PRIMARY_TEXT, SIGN_PX);
     let place = ChildOf(row);
     let Some(number) = number else {
         return commands.spawn((place, widgets::icon_button(marker, BUTTON_PX, sign)));
@@ -178,8 +174,6 @@ pub(crate) enum ButtonStand {
     Free,
     /// A press does nothing now.
     Resting,
-    /// Its day has not come.
-    Locked,
 }
 
 impl ButtonStand {
@@ -198,7 +192,6 @@ impl ButtonStand {
             Self::InEffect => ButtonLook::BrassIn,
             Self::GoesOn => ButtonLook::BrassInDimmed,
             Self::Free | Self::Resting => ButtonLook::Slate,
-            Self::Locked => ButtonLook::Flat,
         }
     }
 
@@ -274,7 +267,7 @@ impl TimeSigns<'_, '_> {
             look.ink()
         };
         let thickening = thickening_on(look);
-        let sign: Handle<Image> = self.assets.load(button.sign(look).path());
+        let sign: Handle<Image> = self.assets.load(button.sign().path());
         for part in self.children.iter_descendants(entity) {
             if let Ok(mut image) = self.images.get_mut(part)
                 && (image.image != sign || image.color != ink)
@@ -308,7 +301,6 @@ fn thickening_on(look: ButtonLook) -> Option<TextShadow> {
 pub(crate) struct TimeButtonNodes<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     signs: Query<'w, 's, (), With<ImageNode>>,
-    numbers: Query<'w, 's, (), With<Text>>,
     nodes: Query<'w, 's, &'static mut Node>,
 }
 
@@ -316,23 +308,19 @@ impl TimeButtonNodes<'_, '_> {
     /// Gives `button`, the entity `entity`, its size in `room`.
     pub(crate) fn fit(&mut self, entity: Entity, button: TimeButton, skin: Skin, room: ButtonRoom) {
         self.resize(entity, button.width(room), room.height());
-        // Where there is no room for both, the number tells more than its arrows, and the lock more
-        // than the number.
+        // Where there is no room for both, the number tells more than its arrows.
         let has_both = matches!(button, TimeButton::Double | TimeButton::Triple);
-        let one_only = has_both && room == ButtonRoom::Slim;
-        let locked = skin == Skin::Button(ButtonLook::Flat);
+        let sign = if has_both && room == ButtonRoom::Slim {
+            Display::None
+        } else {
+            Display::Flex
+        };
         for part in self.children.iter_descendants(entity) {
-            let hidden = if self.signs.contains(part) {
-                one_only && !locked
-            } else if self.numbers.contains(part) {
-                one_only && locked
-            } else {
-                continue;
-            };
-            let display = if hidden { Display::None } else { Display::Flex };
-            if let Ok(node) = self.nodes.get_mut(part) {
+            if self.signs.contains(part)
+                && let Ok(node) = self.nodes.get_mut(part)
+            {
                 node.map_unchanged(|node| &mut node.display)
-                    .set_if_neq(display);
+                    .set_if_neq(sign);
             }
         }
     }

@@ -37,7 +37,7 @@ use crate::{
         BareButtons, ButtonRoom, ButtonStand, ClockMoves, DressedButtons, TimeButton,
         TimeButtonNodes, TimeSigns, button_row, dress_buttons, spawn_time_button, speed_name,
     },
-    ui_feedback::{ReduceMotion, Skin, UiFeedbackSystems},
+    ui_feedback::{ReduceMotion, UiFeedbackSystems},
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
     widgets::overlaps_columns,
 };
@@ -1478,21 +1478,16 @@ fn draw_time_signs(buttons: DressedButtons<BattleTimeButton>, mut signs: TimeSig
 }
 
 fn fit_time_buttons(
-    buttons: Query<(
-        Entity,
-        &BattleTimeButton,
-        &Skin,
-        &ComputedUiRenderTargetInfo,
-    )>,
+    buttons: Query<(Entity, &BattleTimeButton, &ComputedUiRenderTargetInfo)>,
     mut nodes: TimeButtonNodes,
 ) {
-    for (entity, &BattleTimeButton(button), &skin, target) in &buttons {
+    for (entity, &BattleTimeButton(button), target) in &buttons {
         let room = if target.logical_size().y <= SHORT_VIEW_PX {
             ButtonRoom::Compact
         } else {
             ButtonRoom::Full
         };
-        nodes.fit(entity, button, skin, room);
+        nodes.fit(entity, button, room);
     }
 }
 
@@ -2157,6 +2152,7 @@ fn set_world_text_position(
 
 #[cfg(test)]
 mod tests {
+    use crate::ui_feedback::Skin;
     use std::time::Duration;
 
     use af_sim::{

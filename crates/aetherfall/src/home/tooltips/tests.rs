@@ -93,17 +93,14 @@ fn a_line_that_nothing_shows_is_refused() {
 #[test]
 fn a_wrong_word_in_braces_is_refused() {
     let mut entries = entries();
-    entries.insert(
-        "time.locked".to_owned(),
-        "3x works from day {day}.".to_owned(),
-    );
+    entries.insert("key.press".to_owned(), "Key: {cap}.".to_owned());
 
     let refused = parse(&entries);
 
     assert!(matches!(
         refused,
         Err(TipWordsError::Slot {
-            key: "time.locked",
+            key: "key.press",
             ..
         })
     ));
@@ -329,18 +326,6 @@ fn detail_of(app: &mut App, button: TimeButton) -> Option<String> {
         .1
         .detail
         .clone()
-}
-
-#[test]
-fn a_grey_triple_names_its_day() {
-    let scratch = Scratch::new("tooltips-locked");
-    let (mut app, _) = table(&scratch);
-    stand(&mut app, staged_save("board_day8"));
-
-    assert_eq!(
-        detail_of(&mut app, TimeButton::Triple).as_deref(),
-        Some("3x works from Day 16 of 45.")
-    );
 }
 
 /// The clock has the story's date; its words name the day as The Month counts it.

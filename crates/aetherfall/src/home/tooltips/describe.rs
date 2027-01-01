@@ -43,7 +43,7 @@ use crate::{
             ShelfItem, SourceLink,
         },
         month_window::{CloseTheMonth, DayCell},
-        month_words::{date_words, words_of_day},
+        month_words::date_words,
         news_panel::{NewsButton, NewsClose, NewsOpen, NewsSwitchButton},
         next_step_line::NextStepLine,
         on_foot::{WALK_KEY, WalkButton},
@@ -576,13 +576,12 @@ fn why_not(answer: Result<(), HomeRefusal>) -> Tip {
 fn describe_time_buttons(
     mut pen: Pen,
     game: Res<HomeGame>,
-    look: Res<HomeLook>,
     holds: ClockHolds,
     buttons: Query<(Entity, &TimeButton)>,
 ) {
     let hold = holds.hold(&game);
     for (node, &button) in &buttons {
-        let words = time_words(&pen, &game, &look.text, button, hold);
+        let words = time_words(&pen, button, hold);
         pen.put(node, words);
     }
 }
@@ -599,18 +598,8 @@ fn describe_walk_button(mut pen: Pen, bare: Query<Entity, (With<WalkButton>, Wit
 }
 
 /// What a time button does, and then why it is grey, or else its key.
-fn time_words(
-    pen: &Pen,
-    game: &HomeGame,
-    text: &HomeText,
-    button: TimeButton,
-    hold: Option<ClockHold>,
-) -> Tooltip {
+fn time_words(pen: &Pen, button: TimeButton, hold: Option<ClockHold>) -> Tooltip {
     let about = pen.about(time_about(button));
-    if button == TimeButton::Triple && !game.sim.fast_allowed() {
-        let from = words_of_day(game.sim.data().clock.fast_from_day, &game.sim, text);
-        return about.with_detail(pen.filled(Tip::TimeLocked, &[("date", &from)]));
-    }
     if let Some(hold) = hold {
         return match held_tip(hold) {
             Some(held) => about.with_detail(pen.line(held)),

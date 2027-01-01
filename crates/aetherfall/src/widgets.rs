@@ -536,7 +536,7 @@ fn raised_button<M: Component>(
 ) -> impl Bundle {
     let fill = match look {
         ButtonLook::Brass | ButtonLook::BrassIn => UiTheme::ACCENT,
-        ButtonLook::Slate | ButtonLook::BrassInDimmed | ButtonLook::Flat => UiTheme::PANEL_BG,
+        ButtonLook::Slate | ButtonLook::BrassInDimmed => UiTheme::PANEL_BG,
     };
     let mut face = Node {
         justify_content: JustifyContent::Center,

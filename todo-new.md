@@ -336,7 +336,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Time buttons, follow-up (23/12/2026)
 
-- [ ] **[Home] The hint of the 3x button names the wrong condition** (found by home-manual's review, 31/12/2026). It says "3x works from day 16", but only a Say unlocks 3x (`unlock_fast` in `crates/af_home/src/covenant.rs`). In a Month without a finding proved before the Call there is no Say, and 3x never comes. Say "3x works after the Say". Places: `clock.fast_locked` in `data/home/text.ron`, `time.locked` in `data/home/tooltips.ron`, the log line and tests in `crates/aetherfall/src/home/time_buttons.rs`, `tooltips/tests.rs`. The rule itself stays. Small, no hurry.
+- [ ] **[Home] `clock.fast_from_day` and `fast_unlocked` have no reader left** (agent3, 02/01/2027). 3x is free from day 1 since the owner's word of that day, and the game no longer asks `HomeSim::fast_allowed`. The number in `data/home/home.ron` is part of the rules' hash and the flag part of the state's: taking them out refuses Months saved after their Weighing (`check_the_weighing_is_to_come` in `crates/af_home/src/save_fit.rs`) and re-records every home fixture. Take out the number, the flag, `unlock_fast`, `fast_allowed` and `fast_from_start` together with the next change of the home layout.
 - [ ] `clock.fast_locked` in `data/home/text.ron` is not listed in `HUD_LINES` (`home/text.rs`), so a
   text catalogue without it, or with a wrong placeholder for `{day}`, is not refused at load. S.
 

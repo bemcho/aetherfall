@@ -101,7 +101,7 @@
     ),
     clock: (
         month_days: 45,        // V2 L823 (one loop of 45 days), L1578 (the close at the dawn of day 46)
-        fast_from_day: 16,     // V2 L1509, L1554; owner call F12
+        fast_from_day: 16,     // V2 L1509, L1554. Locks nothing since the owner freed 3x (02/01/2027); another number would refuse Months saved after their Weighing
         fast_multiplier: 3,    // V2 L473, L1509 (pause, 1x, 3x)
         hash_every_ticks: 60,  // HA 3.17: one hash line per 15 s of home time
     ),
