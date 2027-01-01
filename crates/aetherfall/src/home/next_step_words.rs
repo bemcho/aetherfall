@@ -234,11 +234,19 @@ impl Words<'_> {
             "next.time_until"
         } else if self.is_about_to_dawn() {
             "next.time_dawn"
+        } else if self.is_on_the_way_to_the_weighing() {
+            "next.time"
         } else {
             // What the dawn brings has come, so the rest of a day is its dusk.
             "next.time_dusk"
         };
         self.t.line(key).replace("{d}", &day.to_string())
+    }
+
+    /// The Call is answered, and the gate opens only at the dawn after this day.
+    fn is_on_the_way_to_the_weighing(&self) -> bool {
+        let weighing = self.sim.ledger().weighing.as_ref();
+        weighing.is_some_and(|weighing| weighing.day == self.sim.day() && weighing.report.is_none())
     }
 
     fn is_about_to_dawn(&self) -> bool {
