@@ -15,7 +15,7 @@
 ## The release checker lets a level of the side stairs' railing hold another piece's shape
 
 - **What and where:** `tools/check_city_full_release.py` compares a railing mesh with its name and distance only
-  (`require_one_level_each`). All shapes of one level share one name, 44 of them in the city of 26/12/2026. The
+  (`levelled_pieces`). All shapes of one level share one name, 44 of them in the city of 26/12/2026. The
   lone post of an end in a bay's place, a bay of another length or slope, or far geometry under a near name passes.
   Counts, places and sizes stay right, so nothing else tells. Roofs have such a check (`require_levels_alike`).
 - **How it would show:** a piece of the railing jumps or changes its form when the eye comes near.
