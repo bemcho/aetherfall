@@ -842,6 +842,59 @@ mod tests {
         assert_eq!(nets(&sim), (JobChoice::MendingNets, 0, WorkStart::GoOn));
     }
 
+    /// Day 35 with the nets open. `job` was begun on `bench` on day 21 and stopped two days later.
+    /// 11 dusks bring 140 to the 620 in the purse, so that its Aim hangs on the 60 of the nets.
+    fn stopped_with_the_purse_near_its_aim(
+        month: &HomeSim,
+        bench: BenchId,
+        job: JobChoice,
+    ) -> HomeSim {
+        let mut sim = with_purse(month, aether(1_000));
+        act_accepted(&mut sim, assign(bench, job));
+        run_quietly_to_tick(&mut sim, dawn_of(23) + 1);
+        act_accepted(&mut sim, HomeAction::Stop { bench });
+        run_quietly_to_tick(&mut sim, dawn_of(35) + 1);
+        with_purse(&sim, aether(620))
+    }
+
+    fn assert_goes_on_short_of_the_purse_aim(work: &Work) {
+        let short = out_of_reach_by(aether(40));
+        assert_eq!(
+            (work.start, work.price, work.purse_aim),
+            (WorkStart::GoOn, 0, short)
+        );
+    }
+
+    #[test]
+    fn the_nets_that_keep_the_purse_aim_come_before_a_stopped_research_or_readying() {
+        let ready_the_board = JobChoice::ReadyUse {
+            use_id: "PLA-2c.People".into(),
+        };
+        let month = covenant_month_at(home_with_the_pack(), 21);
+        for (bench, job) in [(BENCH_1, research("PLA-2d")), (BENCH_2, ready_the_board)] {
+            let sim = stopped_with_the_purse_near_its_aim(&month, bench, job.clone());
+            assert_goes_on_short_of_the_purse_aim(&work_on(&sim, bench, job).unwrap());
+            assert_eq!(next_step(&sim), mend_the_nets(42, PurseAim::Kept));
+        }
+    }
+
+    #[test]
+    fn a_stopped_question_goes_on_before_the_nets_which_then_keep_the_purse_aim() {
+        let month = only_the_question_left_at(21);
+        let mut sim = stopped_with_the_purse_near_its_aim(&month, BENCH_1, ask_about_weather());
+        let NextStep::PutToWork { work, .. } = next_step(&sim) else {
+            panic!("{:?}", next_step(&sim));
+        };
+        assert_eq!(
+            (&work.job, work.end),
+            (&ask_about_weather(), WorkEnd::OnDay(40))
+        );
+        assert_goes_on_short_of_the_purse_aim(&work);
+        // Only the other Bench mends nets, so the question takes none from it.
+        act_accepted(&mut sim, assign(BENCH_1, work.job));
+        assert_eq!(next_step(&sim), mend_the_nets(42, PurseAim::Kept));
+    }
+
     // Rule 5.
     #[test]
     fn a_use_that_helps_a_short_aim_is_built_for_it() {
