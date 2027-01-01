@@ -1114,11 +1114,12 @@ mod tests {
         let file = scratch.0.join("great_hall_light.ron");
         let (mut app, _) = home_with_the_hall();
         house_lamps::add(&mut app);
+        let lamps = "wall_lamps: 250000.0";
+        assert!(BUILT_IN_STRENGTHS.contains(lamps), "{lamps}");
         app.insert_resource(ChangedStrengths::Named(file.clone()));
         let built_in = HallStrengths::built_in().wall_lamps();
         for (number, lumens) in [("1234.0", 1234.), ("5678.0", 5678.)] {
-            let text = BUILT_IN_STRENGTHS
-                .replace("wall_lamps: 250000.0", &format!("wall_lamps: {number}"));
+            let text = BUILT_IN_STRENGTHS.replace(lamps, &format!("wall_lamps: {number}"));
             std::fs::write(&file, text).expect("a changed file");
             app.world_mut().insert_resource(a_walk());
             app.update();

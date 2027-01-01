@@ -6,11 +6,12 @@
   and unpacks it with the system's `unzip` (`unzip_file`), `tools/install_city.ps1` with .NET's `ZipFile`. Linux
   did it with the real archive. macOS brings an `unzip` of its own, and the Windows script was only run under
   PowerShell 7 on Linux with small archives. Whether both take a ZIP64 file is not known.
-- **How it would show:** `cannot list the base archive` or `could not unpack the base city` after the whole download.
+- **How it would show:** `cannot list the base archive` or `could not unpack the base city` after the whole download;
+  on Windows an error of .NET, for the script has no words of its own for it.
 - **Found:** 29/12/2026, by the review of the installer; written down 01/01/2027.
 - **Suggested fix:** One installation of the published city on a Mac and one on Windows PowerShell 5.1. The quick
-  first look on a Mac is `unzip -Z1 ARCHIVE > /dev/null; echo $?` on the joined archive: 0 is good. If it fails,
-  offer the city as archives below 4 GiB.
+  first look on a Mac is `unzip -Z1 ARCHIVE > /dev/null; echo $?` on the joined archive. It only lists:
+  0 is a good sign, not yet the proof. If it fails, offer the city as archives below 4 GiB.
 
 ## The release checker lets a level of the side stairs' railing hold another piece's shape
 
