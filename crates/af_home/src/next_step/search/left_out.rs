@@ -175,7 +175,7 @@ fn share_an_end(ends: &[Aims], others: &[Aims]) -> bool {
 /// `Month::of(seed)` plays to it again.
 struct Case {
     cost: Cost,
-    /// Whether the player could know the loss on that day.
+    /// Whether the player could know on that day that the purse Aim is lost.
     is_certain: bool,
     seed: u64,
     day: Day,
@@ -197,9 +197,17 @@ impl Case {
         format!("{hint}: {}", self.change())
     }
 
+    fn is_certain_and_in_vain(&self) -> bool {
+        self.is_certain && self.won().is_empty()
+    }
+
+    fn won(&self) -> Vec<Aim> {
+        self.with_it.gained_over(&self.without_it)
+    }
+
     fn change(&self) -> String {
         let lost = self.without_it.gained_over(&self.with_it);
-        let won = self.with_it.gained_over(&self.without_it);
+        let won = self.won();
         let certain = if self.is_certain { ", certain" } else { "" };
         format!("lost {lost:?}, won {won:?}{certain}")
     }
@@ -247,9 +255,11 @@ impl StepsLeftOut {
         let with_it = best_ends(sim, &month.answers, next_step);
         let without_it = best_ends(sim, &month.answers, |sim| next_step_without(sim, &left_out));
         if let Some(cost) = Cost::of(&hint, &with_it, &without_it) {
+            let lost = without_it[0].gained_over(&with_it[0]);
             self.cases.push(Case {
                 cost,
-                is_certain: loses_the_purse_aim_for_certain(sim, &hint),
+                is_certain: lost.contains(&Aim::Purse)
+                    && loses_the_purse_aim_for_certain(sim, &hint),
                 seed: month.random.seed,
                 day: sim.ledger().day,
                 tick: sim.tick(),
@@ -276,9 +286,16 @@ impl StepsLeftOut {
             self.tell_sorts_of(cost);
             tell_the_first(self.of_cost(cost));
         }
-        let certain = || self.cases.iter().filter(|case| case.is_certain);
-        println!("{:5} certain on their day", certain().count());
-        tell_the_first(certain());
+        let in_vain = || {
+            self.cases
+                .iter()
+                .filter(|case| case.is_certain_and_in_vain())
+        };
+        println!(
+            "{:5} certain on their day, with no Aim won",
+            in_vain().count()
+        );
+        tell_the_first(in_vain());
     }
 
     fn tell_sorts_of(&self, cost: Cost) {

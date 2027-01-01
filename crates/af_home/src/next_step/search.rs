@@ -61,12 +61,13 @@ const CEILINGS: [(Kind, usize); 6] = [
 ];
 
 /// The steps in `FEW_MONTHS` that lose an Aim which the Month without them meets. No rule of the
-/// hint is against them.
+/// hint is against them. In none is an Aim lost for certain on its day but for the question, and
+/// then the hint tells the price. The other losses come of later events and orders.
 const COSTLY_STEPS: [(Cost, usize); 4] = [
-    (Cost::Unwarned, 4),
-    (Cost::Warned, 9),
-    (Cost::TradeUnwarned, 106),
-    (Cost::TradeWarned, 75),
+    (Cost::Unwarned, 1),
+    (Cost::Warned, 8),
+    (Cost::TradeUnwarned, 29),
+    (Cost::TradeWarned, 34),
 ];
 
 /// The same row of numbers for the same seed.
