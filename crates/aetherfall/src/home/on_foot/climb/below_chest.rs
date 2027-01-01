@@ -134,10 +134,13 @@ impl Climb {
         (!step.blocked).then_some(step.feet)
     }
 
-    /// The boots may still stand on something: on the walk to where the climb
-    /// begins, and while the hands of a pull without a hang take hold.
+    /// The boots may still stand on something: until the fitted clip lifts the
+    /// body, and while the hands of a pull without a hang take hold.
     pub(in super::super) fn lifts_off_the_ground(&self) -> bool {
-        self.elapsed_s < self.approach_s || self.approach_s > 0. && self.bracing_feet()
+        match self.grip {
+            Some(_) => self.approach_s > 0. && self.bracing_feet(),
+            None => self.phase() < FIRST_HAND,
+        }
     }
 
     /// The hands close during the last of the approach, and the pull begins

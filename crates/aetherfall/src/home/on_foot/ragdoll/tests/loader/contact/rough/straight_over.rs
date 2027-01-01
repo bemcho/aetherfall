@@ -95,43 +95,15 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
         if tick < press {
             continue;
         }
+        // Who stands has the soles of somebody who walks there.
+        if tick > press && walk.walker.posture == Posture::Standing {
+            break;
+        }
         let palette = sampled.palette(world);
         let depth_m = deepest_of(world, &sampled, palette.clone()).0;
-        if depth_m > 0.03 {
-            let (d, i, at) = deepest_of(world, &whole, whole.palette(world));
-            let joint = strongest_joint(&whole, &whole.points[i]);
-            let one = rules.scale.metres(1.);
-            let stone = world.resource::<Stone>();
-            let ankle = world.get::<GlobalTransform>(joint).unwrap();
-            println!(
-                "TICK {} {d:.4} {} at {:.3} feet {:.3} joint {:.3} by hand {}",
-                tick - press,
-                world.get::<Name>(joint).unwrap(),
-                (at - feet) / one,
-                (walk.walker.feet - feet) / one,
-                (ankle.translation() - feet) / one,
-                walk.walker.balance.reach.length_m > 0.
-                    && format!("{:?}", walk.walker.posture).contains("edge"),
-            );
-            let side = Vec3::Y.cross(ahead);
-            for along in [-0.1, 0., 0.1, 0.2, 0.3] {
-                let row: Vec<_> = [-0.1, -0.05, 0., 0.05, 0.1]
-                    .map(|aside| {
-                        let p = ankle.translation() + (ahead * along + side * aside) * one;
-                        stone
-                            .floor(p.with_y(walk.walker.feet.y), 0.35 * one, 0.4 * one)
-                            .map(|(y, n)| (((y - feet.y) / one * 1000.).round(), n.y))
-                    })
-                    .into();
-                println!("     {along}: {row:?}");
-            }
-        }
         worst.push((depth_m, tick - press, palette));
         worst.sort_by(|a, b| b.0.total_cmp(&a.0));
         worst.truncate(WORST_PICTURES);
-        if walk.walker.posture == Posture::Standing {
-            break;
-        }
     }
     let world = app.world();
     let ((depth_m, index, at), tick) = worst

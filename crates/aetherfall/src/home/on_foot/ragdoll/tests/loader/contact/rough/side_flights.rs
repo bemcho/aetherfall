@@ -75,43 +75,29 @@ const FROM_THE_END: f32 = 1.3;
 /// A railing, and how far up it something happens with Space from standing and with Space at a run.
 type Shares<'a> = (&'static str, &'a [f32], &'a [f32]);
 
-/// Where the hands do not take the surveyor over: how far up the railing, with Space from standing
-/// and with Space at a run. Nobody gets over five railings. A wall stands 0.1 real metres behind 3-1
-/// and 10-1 and 0.75 real metres behind east 64-3. Between east 62-4 and 63-3 lies a slot 1.1 real
-/// metres wide and up to 5.8 real metres deep.
+/// Where the surveyor does not get over: how far up the railing, with Space from standing and with
+/// Space at a run. They jump on the spot there and never hang. Nobody gets over five railings. A wall
+/// stands 0.1 real metres behind 3-1 and 10-1 and 0.75 real metres behind east 64-3. Between east 62-4
+/// and 63-3 lies a slot 1.1 real metres wide and up to 5.8 real metres deep. At 35-1, half way up, a
+/// run ends in a jump since 01/01/2027: before, the hands turned to a low lip beside the way.
 #[rustfmt::skip]
-const HELD_BACK: [Shares<'static>; 26] = [
+const HELD_BACK: [Shares<'static>; 15] = [
     ("1-1", &[0.25, 0.5], &[0.25, 0.5]),
     ("3-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("4-0", &[], &[0.5]),
-    ("5-0", &[], &[0.75]),
-    ("6-1", &[], &[0.75]),
-    ("8-1", &[], &[0.5]),
     ("10-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("24-1", &[], &[0.25]),
-    ("26-1", &[0.25, 0.5], &[0.25, 0.5]),
-    ("31-0", &[0.25], &[0.5]),
-    ("35-1", &[0.25], &[0.25]),
-    ("37-1", &[], &[0.25]),
+    ("26-1", &[0.5], &[0.5]),
+    ("31-0", &[0.25], &[]),
+    ("35-1", &[], &[0.25, 0.5]),
     ("39-1", &[0.5], &[0.5, 0.75]),
     ("41-0", &[], &[0.5, 0.75]),
-    ("42-0", &[], &[0.5]),
-    ("43-0", &[], &[0.25]),
-    ("44-1", &[], &[0.25]),
     ("46-1", &[0.25], &[0.25]),
-    ("east 62-0", &[0.25], &[0.75]),
+    ("east 62-0", &[0.25], &[]),
     ("east 62-4", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("east 63-0", &[0.75], &[0.5, 0.75]),
+    ("east 63-0", &[0.75], &[0.75]),
     ("east 63-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("east 63-6", &[], &[0.5]),
-    ("east 64-0", &[0.25], &[0.5, 0.75]),
+    ("east 64-0", &[0.25], &[0.5]),
     ("east 64-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("east 64-9", &[], &[0.25]),
 ];
-
-/// Where the surveyor catches the hand rail and keeps hanging from it. In an earlier run of this test
-/// they hung there at a run too. Why is not known.
-const HANGS: [Shares<'static>; 1] = [("31-0", &[0.25], &[])];
 
 impl Rail {
     /// A place `share` of the way up, `beside` city units from the railing, over the steps.
@@ -251,26 +237,17 @@ impl std::fmt::Display for Crossing {
     }
 }
 
-/// How far up a railing the surveyor does not get over it, and where they still hang from it.
-#[derive(Default)]
-struct Tries {
-    held: Vec<f32>,
-    hanging: Vec<f32>,
-}
-
 #[test]
 #[ignore = "opens the installed walking cells and the surveyor"]
 fn space_takes_the_surveyor_over_the_side_railings_but_where_named() {
     let mut stairs = OnTheStairs::open();
-    let (mut held, mut hanging) = (Vec::new(), Vec::new());
+    let mut held = Vec::new();
     for rail in &RAILS {
-        let standing = tries_over(&mut stairs, rail, Keys::Space, BESIDE);
-        let running = tries_over(&mut stairs, rail, Keys::SpaceAtARun, RUN_UP);
-        held.push((rail.name, standing.held, running.held));
-        hanging.push((rail.name, standing.hanging, running.hanging));
+        let standing = held_back(&mut stairs, rail, Keys::Space, BESIDE);
+        let running = held_back(&mut stairs, rail, Keys::SpaceAtARun, RUN_UP);
+        held.push((rail.name, standing, running));
     }
     assert_eq!(where_any(&held), HELD_BACK);
-    assert_eq!(where_any(&hanging), HANGS);
 }
 
 /// The railings of `found` where it happened at all.
@@ -282,25 +259,27 @@ fn where_any<'a>(found: &'a [(&'static str, Vec<f32>, Vec<f32>)]) -> Vec<Shares<
         .collect()
 }
 
-/// These keys from `beside` city units before the railing, at three places along it.
-fn tries_over(stairs: &mut OnTheStairs, rail: &Rail, keys: Keys, beside: f32) -> Tries {
-    let mut tries = Tries::default();
+/// These keys from `beside` city units before the railing, at three places along it. How far up it
+/// they do not lead over.
+fn held_back(stairs: &mut OnTheStairs, rail: &Rail, keys: Keys, beside: f32) -> Vec<f32> {
+    let mut held = Vec::new();
     for share in [0.25, 0.5, 0.75] {
         take_refusals();
         let start = stairs.standing_at(rail.place(share, beside), -rail.steps);
         let crossing = cross(stairs, start, keys, rail);
         println!("OVER {} {share} {keys:?}: {crossing}", rail.name);
-        match crossing.posture {
-            Posture::Standing => {}
-            Posture::Climbing(_) => tries.hanging.push(share),
-            other => panic!("{} {share} {keys:?} ends {other:?}", rail.name),
-        }
+        assert_eq!(
+            crossing.posture,
+            Posture::Standing,
+            "{} {share} {keys:?}",
+            rail.name
+        );
         if crossing.behind_m < 0. {
             println!("     refused: {:?}", counted(take_refusals()));
-            tries.held.push(share);
+            held.push(share);
         }
     }
-    tries
+    held
 }
 
 /// These keys, then W while the hands hold, until the walker stands or lies again, for at most 9 s.

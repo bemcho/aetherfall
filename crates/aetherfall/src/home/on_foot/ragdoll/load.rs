@@ -119,7 +119,8 @@ impl Skin {
             for x in [-0.035, 0.045] {
                 let centre = Vec3::new(
                     x * bind.translation.x.signum(),
-                    0.055 - bind.translation.y,
+                    // A pitched boot must not feel the floor it stands on.
+                    0.066 - bind.translation.y,
                     toe - 0.04,
                 );
                 let at = ankle.translation + turn * centre;
