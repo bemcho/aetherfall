@@ -11,7 +11,8 @@ use serde::Deserialize;
 use super::{OnFoot, OnFootSystems, great_hall::HallStrengths, rooms::House};
 use crate::home::{HomeScene, driver::HomeLook};
 
-const COLOUR: Color = Color::srgb(1.0, 0.72, 0.45);
+/// The lantern towers' lamps have it too.
+pub(super) const COLOUR: Color = Color::srgb(1.0, 0.72, 0.45);
 const RADIUS_UNITS: f32 = 0.6;
 const PENDANT_LUMENS: f32 = 1_200_000.;
 const PENDANT_RANGE_UNITS: f32 = 34.;

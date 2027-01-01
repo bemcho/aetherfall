@@ -61,9 +61,9 @@ class InstalledPondAndRail(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        city = Path(os.environ.get("AETHERFALL_CITY_DIR") or data / "aetherfall/release-2c4e6706-r26/city")
+        city = Path(os.environ.get("AETHERFALL_CITY_DIR") or data / "aetherfall/release-2c4e6706-r27/city")
         if not city.exists() and not os.environ.get("AETHERFALL_CITY_DIR"):
-            raise unittest.SkipTest("R26 is not installed")
+            raise unittest.SkipTest("R27 is not installed")
         _, rows = registered_parts(city)
         parts = {p["id"]: p for p in rows}
 

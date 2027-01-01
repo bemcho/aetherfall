@@ -3,6 +3,7 @@ use crate::{
     ids::{BenchId, PerFaction},
     ledger::Rider,
     measures::{self, Measures},
+    schedule::{self, EventPlan},
     time::{BenchDays, Day},
 };
 use af_cards::{
@@ -13,7 +14,7 @@ use af_cards::{
 };
 use af_sim::{LossCause, fixed::PerMille, ids::Faction};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fmt, fs, path::Path};
+use std::{collections::BTreeSet, fmt, fs, num::NonZeroU16, path::Path};
 
 const HOME_RON: &str = include_str!("../../../data/home/home.ron");
 const TREE_FILE: &str = "tree_pla.ron";
@@ -22,7 +23,7 @@ const PATTERNS_FILE: &str = "pattern_book.ron";
 const PATTERNS_RON: &str = include_str!("../../../data/home/pattern_book.ron");
 pub(crate) const EVENTS_FILE: &str = "events.ron";
 const EVENTS_RON: &str = include_str!("../../../data/home/events.ron");
-const MONTHS_PER_YEAR: u16 = 12; // V2 L470
+const MONTHS_PER_YEAR: u32 = 12; // V2 L470
 const BENCH_HALLS: usize = 2;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -66,6 +67,16 @@ pub struct HomeData {
     pub patterns: Vec<PatternRow>,
     #[serde(default)]
     pub events: Vec<ScriptedEvent>,
+    /// The days the Months have them on.
+    #[serde(default)]
+    pub event_plan: EventPlan,
+}
+/// `events.ron`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventsFile {
+    plan: EventPlan,
+    events: Vec<ScriptedEvent>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,27 +198,28 @@ impl ClampRules {
     }
 }
 impl CalendarRules {
-    pub fn date_of(&self, day: Day) -> CalendarDate {
-        let offset = day - 1;
+    /// The date `days` after the first day of play; the year turns over after its last month.
+    fn date_after(&self, days: u32) -> CalendarDate {
+        let per_month = u32::from(self.days_per_month);
+        let months = u32::from(self.month - 1) + days / per_month;
+        let part = |count: u32| u16::try_from(count).expect("no Month number reaches so far");
         CalendarDate {
-            year: self.year,
-            month: self.month + offset / self.days_per_month,
-            day: offset % self.days_per_month + 1,
+            year: self.year + part(months / MONTHS_PER_YEAR),
+            month: part(months % MONTHS_PER_YEAR + 1),
+            day: part(days % per_month + 1),
         }
     }
-    fn validate(&self, days: Day) -> Result<(), HomeDataError> {
+    fn validate(&self) -> Result<(), HomeDataError> {
         if self.days_per_month == 0 {
             return Err(HomeDataError::new(
                 "calendar.days_per_month",
                 "must be positive",
             ));
         }
-        if !(1..=MONTHS_PER_YEAR).contains(&self.month)
-            || days / self.days_per_month > MONTHS_PER_YEAR - self.month
-        {
+        if !(1..=MONTHS_PER_YEAR).contains(&self.month.into()) {
             return Err(HomeDataError::new(
                 "calendar.month",
-                "start and close must fall within the same year",
+                format!("expected 1 to {MONTHS_PER_YEAR}"),
             ));
         }
         Ok(())
@@ -299,7 +311,7 @@ impl HomeData {
         let mut data: Self =
             ron::from_str(home_ron).map_err(|e| HomeDataError::new("(parse)", e))?;
         data.clock.validate()?;
-        data.calendar.validate(data.clock.month_days)?;
+        data.calendar.validate()?;
         data.start.validate()?;
         data.clamp.validate()?;
         data.tender.validate(data.clock.month_days)?;
@@ -329,9 +341,12 @@ impl HomeData {
         data.patterns =
             parse_patterns(patterns).map_err(|e| HomeDataError::at(PATTERNS_FILE, "(parse)", e))?;
         data.validate_patterns()?;
-        data.events =
+        let events: EventsFile =
             ron::from_str(events).map_err(|e| HomeDataError::at(EVENTS_FILE, "(parse)", e))?;
-        events::validate_events(&data.events, data.clock.month_days, data.echo.day)?;
+        data.events = events.events;
+        data.event_plan = events.plan;
+        events::validate_events(&data.events)?;
+        schedule::validate_plan(&data)?;
         Ok(data)
     }
     fn validate_patterns(&self) -> Result<(), HomeDataError> {
@@ -389,6 +404,13 @@ impl HomeData {
             }
         }
         Ok(())
+    }
+    /// The date of `day` in the Month of play `month`: each Month begins on the day after the last
+    /// day of the one before it.
+    pub fn date_of(&self, month: NonZeroU16, day: Day) -> CalendarDate {
+        let months_before = u32::from(month.get() - 1);
+        let days_before = months_before * u32::from(self.clock.month_days) + u32::from(day - 1);
+        self.calendar.date_after(days_before)
     }
     pub fn entry(&self, id: &str) -> Option<&TreeEntry> {
         self.tree.iter().find(|e| e.id == id)
@@ -1036,7 +1058,7 @@ mod tests {
             (err.file.as_str(), err.field.as_str()),
             ("events.ron", "(parse)")
         );
-        assert!(err.message.contains("6:"), "{err}");
+        assert!(err.message.contains("35:"), "{err}");
     }
     #[test]
     fn builtin_data_holds_the_seven_rows_and_the_start_purse() {
@@ -1539,15 +1561,33 @@ mod tests {
 
     #[test]
     fn the_calendar_has_30_day_months() {
-        let calendar = HomeData::builtin().unwrap().calendar;
+        let data = HomeData::builtin().unwrap();
         for (slice, month, day) in [(1, 1, 1), (30, 1, 30), (31, 2, 1), (45, 2, 15), (46, 2, 16)] {
             assert_eq!(
-                calendar.date_of(slice),
+                data.date_of(NonZeroU16::MIN, slice),
                 CalendarDate {
                     year: 340,
                     month,
                     day
                 }
+            );
+        }
+    }
+    #[test]
+    fn the_date_runs_on_from_month_to_month_and_the_year_turns_over() {
+        let data = HomeData::builtin().unwrap();
+        for (month_of_play, day_of_play, (year, month, day)) in [
+            (2, 1, (340, 2, 16)),
+            (2, 45, (340, 3, 30)),
+            (3, 1, (340, 4, 1)),
+            (8, 45, (340, 12, 30)),
+            (9, 1, (341, 1, 1)),
+            (17, 1, (342, 1, 1)),
+        ] {
+            let month_of_play = NonZeroU16::new(month_of_play).unwrap();
+            assert_eq!(
+                data.date_of(month_of_play, day_of_play),
+                CalendarDate { year, month, day }
             );
         }
     }
@@ -1572,7 +1612,6 @@ mod tests {
                 "clock.hash_every_ticks",
             ),
             ("month: 1", "month: 13", "calendar.month"),
-            ("month: 1", "month: 12", "calendar.month"),
             (
                 "days_per_month: 30",
                 "days_per_month: 0",

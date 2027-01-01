@@ -211,12 +211,11 @@ def heap_up(city, parts, heaps, house=None, gardens=None, *, moving_lift=False):
         raise BakeError("stone fills the rooms of this city: run cut_weigh_house_rooms.py on it first")
 
 
-def rim_of_the_water(city, heaps):
-    rim = WaterRim(water_faces(city))
+def rim_round(water, heaps):
     for cell in sorted(heaps.cells):
         east, south = cell
-        rim.lay_ground(heaps.faces(cell), Square(east * CELL, south * CELL, CELL, CELL))
-    return rim.faces()
+        water.lay_ground(heaps.faces(cell), Square(east * CELL, south * CELL, CELL, CELL))
+    return water.faces()
 
 
 def flow_sum(city):
@@ -280,7 +279,9 @@ def bake_into(city, out, heaps, house=None, gardens_folder=None, greenhouse=None
     # Before the long work, so that a wrong folder is told at once.
     greenhouse_stone = greenhouse_faces(greenhouse, digest) if greenhouse else None
     heap_up(city, parts, heaps, house, gardens, moving_lift=moving_lift)
-    rim = rim_of_the_water(city, heaps)
+    water = WaterRim(water_faces(city))
+    heaps.add(water.footing())  # Before the rim: it is ground too.
+    rim = rim_round(water, heaps)
     for faces in (rim, gardens.trunks()) if gardens else (rim,):
         heaps.add(faces)
         if house:

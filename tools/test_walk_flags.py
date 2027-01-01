@@ -24,7 +24,7 @@ class WalkFlagsTests(unittest.TestCase):
         env = {"PWQ_TREE": tree, "BEVY_ASSET_ROOT": tree, "HOME": f"{private}/home",
                "XDG_DATA_HOME": f"{private}/data", "XDG_CONFIG_HOME": f"{private}/config"}
         home = pwd.getpwuid(os.getuid()).pw_dir
-        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r26/city"
+        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r27/city"
         for overrides, art, layout in [
             ({}, city, city),
             ({"AETHERFALL_CITY_WALK_DIR": "/other art"}, "/other art", city),
@@ -45,7 +45,7 @@ class WalkFlagsTests(unittest.TestCase):
     def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
         # The installed release in the player's own data folder, never the retired city folder
         # and never the walk's scratch XDG root.
-        default = "/player home/.local/share/aetherfall/release-2c4e6706-r26/city"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r27/city"
         scratch = {"HOME": "/player home", "XDG_DATA_HOME": "/scratch/data",
                    "XDG_CONFIG_HOME": "/scratch/config"}
         host = {"AETHERFALL_CITY_DIR": "/host/art", "AETHERFALL_CITY_LAYOUT_DIR": "/host/layout"}
@@ -127,20 +127,26 @@ class WalkFlagsTests(unittest.TestCase):
                                      "walk_city_access.sh", "walk_frame_rate.sh",
                                      "walk_month_end.sh", "walk_splash.sh"))
 
-    def test_walk_settings_stores_clouds_shade_and_tooltips_off_unless_the_walk_names_them(self):
+    def test_walk_settings_stores_clouds_shade_tooltips_and_hint_off_unless_the_walk_names_them(self):
         for lines, expected in [
-            ([], ["game.clouds = off", "game.tooltips = off"]),
+            ([], ["game.clouds = off", "game.tooltips = off", "game.next_step = off"]),
             (["game.gardens = off"],
-             ["game.gardens = off", "game.clouds = off", "game.tooltips = off"]),
+             ["game.gardens = off", "game.clouds = off", "game.tooltips = off", "game.next_step = off"]),
             (["game.clouds = high", "game.steam = off"],
-             ["game.clouds = high", "game.steam = off", "game.tooltips = off"]),
-            (["game.tooltips = on"], ["game.tooltips = on", "game.clouds = off"]),
+             ["game.clouds = high", "game.steam = off", "game.tooltips = off", "game.next_step = off"]),
+            (["game.tooltips = on"],
+             ["game.tooltips = on", "game.clouds = off", "game.next_step = off"]),
+            (["game.next_step = on"],
+             ["game.next_step = on", "game.clouds = off", "game.tooltips = off"]),
             (["game.tooltips = on", "game.clouds = ultra"],
-             ["game.tooltips = on", "game.clouds = ultra", "game.gfx_city_clouds = off"]),
+             ["game.tooltips = on", "game.clouds = ultra", "game.gfx_city_clouds = off",
+              "game.next_step = off"]),
             (["game.clouds = ultra", "game.gfx_city_clouds = on"],
-             ["game.clouds = ultra", "game.gfx_city_clouds = on", "game.tooltips = off"]),
+             ["game.clouds = ultra", "game.gfx_city_clouds = on", "game.tooltips = off",
+              "game.next_step = off"]),
             (["game.gfx_city_clouds = on", "game.clouds = ultra"],
-             ["game.gfx_city_clouds = on", "game.clouds = ultra", "game.tooltips = off"]),
+             ["game.gfx_city_clouds = on", "game.clouds = ultra", "game.tooltips = off",
+              "game.next_step = off"]),
         ]:
             with self.subTest(lines=lines):
                 output = subprocess.check_output(

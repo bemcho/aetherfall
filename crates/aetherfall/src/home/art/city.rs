@@ -154,18 +154,22 @@ struct FilePin<'a> {
 /// railings outward from the great stair's lowest lanterns are gone (owner, the same day: "remove
 /// those railings").
 /// Streets, heights, water, maps and plants still match R25.
+/// R27 adds six of the square's benches beside narrow ways, and the side stairs' low walls end inside
+/// the four lantern pillars. The two lantern towers have a door, a stair and a terrace one can walk on,
+/// and their boxes in the table are as wide as the terraces. Streets, heights, water, maps and plants
+/// still match R26.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r26/city",
+    folder_in_data: "release-2c4e6706-r27/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "1d200b2c862b7b8b9e3550582affeb7c8634cda941fa760c21e8e2b330e75003",
-        register_pin: "4efbb55c7c41d6d09042af62e3521e3c99e3d2f3618443c49bb3ce84e942db92",
+        placement_pin: "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea",
+        register_pin: "a5199a6169748e80da9974b88105e4c99140f177c2d38822939240f84480e7be",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
+    table_pin: "b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
     heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 

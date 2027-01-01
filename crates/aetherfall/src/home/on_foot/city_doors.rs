@@ -150,6 +150,11 @@ impl CityDoors {
         self.0.get(&id).is_some_and(|entry| entry.hinge.is_open())
     }
 
+    /// Whether nobody can look through it. A city without this door has none that could be open.
+    pub(super) fn is_shut(&self, id: u16) -> bool {
+        self.0.get(&id).is_none_or(|entry| entry.hinge.is_shut())
+    }
+
     fn boxes(&self) -> Vec<MovingBox> {
         self.0
             .values()
@@ -176,7 +181,7 @@ pub(super) fn add(app: &mut App) {
     .add_systems(OnExit(AppState::Home), leave);
 }
 
-fn panel_name(name: &str) -> Option<(u16, usize, usize)> {
+pub(super) fn panel_name(name: &str) -> Option<(u16, usize, usize)> {
     let (side, rest) = name.strip_prefix("door-")?.split_once('-')?;
     let (level, id) = rest.split_once('-')?;
     let side = match side {

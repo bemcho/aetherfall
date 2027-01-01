@@ -10,6 +10,8 @@
 //! unless the filing toast, the tree wall or the news digest is in the way. Then it tries the foot
 //! of the screen. If neither place fits, it stays out of sight until there is room.
 
+use std::ops::RangeInclusive;
+
 use af_home::{
     command::{HomeAction, Prompt},
     events::{self, ScriptedEvent},
@@ -29,6 +31,7 @@ use super::{
     driver::{HomeGame, HomeLook},
     hud_alerts::AlertButton,
     news_panel::NewsPanel,
+    next_step_line::HintRoom,
     text::{ChoiceRow, HomeText, event_body, event_rows, event_title},
     tree_wall::TREE_WALL_WINDOW,
     ui_toggle::home_ui_shown,
@@ -342,6 +345,7 @@ fn keep_the_echo_line_clear(
     toasts_and_digests: ToastsAndDigests,
     windows: Query<(&Draggable, Face)>,
     alerts: Query<Face, With<AlertButton>>,
+    hint: Option<Res<HintRoom>>,
     mut lines: EchoLines,
 ) {
     let tree_walls = windows
@@ -358,9 +362,10 @@ fn keep_the_echo_line_clear(
         .filter_map(rect_if_seen)
         .map(|alert| alert.min.y)
         .fold(f32::INFINITY, f32::min);
+    let own_top = ECHO_TOP_PX + hint.map_or(0., |room| room.below_top_row_px);
     for (measured, centre, screen, mut node, mut visibility) in &mut lines {
         let foot = (screen.logical_size().y - ECHO_FOOT_PX).min(alerts_top - PANEL_MARGIN_PX);
-        let top = clear_top(ui_rect(measured, centre), foot, &in_the_way);
+        let top = clear_top(ui_rect(measured, centre), own_top..=foot, &in_the_way);
         if let Some(top) = top.map(Val::Px)
             && node.top != top
         {
@@ -379,14 +384,15 @@ fn rect_if_seen(
     seen.get().then(|| ui_rect(node, centre))
 }
 
-/// The top of the first place where `line` covers nothing in its way: its own, or the one that ends
-/// at `foot`.
-fn clear_top(line: Rect, foot: f32, in_the_way: &[Rect]) -> Option<f32> {
+/// The top of the first place in `room` where `line` covers nothing in its way: its own, at the start
+/// of the room, or the one at the end.
+fn clear_top(line: Rect, room: RangeInclusive<f32>, in_the_way: &[Rect]) -> Option<f32> {
     let height = line.height();
-    [ECHO_TOP_PX, foot - height].into_iter().find(|&top| {
+    let (own_top, foot) = room.into_inner();
+    [own_top, foot - height].into_iter().find(|&top| {
         let place = Rect::new(line.min.x, top, line.max.x, top + height);
         let is_clear = |panel: &Rect| place.intersect(*panel).is_empty();
-        top >= ECHO_TOP_PX && in_the_way.iter().all(is_clear)
+        top >= own_top && in_the_way.iter().all(is_clear)
     })
 }
 
@@ -399,11 +405,20 @@ fn dismiss_the_echo(_activate: On<Activate>, mut game: ResMut<HomeGame>) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use af_home::{
         command::HomeEvent,
         data::HomeData,
         save::{read_save, save_text, write_save_text},
-        testkit::{from_state, open_event, refusal, state_of, with_purse},
+        schedule::EventDay,
+        testkit::{
+            act_accepted, act_nothing, dismiss_start_card, from_state, home, month_after,
+            open_event, refusal, run_quietly_to_dawn, run_quietly_to_tick, run_to_close, state_of,
+            with_purse,
+        },
+        time::{Day, dawn_of},
+        trace::HomeLog,
     };
     use af_news::date::day_of;
     use bevy::{
@@ -431,6 +446,7 @@ mod tests {
                 now_s,
             },
             news_panel::{NewsClose, add_news},
+            reach_tick,
             tree_wall::{TreeWallOpen, add_tree_wall},
         },
         tests::{Scratch, tap},
@@ -453,7 +469,18 @@ mod tests {
         sim
     }
 
-    /// The same day with the Echo waiting to be dismissed, as its dawn leaves it.
+    /// Fever's own day, its card just opened: the one day a save may hold it open.
+    fn home_on_the_fever_day() -> HomeSim {
+        let mut sim = after_the_say("say_people_tidewardens");
+        let day = sim.schedule().day_of(FEVER).expect("a first Month's event");
+        run_quietly_to_dawn(&mut sim, day);
+        act_nothing(&mut sim);
+        let card = Prompt::Event { id: FEVER.into() };
+        assert!(sim.ledger().prompts.contains(&card));
+        sim
+    }
+
+    /// Day 18 after a People win with the Echo waiting to be dismissed, as its dawn leaves it.
     fn home_with_the_echo() -> HomeSim {
         let sim = after_the_say("say_people_tidewardens");
         let mut state = state_of(&sim);
@@ -591,7 +618,7 @@ mod tests {
 
     #[test]
     fn the_card_is_rebuilt_when_the_purse_changes_its_rows() {
-        let mut app = app_on(home_with_the_card(FEVER));
+        let mut app = app_on(home_on_the_fever_day());
         let first = the_one::<EventCard>(&mut app);
         let courier = choices(&mut app)[0];
         assert!(!is_disabled(&app, courier));
@@ -638,7 +665,7 @@ mod tests {
 
     #[test]
     fn the_card_returns_after_a_save_and_load() {
-        let mut app = app_on(home_with_the_card(FEVER));
+        let mut app = app_on(home_on_the_fever_day());
         let before = texts_under::<EventCard>(&mut app);
         let scratch = Scratch::new("event-card-reload");
         let path = scratch.0.join("home-save.ron");
@@ -671,20 +698,80 @@ mod tests {
     }
 
     const SMALL_SCREEN: UVec2 = UVec2::new(720, 400);
-    const EVENT_IDS: [&str; 5] = [
-        "proof-hall-failure",
-        FEVER,
-        "mist-net-tear",
-        "lantern-bloom",
-        "old-script-found",
-    ];
+
+    fn every_event() -> Vec<String> {
+        let events = HomeData::builtin().unwrap().events.into_iter();
+        events.map(|event| event.id).collect()
+    }
+
+    /// Steps the Home of `app` through the dawn of `day` with its clock running, as play does, and
+    /// checks that the dawn opens the card of event `id` and tells of it.
+    fn meet_the_event(app: &mut App, id: &str, day: Day) {
+        let mut game_mut = app.world_mut().resource_mut::<HomeGame>();
+        run_quietly_to_tick(&mut game_mut.sim, dawn_of(day));
+        game_mut.speed = HomeSpeed::One;
+        reach_tick(app, dawn_of(day) + 1);
+        frames(app, 3);
+
+        let title = title_of(id);
+        assert_eq!(texts_under::<EventCard>(app)[0], title);
+        let told = format!("{title}, day {day}");
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        assert!(alerts.iter().any(|alert| alert.text == told), "{told}");
+    }
+
+    fn title_of(event: &str) -> String {
+        let text = HomeText::builtin().unwrap();
+        text.line(&format!("events.{event}.title")).to_owned()
+    }
+
+    fn answer_the_event(app: &mut App, id: &str) {
+        let choices = choices(app);
+        let mut open = choices.into_iter().filter(|row| !is_disabled(app, *row));
+        let choice = open.next().expect("a choice the player can take");
+        press(app, choice);
+        frames(app, 3);
+        assert!(all::<EventCard>(app).is_empty(), "{id} stays open");
+        let answered = game(app).sim.ledger().events_done.last();
+        assert_eq!(answered.map(|(event, _)| event.as_str()), Some(id));
+    }
+
+    /// Plays the Month of `app` to its close and begins the next.
+    fn begin_the_next_month(app: &mut App) {
+        let mut game_mut = app.world_mut().resource_mut::<HomeGame>();
+        run_to_close(&mut game_mut.sim);
+        act_accepted(&mut game_mut.sim, HomeAction::CloseMonth);
+        let mut next = month_after(&game_mut.sim);
+        dismiss_start_card(&mut next);
+        game_mut.log = HomeLog::new(next.data().hash(), None, next.setup().clone());
+        game_mut.sim = next;
+    }
+
+    #[test]
+    fn every_event_opens_is_shown_and_is_answered_in_some_later_month() {
+        const MOST_MONTHS: usize = 12;
+        let mut first = home();
+        dismiss_start_card(&mut first);
+        let mut app = app_on(first);
+        let mut met = BTreeSet::new();
+        for _ in 0..MOST_MONTHS {
+            begin_the_next_month(&mut app);
+            for EventDay { id, day } in game(&app).sim.schedule().events().to_vec() {
+                meet_the_event(&mut app, &id, day);
+                answer_the_event(&mut app, &id);
+                met.insert(id);
+            }
+        }
+        assert_eq!(met, BTreeSet::from_iter(every_event()));
+        assert_eq!(met.len(), 12);
+    }
 
     #[test]
     fn event_card_insets() {
         use crate::widgets::ui_fixtures::{WINDOW_VIEWS, WindowCase, face, parts};
         for (size, ui_scale) in WINDOW_VIEWS {
-            for id in EVENT_IDS {
-                let mut shown = Shown::with_the_card(View { size, ui_scale }, id);
+            for id in every_event() {
+                let mut shown = Shown::with_the_card(View { size, ui_scale }, &id);
                 let app = &mut shown.app;
                 let panel = the_one::<EventCard>(app);
                 let column = the_one::<CardColumn>(app);
@@ -695,7 +782,7 @@ mod tests {
                     let hit = parts(app, pair[1])[0];
                     let gap = if index == 0 { ACTION_HEIGHT_PX } else { 25. };
                     WindowCase {
-                        name: id,
+                        name: id.clone().leak(),
                         panel,
                         first: parts(app, panel)[0],
                         content: pair[0],
@@ -901,8 +988,8 @@ mod tests {
 
     #[test]
     fn the_event_card_fits_the_screen_and_holds_its_words() {
-        for id in EVENT_IDS {
-            let mut shown = Shown::with_the_card(FULL_VIEW, id);
+        for id in every_event() {
+            let mut shown = Shown::with_the_card(FULL_VIEW, &id);
             let card = shown.rect_of::<EventCard>();
             assert!(inside(FULL_VIEW.window(), card), "{id}: {card:?}");
             for part in parts_of::<EventCard>(&mut shown.app) {
@@ -917,13 +1004,13 @@ mod tests {
 
     #[test]
     fn the_fever_card_is_the_tallest() {
-        let height = |id| {
+        let height = |id: &str| {
             let mut shown = Shown::with_the_card(FULL_VIEW, id);
             shown.rect_of::<EventCard>().height()
         };
         let fever = height(FEVER);
-        for id in EVENT_IDS {
-            assert!(height(id) <= fever, "{id}");
+        for id in every_event() {
+            assert!(height(&id) <= fever, "{id}");
         }
     }
 
@@ -1234,8 +1321,8 @@ mod tests {
     fn the_echo_line_never_goes_up_into_the_top_row() {
         let line = Rect::new(400.0, 112.0, 880.0, 182.0);
         let wall = Rect::new(150.0, 112.0, 1130.0, 255.0);
-        assert_eq!(clear_top(line, 350.0, &[]), Some(ECHO_TOP_PX));
-        assert_eq!(clear_top(line, 350.0, &[wall]), Some(280.0));
-        assert_eq!(clear_top(line, 90.0, &[wall]), None);
+        assert_eq!(clear_top(line, ECHO_TOP_PX..=350.0, &[]), Some(ECHO_TOP_PX));
+        assert_eq!(clear_top(line, ECHO_TOP_PX..=350.0, &[wall]), Some(280.0));
+        assert_eq!(clear_top(line, ECHO_TOP_PX..=90.0, &[wall]), None);
     }
 }

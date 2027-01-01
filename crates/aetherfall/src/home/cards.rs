@@ -83,6 +83,7 @@ use super::{
     escape::{ClosesOnEscape, despawn_on_escape},
     hud::{HomeNotice, fly_to, show_in_notice},
     layout::{Place, TableLayout},
+    next_step_line::BelowTheHint,
     refusal::home_refusal_line,
     saved_games::{go_back_to_the_saved_month, start_a_new_month},
     scene::map_point,
@@ -459,6 +460,7 @@ fn filed_tender<'a>(message: &HomeEventMsg, ledger: &'a Ledger) -> Option<&'a Te
 fn spawn_filed_toast(commands: &mut Commands, theme: &UiTheme, words: String, until: Duration) {
     commands.spawn((
         FiledToast { until },
+        BelowTheHint(TOAST_TOP_PX),
         HomeScene,
         widgets::panel_at(Node {
             position_type: PositionType::Absolute,
@@ -675,7 +677,7 @@ fn open_say_card(
     if !cards.is_empty() || dismissing || !say_prompt_open(&game.sim) {
         return;
     }
-    let words = say_card(game.sim.ledger(), game.sim.data(), &look.text)
+    let words = say_card(&game.sim, &look.text)
         .expect("the Say opens its prompt after it makes the covenant");
     let covenant = game.sim.covenant_view().expect("the Say has a covenant");
     let continue_button = spawn_say_card(&mut commands, &theme, &look.text, &words, &covenant);

@@ -4,7 +4,7 @@ use af_home::{
     command::HomeAction,
     save::{save_text, write_save_text},
     sim::HomeSim,
-    testkit::act,
+    testkit::{act, act_accepted, home, month_after},
     time::dawn_of,
 };
 use bevy::{
@@ -12,8 +12,7 @@ use bevy::{
     input_focus::{InputFocus, InputFocusVisible},
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
-    ui_widgets::{Button, ButtonPlugin},
-    window::PrimaryWindow,
+    ui_widgets::Button,
 };
 use gt_save::{SaveTo, Slot};
 use gt_settings::{
@@ -28,13 +27,16 @@ use super::{
 use crate::{
     Action,
     home::{
+        StartCardPlaceholder,
         cards::{OpenTenderCard, card_homes::staged_at},
         covenant_scene::say_homes::staged_save,
         driver::HomeGame,
-        hud::{DateText, PurseAether, PurseBenches, PurseHeadroom, PurseIncome},
+        hud::{DateText, DocketTitle, PurseAether, PurseBenches, PurseHeadroom, PurseIncome},
         library::OpenLibrary,
-        live_home_app,
+        month_window::{DayCell, OpenTheMonth},
+        next_step_line::NextStepLine,
         saved_games::{SlotList, SlotWindow, open_slot_window, slots_folder},
+        table_fixture::{settle, stand, table},
         time_buttons::TimeButton,
         travel::ResultCard,
         tree_wall::TreeWallOpen,
@@ -44,9 +46,7 @@ use crate::{
     scene::HomeCover,
     tests::{Scratch, tap},
     ui_feedback::Interactive,
-    widgets::ui_fixtures::{
-        add_ui_layout, load_theme_fonts, open_the_screen, point_at, rect_on_screen,
-    },
+    widgets::ui_fixtures::{point_at, rect_on_screen},
 };
 
 const BUILTIN: &str = include_str!("../../../../../data/home/tooltips.ron");
@@ -140,34 +140,6 @@ fn no_line_names_a_key_as_a_fixed_letter() {
     assert!(named.is_empty(), "{named:?}");
 }
 
-/// Live Home on a laid-out screen that the pointer can move over.
-fn table(scratch: &Scratch) -> (App, Entity) {
-    let mut app = live_home_app(scratch, |app| {
-        add_ui_layout(app);
-        app.add_plugins(ButtonPlugin);
-        open_the_screen(app);
-    });
-    load_theme_fonts(&mut app);
-    settle(&mut app);
-    let world = app.world_mut();
-    let screen = world
-        .query_filtered::<Entity, With<PrimaryWindow>>()
-        .single(world)
-        .expect("one window");
-    (app, screen)
-}
-
-fn settle(app: &mut App) {
-    for _ in 0..4 {
-        app.update();
-    }
-}
-
-fn stand(app: &mut App, sim: HomeSim) {
-    app.world_mut().resource_mut::<HomeGame>().sim = sim;
-    settle(app);
-}
-
 /// The components of each control on screen that has no words.
 fn speechless(app: &mut App) -> Vec<String> {
     let world = app.world_mut();
@@ -256,6 +228,20 @@ fn every_control_of_the_tree_wall_has_words() {
 }
 
 #[test]
+fn every_control_of_the_month_has_words() {
+    let scratch = Scratch::new("tooltips-the-month");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+    app.world_mut().trigger(OpenTheMonth);
+    settle(&mut app);
+
+    assert_eq!(speechless(&mut app), Vec::<String>::new());
+    assert!(has_words::<DayCell>(&mut app));
+    assert!(has_words::<DocketTitle>(&mut app));
+    assert!(has_words::<NextStepLine>(&mut app));
+}
+
+#[test]
 fn every_row_of_the_pause_menu_has_words() {
     let scratch = Scratch::new("tooltips-pause");
     let (mut app, _) = table(&scratch);
@@ -304,6 +290,30 @@ fn the_date_and_the_purse_have_words() {
     assert!(has_words::<PurseIncome>(&mut app));
     assert!(has_words::<PurseBenches>(&mut app));
     assert!(has_words::<PurseHeadroom>(&mut app));
+}
+
+/// The words of the start card of `sim`, which stands at its first dawn.
+fn start_card_says(app: &mut App, mut sim: HomeSim) -> String {
+    sim.step(&[]);
+    stand(app, sim);
+    let world = app.world_mut();
+    let mut cards = world.query_filtered::<&Tooltip, With<StartCardPlaceholder>>();
+    cards.single(world).expect("one start card").about.clone()
+}
+
+#[test]
+fn the_start_card_says_the_same_true_words_in_every_month() {
+    let scratch = Scratch::new("tooltips-start-card");
+    let (mut app, _) = table(&scratch);
+    let mut finished = staged_save("free_use_d46");
+    act_accepted(&mut finished, HomeAction::CloseMonth);
+
+    for month in [home(), month_after(&finished)] {
+        assert_eq!(
+            start_card_says(&mut app, month),
+            "A new Month is ready to start."
+        );
+    }
 }
 
 fn detail_of(app: &mut App, button: TimeButton) -> Option<String> {

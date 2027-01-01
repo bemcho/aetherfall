@@ -5,7 +5,8 @@
 --version 2c4e6706-r13-ktx2, --version 2c4e6706-r14-ktx2, --version 2c4e6706-r15-ktx2,
 --version 2c4e6706-r16-ktx2 (R17's city too), --version 2c4e6706-r18-ktx2,
 --version 2c4e6706-r19-ktx2, --version 2c4e6706-r20-ktx2, --version 2c4e6706-r21-ktx2,
---version 2c4e6706-r22-ktx2 --version 2c4e6706-r23-ktx2 --version 2c4e6706-r24-ktx2 --version 2c4e6706-r25-ktx2 or --version 2c4e6706-r26-ktx2.
+--version 2c4e6706-r22-ktx2 --version 2c4e6706-r23-ktx2 --version 2c4e6706-r24-ktx2 --version 2c4e6706-r25-ktx2 --version 2c4e6706-r26-ktx2
+or --version 2c4e6706-r27-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -83,7 +84,7 @@ RC09 = {
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8,
-# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23, R24, R25 and the installed R26. R7 differs from R6 in its placement, maps, register,
+# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23, R24, R25, R26 and the installed R27. R7 differs from R6 in its placement, maps, register,
 # island, street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
 # maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
@@ -475,6 +476,13 @@ MEASURED_ROOFS = frozenset({"east-arcade-and-steps", "great-stair-annex", "inner
 # The parts that hold a whole pond and the lantern tower in it. Their roof in the table is the
 # tower alone, the box one clicks: the part's points higher than this above the deck.
 POND_TOWERS = frozenset({"rc-50-west-stair-lantern", "rc-58-east-stair-lantern"})
+# What the near model of each of them alone shows since R27: the stair, the lamp room, the terrace.
+INSIDE_A_POND_TOWER = MappingProxyType({
+    f"modules/detail/{part}.glb": re.compile(
+        rf"tower-{part[3:5]}-(?:step-\d\d|wall-\d\d-\d\d|column-\d\d|foot|landing|way-in|sill"
+        r"|terrace(?:-door-(?:west|east))?|rail-(?:bars|top|post-[12])|lamp-[123])")
+    for part in sorted(POND_TOWERS)})
+NOTHING = re.compile(r"(?!)")
 TOWER_ABOVE_M = 14
 # table_city.ron rounds roof heights to whole centimetres.
 ROOF_HEIGHT_M = 0.01 + 1e-9
@@ -1518,7 +1526,7 @@ RAIL_COUNTS_BEFORE_THE_PASSAGES = {"post": 124, "bars": 109, "rail": 109}
 # before it, and the end is the last post of a run. R26 has them on the landings and the flights.
 # The cities from R13 to R25 have them on the 14 landings and in the 4 bays of the forecourt alone:
 # their flights keep the old bars.
-# A tip rounds the hand rail where it ends freely, in R26 alone.
+# A tip rounds the hand rail where it ends freely, since R26.
 SIDE_RAIL_COUNTS = {"bay": 205, "end": 205, "tip": 80}
 SIDE_RAIL_COUNTS_TO_R25 = {"bay": 40, "end": 14, "tip": 0}
 # The flights' bays of one rise share a mesh, and each is as long as its own scale makes it.
@@ -1591,27 +1599,52 @@ def levelled_stand(node, shape, kind, label):
     return tuple(node["translation"]), turn_upright(rotation, label)
 
 
+# The doors at the foot of the two lantern towers. The tower's own arch is their frame.
+ARCH_DOORS = frozenset({"077", "078"})
+HINGE = 2.23, 0.79, 0.16  # A leaf's pivot in its frame: to the side, over the sill, and forward.
+
+
 def require_hinges(stands, sizes):
-    """Every movable door has two panels, each on the pivot of its own stone frame."""
+    """Every movable door has two panels: each on the pivot of its own stone frame, or, in the arch
+    of a tower, both as far apart as on a frame."""
     def places(shape):
         return {place for name, place in stands if name == shape}
 
-    left, right = places("door-left"), places("door-right")
+    left, right, framed = map(places, ("door-left", "door-right", "great-door"))
     if not left and not right:
         return  # The earlier cities have a single rigid mesh for the frame and leaves.
-    require(left == right == places("great-door"), "the frames do not all have paired leaves")
-    for place in sorted(left):
-        frame = "great-door", place
-        (east, up, south), angle = stands[frame]
-        scale, *_ = sizes[frame]
-        c, s = math.cos(angle), math.sin(angle)
-        for side, x in (("door-left", -2.23), ("door-right", 2.23)):
-            leaf = side, place
-            pivot, turn = stands[leaf]
-            expected = (east + scale * (x * c + .16 * s), up + scale * .79,
-                        south + scale * (.16 * c - x * s))
-            require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
-                    and sizes[leaf] == sizes[frame], f"{side}-{place}: hinge off its frame")
+    require(left == right and left in (framed, framed | ARCH_DOORS) and not framed & ARCH_DOORS,
+            "the frames do not all have paired leaves")
+    for place in sorted(framed):
+        require_leaves_on_frame(place, stands, sizes)
+    for place in sorted(left - framed):
+        require_leaves_meet(place, stands, sizes)
+
+
+def require_leaves_on_frame(place, stands, sizes):
+    frame = "great-door", place
+    (east, up, south), angle = stands[frame]
+    scale, *_ = sizes[frame]
+    side, rise, ahead = HINGE
+    c, s = math.cos(angle), math.sin(angle)
+    for shape, x in (("door-left", -side), ("door-right", side)):
+        leaf = shape, place
+        pivot, turn = stands[leaf]
+        expected = (east + scale * (x * c + ahead * s), up + scale * rise,
+                    south + scale * (ahead * c - x * s))
+        require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
+                and sizes[leaf] == sizes[frame], f"{shape}-{place}: hinge off its frame")
+
+
+def require_leaves_meet(place, stands, sizes):
+    """The two leaves of a door without a frame are of one size and turn, and meet in the middle."""
+    left, right = ("door-left", place), ("door-right", place)
+    ((east, up, south), angle), (pivot, turn) = stands[left], stands[right]
+    scale, *_ = sizes[left]
+    width = 2 * HINGE[0] * scale
+    expected = east + width * math.cos(angle), up, south - width * math.sin(angle)
+    require(math.dist(pivot, expected) < .002 and abs(turn - angle) < 1e-5
+            and sizes[left] == sizes[right], f"door {place}: its two leaves do not meet")
 
 
 def levelled_pieces(doc, kind):
@@ -1706,6 +1739,7 @@ class NamedKind(NamedTuple):
     count: int          # the pieces with levels
     bodies: int = 0     # the pieces with one mesh for every distance
     turned: bool = False  # whether a piece may be turned upright
+    earlier_counts: tuple = ()  # the numbers of pieces with levels in the cities before
 
 
 NAMED_KINDS = MappingProxyType({
@@ -1714,10 +1748,12 @@ NAMED_KINDS = MappingProxyType({
         re.compile(r"(?:roof|shelf|west) \| (?:(?:stone|post|bars|rail)-[0-9]+"
                    r"|Limestone, pier and coping)"),
         ("garden-stair",), 168, bodies=3),
-    # A swing's seats, a roundabout's top and a seesaw's board are pieces of their own.
+    # A swing's seats, a roundabout's top and a seesaw's board are pieces of their own. R27 has six
+    # benches more than the cities before it.
     PLACES_PART: NamedKind(
         "piece of the people's places", re.compile(r"[A-Za-z0-9-]+(?: \| [A-Za-z0-9 -]+)+"),
-        ("place-furniture", "place-climbing", "place-gazebo"), 112, turned=True),
+        ("place-furniture", "place-climbing", "place-gazebo"), 118, turned=True,
+        earlier_counts=(112,)),
 })
 BODY = "body"
 
@@ -1773,9 +1809,10 @@ def named_boxes(doc, name, kind):
     for piece, held in levels.items():
         require(held == [BODY] or sorted(held) == sorted(DISTANCES),
                 f"{kind.noun} {piece}: not one level each for {', '.join(DISTANCES)}")
-    found = len(levels) - len(bodies), len(bodies)
-    require(found == (kind.count, kind.bodies), f"{found[0]} times {kind.noun} and {found[1]} "
-            f"bodies, not {kind.count} and {kind.bodies}: {name}")
+    whole, counts = len(levels) - len(bodies), (kind.count, *kind.earlier_counts)
+    require(whole in counts and len(bodies) == kind.bodies,
+            f"{whole} times {kind.noun} and {len(bodies)} bodies, "
+            f"not {' or '.join(map(str, counts))} and {kind.bodies}: {name}")
     require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
             f"a mesh that no node places {name}")
     return [box for node in doc["nodes"] for box in levelled_node_boxes(doc, node)]
@@ -2505,10 +2542,12 @@ def turned_places(raw, name):
 
 def node_places(raw, name):
     """Each node of a model by its name, without its tier's mark, and its translation. What stands in
-    the Weigh House's rooms counts to the node it was taken from: only the near model is parted so."""
+    the Weigh House's rooms counts to the node it was taken from: only the near model is parted so.
+    What stands inside a lantern tower is left out: only its near model shows it."""
     doc, _ = glb_chunks(raw, name)
+    inside = INSIDE_A_POND_TOWER.get(name, NOTHING)
     places = Counter((TIER_MARK.sub("", node.get("name", "")), tuple(node.get("translation", (0, 0, 0))))
-                     for node in doc["nodes"])
+                     for node in doc["nodes"] if not inside.fullmatch(node.get("name", "")))
     groups = [(node, place) for node, place in places
               if any(node.endswith(group) and (node.removesuffix(group), place) in places
                      for group in GROUPS_IN_THE_ROOMS)]
@@ -3219,20 +3258,33 @@ R26_KTX2 = R25_KTX2._replace(
     name="2c4e6706-r26-ktx2",
     pins=MappingProxyType({
         **R25_KTX2.pins,
-        PLACEMENT: "1d200b2c862b7b8b9e3550582affeb7c8634cda941fa760c21e8e2b330e75003",
+        PLACEMENT: "45578b8d1631abca9e6f0928715434b24fc81c441c2242ea489136cdc4fa40db",
     }),
-    register="4efbb55c7c41d6d09042af62e3521e3c99e3d2f3618443c49bb3ce84e942db92",
-    register_size=170819,
+    register="4db11c652b3011e6fded57be1432eee719696af11a98eadccaccd75d92a04c72",
+    register_size=170820,
     distance_bounds="099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
-    sums="40643835fa8a093b03eb5c10c4f2b7e80abf0491c009d89dc96b07ed3d0335b9")
+    sums="53e0f991f8056a87a95c13e81db126dbc28c762446308f4af152893fa12059f2")
+# R27 has six more of the square's benches beside narrow ways, and the side stairs' low walls end
+# inside the four lantern pillars. One can walk into the two lantern towers and up to their terraces.
+R27_KTX2 = R26_KTX2._replace(
+    name="2c4e6706-r27-ktx2",
+    pins=MappingProxyType({
+        **R26_KTX2.pins,
+        PLACEMENT: "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea",
+    }),
+    register="a5199a6169748e80da9974b88105e4c99140f177c2d38822939240f84480e7be",
+    register_size=170819,
+    table="b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
+    distance_bounds="155f2307e042a91c7cfa35c18015f2ab70e742c6992438e123b7e4b424be284d",
+    sums="0b36197bf9c88d71ebf2e15bf1997612fe34e30038c17d4e5f217eff126d8383")
 # The release the game reads, for the tools that look at the installed city alone.
-INSTALLED = R26_KTX2
+INSTALLED = R27_KTX2
 COMPRESSED = MappingProxyType(
     {version.name: version
      for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2,
                      R12_KTX2, R13_KTX2, R14_KTX2, R15_KTX2, R16_KTX2,
                      R18_KTX2, R19_KTX2, R20_KTX2, R21_KTX2, R22_KTX2, R23_KTX2, R24_KTX2, R25_KTX2,
-                     R26_KTX2)})
+                     R26_KTX2, R27_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

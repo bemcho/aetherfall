@@ -173,7 +173,7 @@ fn show_the_science_bench(
 impl ScienceBench {
     fn of(sim: &HomeSim, text: &HomeText, advance: &'static str) -> Self {
         Self {
-            date: date_line(&sim.data().calendar, sim.ledger().day),
+            date: date_line(sim, sim.ledger().day),
             advance,
             halls: hall_lines(sim, text, PROGRESS_SCALE).map(|line| Hall::of(sim, &line, text)),
             findings: findings(sim, text),
@@ -238,7 +238,7 @@ fn hall_step(sim: &HomeSim, bench: &Bench, text: &HomeText) -> Option<Step> {
 }
 
 /// Until the fixed nets end, the free Bench takes topics from the tree wall and nothing else.
-fn nets_are_fixed(sim: &HomeSim) -> bool {
+pub(super) fn nets_are_fixed(sim: &HomeSim) -> bool {
     sim.ledger().day <= sim.data().jobs.mending_nets.fixed_to_day
 }
 

@@ -1,5 +1,16 @@
 # Open issues
 
+## A player who has only the previous city downloads the whole base again
+
+A first installation of R25 keeps R25 alone, without R22. `install.sh` and
+`install.ps1` (`install_from_base` in the first) then look only for the base
+city, so the step to R26 downloads the R22 base (5.5 GB) and the R22 to R26
+update (823 MB). A direct R25 to R26 package would be 180 MB
+(measured with `tools/make_city_update.py`). Found 01/01/2027 while preparing
+release `city-r26`. Suggested fix: when `tools/city_updates.txt` also lists a
+row from an installed city to the target, use it before the base, in both
+installers, with tests for a damaged previous city.
+
 ## The rock survey can report a new hole when a high landing crosses an existing sky ray
 
 On 31/12/2026, the R25 entrance check classified ten detail rays and nine

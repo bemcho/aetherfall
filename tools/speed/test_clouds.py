@@ -218,6 +218,7 @@ class Launches(unittest.TestCase):
                     "game.steam = high", "game.gardens = off", f"game.gfx_aa = {antialiasing}",
                     f"game.gfx_home_look = {light}", f"game.clouds = {clouds}",
                     "display.mode = windowed", "display.size = 2560x1440", "game.tooltips = off",
+                    "game.next_step = off",
                     "display.vsync = off"])
 
     def test_each_run_traces_live_home_in_motion_at_2560x1440(self):

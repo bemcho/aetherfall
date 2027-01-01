@@ -30,8 +30,8 @@ On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
 The script says what is missing and asks before it installs any tool.
-**Updating from R22** reuses 1,627 existing files. The installer checks
-every file in the new R25 folder. Keep R22 installed until the update
+**Updating from R22** reuses 1,623 existing files. The installer checks
+every file in the new R26 folder. Keep R22 installed until the update
 finishes. Allow 11 GB free for the update and the new city.
 
 A fresh installation uses the R22 base archive plus the same update.
@@ -119,10 +119,11 @@ arguments after `--` with any of these commands.
 
 ### The city files
 
-This checkout requires R25. It includes the city, gardens, greenhouse,
+This checkout requires R26. It includes the city, gardens, greenhouse,
 walking surfaces, Tidewarden field surveyor and character animations.
 The city has 75 paired house entrances, wider paths beside the great stair,
-working playgrounds and a lift to the laboratory terrace. The previous
+working playgrounds and a lift to the laboratory terrace. The railings of the
+stairs beside the great stair stand one metre above the steps. The previous
 repairs at the west lodge, door 021 and west pond are included.
 
 All game features are enabled by default. On desktop the surveyor uses the
@@ -132,7 +133,7 @@ character download are needed. To play as a different adult, set
 `m04` for the original walker. Unset it to return to the surveyor.
 
 The one-line installer follows public main. To install this checkout
-offline, use its matching `aetherfall-city-r22-to-r25.zip` update.
+offline, use its matching `aetherfall-city-r22-to-r26.zip` update.
 If R22 is already installed, put the update in Downloads and run
 the installer from the checkout. The installer verifies the update
 against `tools/city_updates.txt` before using it.
@@ -155,14 +156,14 @@ To install just the city, run one of these commands from this checkout.
 If you have R22 installed, omit the base archive option and its path.
 
 ```sh
-sh tools/install_city.sh "$HOME/Downloads/aetherfall-city-r22-to-r25.zip" --base-archive "$HOME/Downloads/aetherfall-city-r22.zip"
+sh tools/install_city.sh "$HOME/Downloads/aetherfall-city-r22-to-r26.zip" --base-archive "$HOME/Downloads/aetherfall-city-r22.zip"
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\install_city.ps1 -Archive "$HOME\Downloads\aetherfall-city-r22-to-r25.zip" -BaseArchive "$HOME\Downloads\aetherfall-city-r22.zip"
+powershell -ExecutionPolicy Bypass -File tools\install_city.ps1 -Archive "$HOME\Downloads\aetherfall-city-r22-to-r26.zip" -BaseArchive "$HOME\Downloads\aetherfall-city-r22.zip"
 ```
 
-The installer creates `release-2c4e6706-r25` in the data folder below and
+The installer creates `release-2c4e6706-r26` in the data folder below and
 keeps any existing R22 installation intact. The update contains only
 changed files. Extracting it by itself leaves an incomplete city.
 
@@ -200,7 +201,7 @@ playtest is still needed.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r22-to-r25.zip`, `aetherfall-city-r22.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r22-to-r26.zip`, `aetherfall-city-r22.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -277,6 +278,8 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
+| M, or left click on the Docket's title | Open The Month: your purse at the end of each day so far against its Aim, one sign a day for what happened and what is to come, and under it the days, newest first, with what you chose and what it changed. Left and Right, or a click on a day, go to that day. M, Escape or its X closes it. |
+| N, or left click on the **Next** line under the date | Go to the place where you can do what the line says. It gives no order. Settings, Game, Next step switches the line off. |
 | F8 | Open or close the Science Bench: what each Bench does and what comes next, with buttons to stop it, to find it a job, to see the Trial's leads, to choose a seal and to read a finding. On foot the walker stops and the pointer is free while you see it. Close it, minimize it or hide it with F1 to walk on. |
 | G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), hold Z to fall and release it to get up, the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
 
@@ -442,7 +445,7 @@ keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 Rock City. **Auto** follows the active GPU preset. The same trees, large plants,
 rare species and garden beds stay in place as you move to lower presets.
 Each larger preset keeps the plants from the smaller ones and adds more.
-The percentages below count the 130,385 outdoor plants in R25.
+The percentages below count the 130,385 outdoor plants in R26.
 How many you see depends on the camera.
 
 **Low**, **High** and **Ultra** keep the full planting at any GPU preset.

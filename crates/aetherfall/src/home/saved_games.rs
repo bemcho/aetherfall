@@ -36,16 +36,17 @@ use super::{
     art::city,
     driver::{
         ChosenMonth, HomeActivity, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter,
-        alert_save_failed, write_the_save_now,
+        alert_no_next_month, alert_save_failed, next_month, write_the_save_now,
     },
     finished_months::{self, KeptMonth},
     hud_alerts::HomeAlerts,
     save_slot::{SaveError, saved_line},
     text::{HomeText, phase_name},
     travel::Weighing,
+    unread_days,
 };
 use crate::{
-    AppState, GAME_ID,
+    AppState, GAME_ID, GameFlags,
     pause::MatchPhase,
     text::{PAUSE_LOAD, PAUSE_SAVE},
     ui_theme::{
@@ -706,7 +707,7 @@ impl SavedGames<'_> {
         let stored = stored.ok_or(Refusal::Unreadable)?;
         let sim = open(stored.file.clone())?;
         let text = &self.look.text;
-        let date = sim.data().calendar.date_of(sim.day());
+        let date = sim.date_of(sim.day());
         let month = text
             .line("saves.month")
             .replace("{month}", &date.month.to_string())
@@ -825,6 +826,16 @@ impl SavedGames<'_> {
             );
         }
         question
+    }
+
+    /// Keeps the save in `slot` before it is saved over, when its past days cannot be read, or gives
+    /// the key of the line that says nothing was saved.
+    fn keep_unread_days_in(&self, slot: Slot) -> Result<(), &'static str> {
+        let rules = self.game.sim.data();
+        unread_days::keep_a_slots_unread_days(&self.path_of(slot), rules).map_err(|error| {
+            warn!("Home: {slot:?} was not saved over: {error}");
+            "saves.save_failed"
+        })
     }
 
     /// Deletes the save in `slot`, or gives the key of the line that says it is still there.
@@ -961,6 +972,12 @@ impl Opening<'_, '_> {
         finished_months::keep_the_month_left(left.save_job())
     }
 
+    fn tell_no_next_month(&mut self, left: &HomeGame, text: &HomeText, error: &str) {
+        if let Some(alerts) = self.alerts.as_deref_mut() {
+            alert_no_next_month(alerts, text, left.sim.tick(), error);
+        }
+    }
+
     /// Lets no write of the Month with `hash` come later: the player deletes it.
     fn forget(&mut self, hash: u64) {
         if let Some(writer) = &mut self.writer {
@@ -979,9 +996,19 @@ fn nothing_loaded(error: SaveError) -> &'static str {
 }
 
 /// The button of the plain summary writes the closed Month (HA 3.16), keeps it for the Load window
-/// and opens a new one at once. When either fails there is one alert, and the player stays on the
-/// summary to press again.
-pub(super) fn start_a_new_month(left: Res<HomeGame>, look: Res<HomeLook>, mut opening: Opening) {
+/// and opens the next one at once. When no Month can follow, or either write fails, there is one
+/// alert, and the player stays on the summary.
+pub(super) fn start_a_new_month(
+    left: Res<HomeGame>,
+    look: Res<HomeLook>,
+    flags: Res<GameFlags>,
+    pack: Res<HomePack>,
+    mut opening: Opening,
+) {
+    let next = match next_month(&flags.0, &left.sim, &pack) {
+        Ok(next) => Box::new(next),
+        Err(error) => return opening.tell_no_next_month(&left, &look.text, &error),
+    };
     if opening.save_first(&left, &look.text).is_err() {
         return;
     }
@@ -991,7 +1018,7 @@ pub(super) fn start_a_new_month(left: Res<HomeGame>, look: Res<HomeLook>, mut op
         }
         return;
     }
-    opening.enter_home_on(ChosenMonth::AfterTheClose);
+    opening.enter_home_on(ChosenMonth::AfterTheClose { next });
 }
 
 /// "Back" on the summary of a Month that was only looked at: the saved Month is opened again, or
@@ -1034,7 +1061,7 @@ fn act_on_the_choice(
             } => {
                 let picked = match window.listed(row) {
                     Listed::Slot(slot) => {
-                        pick_a_slot(window.list, slot, &saved.game, &mut requests, &mut opening)
+                        pick_a_slot(window.list, slot, &saved, &mut requests, &mut opening)
                     }
                     Listed::Finished(month) => look_at(&month, &saved, &mut opening),
                 };
@@ -1063,16 +1090,17 @@ fn act_on_the_choice(
 fn pick_a_slot(
     list: SlotList,
     slot: Slot,
-    game: &HomeGame,
+    saved: &SavedGames,
     requests: &mut SlotRequests,
     opening: &mut Opening,
 ) -> Result<(), &'static str> {
-    if list == SlotList::Load {
-        opening
-            .keep_a_finished_month_left(game)
-            .map_err(nothing_loaded)?;
+    match list {
+        SlotList::Save => saved.keep_unread_days_in(slot)?,
+        SlotList::Load => opening
+            .keep_a_finished_month_left(&saved.game)
+            .map_err(nothing_loaded)?,
     }
-    requests.pick(list, slot, &game.save_path);
+    requests.pick(list, slot, &saved.game.save_path);
     Ok(())
 }
 
@@ -1166,14 +1194,14 @@ fn show_the_outcome(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use af_cards::pack::builtin_slice;
+    use af_cards::{pack::builtin_slice, use_row::Area};
     use af_home::{
         command::{HomeAction, Prompt},
         data::HomeData,
         rate::HomeSpeed,
         save::write_save,
         sim::HomeSetup,
-        testkit::{act, home_with, run_to_tick, start_day1},
+        testkit::{act, home_with, month_after, play_a_month, run_to_tick, start_day1},
         time::{HomeTick, dawn_of},
     };
     use bevy::{
@@ -1197,13 +1225,18 @@ mod tests {
             input::PreviousSpeed,
             layout::Place,
             pick::HomeSelection,
-            reach_tick,
+            reach_tick, save_on_disk,
+            save_slot::set_aside_path,
+            unread_days::fixtures::{
+                FINISHED_DAYS_UNREAD, PAST_DAYS_UNREAD, block_the_copy, with_unread_days,
+                write_unread_days,
+            },
         },
         tests::{Scratch, app as battle_app, launch_app_with, tap},
         widgets::ui_fixtures::{
-            SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, face, load_theme_fonts,
-            open_the_screen, parts, point_at, press_at, queue_button, queue_motion, rect_on_screen,
-            release, resize_view,
+            SCREEN, WINDOW_VIEWS, WindowCase, add_ui_layout, face, is_seen_beside_or_over,
+            load_theme_fonts, open_the_screen, parts, point_at, press_at, queue_button,
+            queue_motion, rect_on_screen, release, resize_view,
         },
     };
 
@@ -1269,10 +1302,7 @@ mod tests {
 
     /// A Month at `tick`, with Long Count on Bench 1 since day 1.
     fn month_at(tick: HomeTick) -> HomeSim {
-        let setup = HomeSetup {
-            age_seed: 1,
-            fast_from_start: false,
-        };
+        let setup = HomeSetup::first_month(1);
         let pack = builtin_slice().ok();
         let mut sim = home_with(HomeData::builtin().unwrap(), setup, pack);
         start_day1(&mut sim);
@@ -1435,6 +1465,25 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_of_a_later_month_shows_the_date_the_clock_had() {
+        let scratch = Scratch::new("slots-save-later-month");
+        let mut app = live_home(&scratch, &[]);
+        let mut first = home_with(
+            HomeData::builtin().unwrap(),
+            HomeSetup::first_month(1),
+            game(&app).sim.pack().cloned(),
+        );
+        play_a_month(&mut first, "PLA-2c", Area::People);
+        stand_at(&mut app, month_after(&first), HomeSpeed::Paused);
+        open(&mut app, SlotList::Save);
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(
+            row(&mut app, FIRST).detail,
+            "Month 2, day 16, Dawn, just now"
+        );
+    }
+
+    #[test]
     fn a_free_slot_is_saved_at_once_and_the_window_shows_it() {
         let scratch = Scratch::new("slots-save-free");
         let mut app = live_home(&scratch, &[]);
@@ -1476,6 +1525,98 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         answer_yes(&mut app);
         assert_eq!(hash_in(&path), game(&app).sim.state_hash());
+    }
+
+    /// Saves over the used `slot` in the open Save window.
+    fn save_over(app: &mut App, slot: Slot) {
+        light(app, slot);
+        tap(app, KeyCode::Enter);
+        answer_yes(app);
+    }
+
+    #[test]
+    fn a_slot_with_unread_past_days_is_kept_before_it_is_saved_over() {
+        let scratch = Scratch::new("slots-unread-days");
+        let mut app = live_home(&scratch, &[]);
+        let path = slot_path(&scratch, SECOND);
+        let old = write_unread_days(&path);
+        let kept = set_aside_path(&path);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+        open(&mut app, SlotList::Save);
+
+        let block = block_the_copy(&kept);
+        save_over(&mut app, SECOND);
+        assert_eq!(fs::read(&path).unwrap(), old);
+        let failed = HomeText::builtin().unwrap();
+        assert_eq!(window(&mut app).1.hint, failed.line("saves.save_failed"));
+
+        fs::remove_dir(block).unwrap();
+        save_over(&mut app, SECOND);
+        assert_eq!(hash_in(&path), game(&app).sim.state_hash());
+        assert_eq!(fs::read(&kept).unwrap(), old);
+        save_over(&mut app, SECOND);
+        assert_eq!(
+            set_aside_path(&path),
+            path.with_file_name("save-2.bad-2.ron")
+        );
+        // The kept file is no slot of the list.
+        assert_eq!(window(&mut app).0.len(), usize::from(PLAYER_SLOTS));
+    }
+
+    /// The game saves no finished Month in a slot, so nothing else keeps one that was put there.
+    #[test]
+    fn a_finished_month_in_a_slot_is_kept_with_its_unread_days_before_it_is_saved_over() {
+        let scratch = Scratch::new("slots-unread-days-finished");
+        let mut app = live_home(&scratch, &[]);
+        let path = slot_path(&scratch, SECOND);
+        write_save(&path, &with_unread_days(closed_month())).unwrap();
+        let old = fs::read(&path).unwrap();
+        let kept = set_aside_path(&path);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+
+        open(&mut app, SlotList::Save);
+        save_over(&mut app, SECOND);
+
+        assert_eq!(hash_in(&path), game(&app).sim.state_hash());
+        assert_eq!(fs::read(&kept).unwrap(), old);
+    }
+
+    fn times_alerted(app: &App, words: &str) -> usize {
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        alerts.iter().filter(|alert| alert.text == words).count()
+    }
+
+    #[test]
+    fn a_loaded_slot_with_unread_past_days_says_so_once_and_stays_as_it_was() {
+        let scratch = Scratch::new("slots-unread-days-loaded");
+        let mut app = live_home(&scratch, &[]);
+        let path = slot_path(&scratch, FIRST);
+        let old = write_unread_days(&path);
+
+        load(&mut app, FIRST);
+        frames(&mut app, 5);
+
+        assert_eq!(game(&app).sim.day(), 8);
+        assert_eq!(times_alerted(&app, PAST_DAYS_UNREAD), 1);
+        assert_eq!(times_alerted(&app, FINISHED_DAYS_UNREAD), 0);
+        assert_eq!(fs::read(&path).unwrap(), old);
+    }
+
+    #[test]
+    fn a_slot_keeps_the_past_days_of_its_month() {
+        let scratch = Scratch::new("slots-day-book");
+        let mut app = live_home(&scratch, &[]);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+        let days = game(&app).sim.day_book().clone();
+        assert_eq!(days.pages().len(), 5);
+        open(&mut app, SlotList::Save);
+        tap(&mut app, KeyCode::Enter);
+        let stored = read_save(&slot_path(&scratch, FIRST)).unwrap();
+        assert_eq!(stored.day_book, days);
+
+        let mut app = live_home(&scratch, &[]);
+        load(&mut app, FIRST);
+        assert_eq!(game(&app).sim.day_book(), &days);
     }
 
     #[test]
@@ -2009,6 +2150,12 @@ mod tests {
         path
     }
 
+    /// Keeps the finished Month of the autosave as the write that replaces it does.
+    fn keep_the_autosaves_month(scratch: &Scratch) {
+        let rules = HomeData::builtin().unwrap();
+        save_on_disk::keep_before_replacing(&autosave_path(scratch), &rules).unwrap();
+    }
+
     fn row_names(app: &mut App) -> Vec<String> {
         let rows = window(app).1.rows;
         rows.into_iter().map(|row| row.name).collect()
@@ -2083,7 +2230,7 @@ mod tests {
         let mut app = live_home(&scratch, &[]);
         let save = autosave_path(&scratch);
         write_save(&save, &closed_month()).unwrap();
-        finished_months::keep_before_replacing(&save).unwrap();
+        keep_the_autosaves_month(&scratch);
         open(&mut app, SlotList::Load);
 
         let question = light_named(&mut app, "Finished Month").delete.unwrap();
@@ -2155,6 +2302,68 @@ mod tests {
                 frames(&mut app, 5);
             }
         }
+    }
+
+    #[test]
+    fn a_finished_month_keeps_its_past_days_and_shows_them_when_it_is_looked_at() {
+        let scratch = Scratch::new("slots-finished-day-book");
+        let mut app = live_home(&scratch, &[]);
+        let mut finished = home_with(
+            HomeData::builtin().unwrap(),
+            HomeSetup::first_month(1),
+            game(&app).sim.pack().cloned(),
+        );
+        play_a_month(&mut finished, "PLA-2c", Area::People);
+        let days = finished.day_book().clone();
+        assert_eq!(days.pages().len(), 45);
+        write_save(&autosave_path(&scratch), &finished.save()).unwrap();
+        keep_the_autosaves_month(&scratch);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+
+        load_a_finished_month(&mut app);
+
+        assert_eq!(game(&app).sim.state_hash(), finished.state_hash());
+        assert_eq!(game(&app).sim.day_book(), &days);
+    }
+
+    #[test]
+    fn a_finished_month_with_unread_days_says_that_its_file_still_holds_them() {
+        let scratch = Scratch::new("slots-finished-unread-days");
+        let mut app = live_home(&scratch, &[]);
+        let path = keep_a_month(&scratch, 1);
+        write_save(&path, &with_unread_days(closed_month())).unwrap();
+        let old = fs::read(&path).unwrap();
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+
+        load_a_finished_month(&mut app);
+
+        assert!(game(&app).sim.ledger().closed);
+        assert_eq!(times_alerted(&app, FINISHED_DAYS_UNREAD), 1);
+        assert_eq!(times_alerted(&app, PAST_DAYS_UNREAD), 0);
+        go_back(&mut app);
+        assert_eq!(fs::read(&path).unwrap(), old);
+    }
+
+    #[test]
+    fn the_sentence_about_unread_days_is_seen_while_the_summary_of_the_finished_month_is_open() {
+        let scratch = Scratch::new("slots-finished-unread-days-seen");
+        let (mut app, _) = home_on_screen(&scratch);
+        let path = keep_a_month(&scratch, 1);
+        write_save(&path, &with_unread_days(closed_month())).unwrap();
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+
+        load_a_finished_month(&mut app);
+        frames(&mut app, 20);
+
+        let world = app.world_mut();
+        let mut summaries = world.query_filtered::<Entity, With<SummaryDialog>>();
+        let summary = summaries.single(world).expect("the summary");
+        assert!(!rect_on_screen(&app, summary).is_empty());
+        assert!(is_seen_beside_or_over(
+            &mut app,
+            FINISHED_DAYS_UNREAD,
+            summary
+        ));
     }
 
     #[test]
@@ -2328,7 +2537,7 @@ mod tests {
         let mut app = live_home(&scratch, &[]);
         let save = autosave_path(&scratch);
         write_save(&save, &closed_month()).unwrap();
-        finished_months::keep_before_replacing(&save).unwrap();
+        keep_the_autosaves_month(&scratch);
         stand_at_an_unsaved_close(&mut app);
         open(&mut app, SlotList::Load);
         light_named(&mut app, "Finished Month");
