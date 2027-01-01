@@ -53,11 +53,13 @@ fn walk(stone: &Stone, feet: Vec3, to: Vec3, rules: &WalkRules) -> Stepped {
 
 /// The walk to the hold, in strides of one length from one place. The stone can
 /// refuse a stride of 2 cm up a bank and take one of 15 cm. So the press and every
-/// later picture ask for the same strides, however long the pictures last.
+/// later picture ask for the same strides, however long the pictures last. It goes at
+/// the walk's pace: who stands close against the stone is out of it before they turn far.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct WayToTheHold {
     from: Vec3,
     to: Vec3,
+    seconds: f32,
     strides: u16,
     made: u16,
     /// Where the strides made so far have led.
@@ -67,10 +69,12 @@ pub(super) struct WayToTheHold {
 impl WayToTheHold {
     fn new(from: Vec3, to: Vec3, rules: &WalkRules) -> Self {
         let stride = rules.body().radius_m * 0.5;
+        let level = from.xz().distance(to.xz());
         Self {
             from,
             to,
-            strides: (from.xz().distance(to.xz()) / stride).ceil().max(1.) as u16,
+            seconds: rules.scale.real(level) / rules.walk_m_s,
+            strides: (level / stride).ceil().max(1.) as u16,
             made: 0,
             feet: from,
         }
@@ -259,8 +263,7 @@ impl Climb {
         if let Some(grip) = &mut self.grip {
             grip.start_from(way.from);
         }
-        let walk_s = rules.scale.real(way.from.distance(start)) / rules.walk_m_s;
-        self.without_a_hang(PullsFrom::Ground(way), walk_s.max(turns_s + REACH_S))
+        self.without_a_hang(PullsFrom::Ground(way), way.seconds.max(turns_s + REACH_S))
     }
 
     /// The boots walk to where the hands take hold.
@@ -273,9 +276,12 @@ impl Climb {
 
     /// The feet of this picture on that walk.
     pub(super) fn walk_on(&mut self, solid: &impl Footing, rules: &WalkRules) -> Option<Vec3> {
-        let share = self.elapsed_s / self.approach_s;
+        let elapsed_s = self.elapsed_s;
         match &mut self.grip.as_mut()?.pulls_from {
-            PullsFrom::Ground(way) => way.walked(share, solid.climbing_stone()?, rules),
+            PullsFrom::Ground(way) => {
+                let share = (elapsed_s / way.seconds).min(1.);
+                way.walked(share, solid.climbing_stone()?, rules)
+            }
             PullsFrom::Hang | PullsFrom::Jump => None,
         }
     }
