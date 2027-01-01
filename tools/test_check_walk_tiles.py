@@ -123,7 +123,7 @@ class Reach(unittest.TestCase):
         self.assertEqual(self.faults(*banks, *bed, slab(10, 40, 28, 33, 0.5), water=river), [])
 
     def test_without_the_rim_the_walk_under_water_is_named(self):
-        with patch.object(baker, "rim_of_the_water", return_value=np.zeros((0, 3, 3), "<f4")):
+        with patch.object(baker, "rim_round", return_value=np.zeros((0, 3, 3), "<f4")):
             faults = self.faults(slab(0, 50, 0, 60, 0, -4), place=(10.5, -0.84, 30.5), water=[slab(20, 50, 0, 60, 0)])
         self.assertEqual(len(faults), 1)
         self.assertIn("under water", faults[0])
