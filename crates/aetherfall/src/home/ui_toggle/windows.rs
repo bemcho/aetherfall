@@ -966,7 +966,7 @@ mod tests {
             .into_iter()
             .flat_map(|file| {
                 let source = fs::read_to_string(file).unwrap();
-                let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let code = source.split("#[cfg(test)]\nmod tests {").next().unwrap();
                 code.split("Draggable(\"")
                     .skip(1)
                     .map(|rest| rest.split('"').next().unwrap().to_owned())
@@ -1806,8 +1806,9 @@ mod tests {
         let scrolling: Vec<Entity> = family(app.world(), window)
             .into_iter()
             .filter(|&part| {
-                let node = app.world().get::<Node>(part).unwrap();
-                node.overflow.y == OverflowAxis::Scroll
+                // A scrollbar's thumb has no `Node`.
+                let node = app.world().get::<Node>(part);
+                node.is_some_and(|node| node.overflow.y == OverflowAxis::Scroll)
             })
             .collect();
         for &part in &scrolling {

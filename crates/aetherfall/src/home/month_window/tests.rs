@@ -3,7 +3,7 @@
 use af_cards::use_row::Area;
 use af_home::{
     sim::HomeSim,
-    testkit::{carried, home, month_after, play_a_month, run_quietly_to_dawn, to_covenant},
+    testkit::{carried, home, month_after, play_a_month, run_quietly_to_tick, to_covenant},
     time::{dawn_of, dusk_of},
 };
 use af_sim::ids::Faction;
@@ -20,7 +20,7 @@ use crate::{
     home::{
         cards::card_homes::staged_at,
         covenant_scene::say_homes::staged_save,
-        hud::DocketTitle,
+        hud::{DocketDays, DocketTitle},
         hud_format::whole_aether,
         month_words::day_rows,
         table_fixture::{settle, stand, table},
@@ -42,7 +42,7 @@ const LOW_SCREEN: UVec2 = UVec2::new(720, 400);
 fn a_played_month() -> HomeSim {
     let mut sim = home();
     to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
-    run_quietly_to_dawn(&mut sim, 19);
+    run_quietly_to_tick(&mut sim, dawn_of(19) + 1);
     assert!(!sim.blocked(), "{:?}", sim.ledger().prompts);
     sim
 }
@@ -154,8 +154,21 @@ fn the_key_opens_it_on_today_and_closes_it() {
 }
 
 #[test]
-fn a_click_on_the_dockets_title_opens_it_and_a_drag_of_the_docket_does_not() {
+fn a_click_on_the_dockets_title_opens_it_and_one_beside_it_does_not() {
     let scratch = Scratch::new("month-docket-title");
+    let (mut app, screen) = table(&scratch);
+    stand(&mut app, staged_at(dusk_of(10) + 1));
+
+    click_on::<DocketDays>(&mut app, screen);
+    assert!(!is_open(&mut app), "the days are not the title");
+
+    click_on::<DocketTitle>(&mut app, screen);
+    assert!(is_open(&mut app));
+}
+
+#[test]
+fn a_drag_of_the_docket_by_its_title_opens_nothing_and_the_next_click_does() {
+    let scratch = Scratch::new("month-docket-drag");
     let (mut app, screen) = table(&scratch);
     stand(&mut app, staged_at(dusk_of(10) + 1));
     let title = the_one::<DocketTitle>(&mut app);

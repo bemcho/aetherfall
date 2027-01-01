@@ -2505,11 +2505,16 @@ mod tests {
         // The keys pass over the heading On foot.
         let reset_index = CONTROL_ROWS - 1;
         let last_binding = reset_index - 1;
-        let below_the_first = (1..21).chain(22..CONTROL_ROWS);
+        let on_foot = 23;
+        let below_the_first = (1..on_foot).chain(on_foot + 1..CONTROL_ROWS);
         for (key, index) in below_the_first
             .map(|i| (KeyCode::ArrowDown, i))
-            .chain((22..reset_index).rev().map(|i| (KeyCode::ArrowUp, i)))
-            .chain((0..21).rev().map(|i| (KeyCode::ArrowUp, i)))
+            .chain(
+                (on_foot + 1..reset_index)
+                    .rev()
+                    .map(|i| (KeyCode::ArrowUp, i)),
+            )
+            .chain((0..on_foot).rev().map(|i| (KeyCode::ArrowUp, i)))
         {
             tap(&mut app, key);
             let row = visible_control(&app, body, index);

@@ -551,18 +551,19 @@ mod tests {
         calendar::calendar,
         command::HomeAction,
         events::EventEffect,
-        testkit::{act_accepted, home, open_event, run_quietly_to_dawn, start_day1},
+        testkit::{act_accepted, home, open_event, run_quietly_to_tick, start_day1},
+        time::{dawn_of, dusk_of},
     };
 
     fn text() -> HomeText {
         HomeText::builtin().unwrap()
     }
 
-    /// A Month played with every event answered at no cost, at the dawn of `day`.
+    /// A Month played with every event answered at no cost, once `day` has begun.
     fn played_to(day: Day) -> HomeSim {
         let mut sim = home();
         start_day1(&mut sim);
-        run_quietly_to_dawn(&mut sim, day);
+        run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
         sim
     }
 
@@ -628,14 +629,15 @@ mod tests {
                 project: None,
             },
         );
-        let row = row_of(&sim, sim.day());
+        run_quietly_to_tick(&mut sim, dusk_of(5) + 1);
+        let row = row_of(&sim, 5);
         assert!(
             row.told
                 .ends_with("You chose: Send the courier to the Bower."),
             "{row:?}"
         );
         assert!(row.told.contains("Fever on a terrace."), "{row:?}");
-        assert!(row.aether.starts_with("-40 Aether"), "{row:?}");
+        assert_eq!(row.aether, "-25 Aether  (income 15, courier -40)");
     }
 
     #[test]

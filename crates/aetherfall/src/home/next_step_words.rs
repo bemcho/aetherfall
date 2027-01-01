@@ -294,12 +294,17 @@ fn uncapitalised(words: &str) -> String {
 mod tests {
     use super::*;
     use crate::home::covenant_scene::say_homes::staged_save;
+    use af_cards::use_row::Area;
     use af_home::{
+        command::HomeAction,
         ids::{BenchId, PlotId, ProjectId},
         next_step::next_step,
-        testkit::{answer_quietly, home},
-        time::{HomeTick, dawn_of},
+        testkit::{act_accepted, answer_quietly, carried, close, home, to_covenant},
+        time::dawn_of,
+        weighing::WeighingReport,
     };
+    use af_sim::ids::Faction;
+    use std::collections::BTreeMap;
 
     const BENCH_1: BenchId = BenchId(0);
     const SEASON_BOARD: &str = "PLA-2c.People";
@@ -546,65 +551,96 @@ mod tests {
         assert_eq!(why(shelf), "Or place a Garden shelf on Plot 2, 90 Aether.");
     }
 
-    /// The price each order of `step` has by the rules, as the hint writes it.
-    fn price_by_the_rules(step: &NextStep, sim: &HomeSim) -> Option<String> {
-        let price = match step {
-            NextStep::PutToWork { work, .. }
-            | NextStep::LetTimeRun {
-                open: Some(OpenOrder::PutToWork(work)),
-                ..
-            } => sim.price(&work.job),
-            NextStep::BuildUse { use_id, .. }
-            | NextStep::LetTimeRun {
-                open: Some(OpenOrder::BuildUse { use_id, .. }),
-                ..
-            } => {
-                let buttons = sim.buttons();
-                let button = buttons.iter().find(|button| button.use_id == *use_id);
-                button.expect("the use has a button").price
-            }
+    /// What kind of order `step` names and the price it has by the rules; `None` where it names none.
+    fn price_by_the_rules(step: &NextStep, sim: &HomeSim) -> Option<(&'static str, Aether60)> {
+        let price_of_use = |use_id: &str| {
+            let buttons = sim.buttons();
+            let button = buttons.iter().find(|button| button.use_id == use_id);
+            button.expect("the use has a button").price
+        };
+        Some(match step {
+            NextStep::PutToWork { work, .. } => ("work", sim.price(&work.job)),
+            NextStep::BuildUse { use_id, .. } => ("use", price_of_use(use_id)),
             NextStep::LetTimeRun {
-                open: Some(OpenOrder::PlaceShelf { .. }),
-                ..
-            } => aether(sim.data().shelf.aether.into()),
+                open: Some(order), ..
+            } => match order {
+                OpenOrder::PutToWork(work) => ("open work", sim.price(&work.job)),
+                OpenOrder::BuildUse { use_id, .. } => ("open use", price_of_use(use_id)),
+                OpenOrder::PlaceShelf { .. } => {
+                    ("open shelf", aether(sim.data().shelf.aether.into()))
+                }
+            },
             NextStep::BeginNextMonth
             | NextStep::Answer(_)
             | NextStep::LookAt { .. }
             | NextStep::LetTimeRun { open: None, .. } => return None,
-        };
-        Some(match price {
+        })
+    }
+
+    fn as_written(price: Aether60) -> String {
+        match price {
             0 => ", free.".to_owned(),
             price => format!(", {} Aether.", whole_aether(price)),
-        })
+        }
+    }
+
+    fn order_named_by(step: NextStep) -> Option<HomeAction> {
+        match step {
+            NextStep::PutToWork { work, .. } => Some(HomeAction::Assign {
+                bench: work.bench,
+                job: work.job,
+            }),
+            NextStep::BuildUse { use_id, .. } => Some(HomeAction::BuildUse { use_id }),
+            _ => None,
+        }
+    }
+
+    /// Plays `sim` until a card other than an event's holds the clock, or to the last day. It does
+    /// what each hint names, and checks the price the hint told.
+    fn kinds_priced_in(mut sim: HomeSim) -> BTreeMap<&'static str, usize> {
+        let t = HomeText::builtin().unwrap();
+        let mut kinds = BTreeMap::new();
+        loop {
+            while answer_quietly(&mut sim).is_some() {}
+            let step = next_step(&sim);
+            let words = hint_words(&step, &sim, &t);
+            if let Some((kind, price)) = price_by_the_rules(&step, &sim) {
+                let (said, wanted) = (format!("{} {}", words.what, words.why), as_written(price));
+                assert!(said.contains(&wanted), "{wanted:?} in {said:?}");
+                *kinds.entry(kind).or_default() += 1;
+            }
+            if let Some(order) = order_named_by(step) {
+                act_accepted(&mut sim, order);
+            } else if sim.blocked() || sim.day() >= sim.data().clock.month_days {
+                return kinds;
+            } else {
+                let tomorrow = dawn_of(sim.day() + 1) + 1;
+                while sim.tick() < tomorrow && !sim.blocked() {
+                    sim.step(&[]);
+                }
+            }
+        }
+    }
+
+    fn after_the_weighing(report: WeighingReport) -> HomeSim {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, report);
+        sim
     }
 
     #[test]
     fn every_price_the_hint_names_is_the_one_the_rules_take() {
-        let t = HomeText::builtin().unwrap();
-        let mut told = 0;
-        for save in ["board_day8", "say_people_win", "free_use_d46"] {
-            let mut sim = staged_save(save);
-            while sim.ledger().prompts.iter().all(|card| !card.blocks()) && sim.day() < 45 {
-                let step = next_step(&sim);
-                let words = hint_words(&step, &sim, &t);
-                if let Some(price) = price_by_the_rules(&step, &sim) {
-                    assert!(format!("{} {}", words.what, words.why).contains(&price));
-                    told += 1;
-                }
-                let tomorrow = dawn_of(sim.day() + 1) + 1;
-                run_quietly_to_tick_or_a_card(&mut sim, tomorrow);
-            }
-        }
-        assert!(told > 10, "only {told} prices were told");
-    }
-
-    fn run_quietly_to_tick_or_a_card(sim: &mut HomeSim, tick: HomeTick) {
-        while sim.tick() < tick {
-            answer_quietly(sim);
-            if sim.blocked() {
-                return;
-            }
-            sim.step(&[]);
+        let lamp_of_15_days = close(Faction::Tidewardens);
+        let months = [
+            staged_save("board_day8"),
+            after_the_weighing(carried(Faction::Tidewardens)),
+            after_the_weighing(lamp_of_15_days),
+        ];
+        let kinds = months.map(kinds_priced_in);
+        println!("prices told in each Month: {kinds:?}");
+        for kind in ["work", "use", "open work", "open use", "open shelf"] {
+            let is_told = kinds.iter().any(|told| told.contains_key(kind));
+            assert!(is_told, "no price of {kind}: {kinds:?}");
         }
     }
 }

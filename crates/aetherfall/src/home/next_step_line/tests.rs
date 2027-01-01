@@ -156,6 +156,8 @@ fn a_day_that_passes_in_one_frame_is_one_question() {
     let scratch = Scratch::new("hint-asks-f5");
     let (mut app, _) = table(&scratch);
     stand(&mut app, staged_save("board_day8"));
+    // F5 passes a day only beside an open overview.
+    tap(&mut app, KeyCode::F7);
     set_speed(&mut app, HomeSpeed::One);
     app.update();
     let asked = count_the_questions(&mut app);
@@ -254,8 +256,20 @@ fn a_new_month_has_a_hint_of_its_own() {
         .expect("the summary has its button");
     world.trigger(Activate { entity: button });
     settle(&mut app);
-
     assert_eq!(game(&app).sim.day(), 1);
+
+    let mut frames = 0;
+    while game(&app).sim.tick() == 0 {
+        let shown = line(&mut app).map(|(_, words)| words.what);
+        let is_old = shown
+            .as_deref()
+            .is_none_or(|what| what == "Begin the next Month.");
+        assert!(is_old, "{shown:?} before the Month began");
+        app.update();
+        frames += 1;
+        assert!(frames < 100, "the new Month stands still");
+    }
+    settle(&mut app);
     assert_eq!(line(&mut app).unwrap().1.what, "Begin the Month.");
 }
 
@@ -298,7 +312,7 @@ fn a_click_opens_the_tree_wall_while_the_nets_are_fixed_and_the_bench_panel_afte
 fn a_click_opens_the_tender_card() {
     let scratch = Scratch::new("hint-to-tender");
     let (mut app, screen) = table(&scratch);
-    paused_in(&mut app, staged_at(dawn_of(11) + 1));
+    paused_in(&mut app, staged_at(dusk_of(10) + 1));
     assert_eq!(line(&mut app).unwrap().1.what, "Look at the Tender card.");
     assert_eq!(count::<TenderCard>(&mut app), 0);
 
@@ -311,7 +325,7 @@ fn a_click_opens_the_tender_card() {
 fn the_key_goes_where_the_click_goes() {
     let scratch = Scratch::new("hint-key");
     let (mut app, _) = table(&scratch);
-    paused_in(&mut app, staged_at(dawn_of(11) + 1));
+    paused_in(&mut app, staged_at(dusk_of(10) + 1));
 
     tap(&mut app, KeyCode::KeyN);
     settle(&mut app);

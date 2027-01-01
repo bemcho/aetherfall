@@ -47,7 +47,7 @@ use crate::{
         ACTION_GAP_PX, ACTION_HEIGHT_PX, DIALOG_INSET_PX, DISABLED_TEXT, FOCUS_RING_PX, FirstLine,
         RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec, surface,
     },
-    widgets::{self, Corner, Draggable, Dragged, MODAL_LAYER, WindowHeader},
+    widgets::{self, Corner, Draggable, Dragged, MODAL_LAYER, WindowHeader, ui_rect},
 };
 
 pub(super) const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
@@ -838,25 +838,19 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         .id();
     commands.entity(panel).with_children(|body| {
         body.spawn((HomeHud, WindowHeader, widgets::row()))
+            .observe(open_the_month_on_a_click_on_the_title)
             .with_children(|header| {
-                header
-                    .spawn((
-                        HomeHud,
-                        DocketTitle,
-                        widgets::label(
-                            theme,
-                            text.line("docket.title"),
-                            widgets::TEXT_PX,
-                            UiFont::Heading,
-                            UiTheme::PRIMARY_TEXT,
-                        ),
-                    ))
-                    // It takes the click and leaves the press to the header, which drags the window.
-                    .insert(Pickable {
-                        should_block_lower: false,
-                        is_hoverable: true,
-                    })
-                    .observe(open_the_month_on_click);
+                header.spawn((
+                    HomeHud,
+                    DocketTitle,
+                    widgets::label(
+                        theme,
+                        text.line("docket.title"),
+                        widgets::TEXT_PX,
+                        UiFont::Heading,
+                        UiTheme::PRIMARY_TEXT,
+                    ),
+                ));
                 header.spawn((
                     HomeHud,
                     DocketDays,
@@ -873,13 +867,17 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
     });
 }
 
-/// The click that ends a drag of the Docket opens nothing.
-fn open_the_month_on_click(
+/// The header takes the click, as it takes the press that drags the Docket: its title lets the
+/// pointer through. The click that ends a drag opens nothing.
+fn open_the_month_on_a_click_on_the_title(
     click: On<PointerClick>,
+    title: Single<(&ComputedNode, &UiGlobalTransform), With<DocketTitle>>,
     dragged: Query<(), With<Dragged>>,
     mut commands: Commands,
 ) {
-    if click.button == PointerButton::Primary && dragged.is_empty() {
+    let (node, centre) = *title;
+    let is_on_the_title = ui_rect(node, centre).contains(click.pointer_location.position);
+    if click.button == PointerButton::Primary && is_on_the_title && dragged.is_empty() {
         commands.trigger(OpenTheMonth);
     }
 }

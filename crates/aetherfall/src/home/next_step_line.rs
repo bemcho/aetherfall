@@ -163,11 +163,13 @@ fn is_in_sight(
     is_on(switch, replays) && home_ui_shown(windows, mode)
 }
 
+/// A Month begins with its first step, which opens the start card. Before it there is no hint.
 fn ask_what_is_next(game: Res<HomeGame>, adviser: Res<Adviser>, mut hint: ResMut<Hint>) {
     let now = Moment::of(&game);
     if hint.asked_at != Some(now) {
+        let has_begun = now.tick > 0;
         *hint = Hint {
-            step: Some((adviser.0)(&game.sim)),
+            step: has_begun.then(|| (adviser.0)(&game.sim)),
             asked_at: Some(now),
         };
     }
