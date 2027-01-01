@@ -1,5 +1,29 @@
 # Open issues
 
+## A city archive over 4 GiB was never unpacked on a real Mac or Windows PC
+
+- **What and where:** The base archive of city R22 is 5.5 GB, so it is a ZIP64 file. `tools/install_city.sh` lists
+  and unpacks it with the system's `unzip` (`unzip_file`), `tools/install_city.ps1` with .NET's `ZipFile`. Linux
+  did it with the real archive. macOS brings an `unzip` of its own, and the Windows script was only run under
+  PowerShell 7 on Linux with small archives. Whether both take a ZIP64 file is not known.
+- **How it would show:** `cannot list the base archive` or `could not unpack the base city` after the whole download;
+  on Windows an error of .NET, for the script has no words of its own for it.
+- **Found:** 29/12/2026, by the review of the installer; written down 01/01/2027.
+- **Suggested fix:** One installation of the published city on a Mac and one on Windows PowerShell 5.1. The quick
+  first look on a Mac is `unzip -Z1 ARCHIVE > /dev/null; echo $?` on the joined archive. It only lists:
+  0 is a good sign, not yet the proof. If it fails, offer the city as archives below 4 GiB.
+
+## The release checker lets a level of the side stairs' railing hold another piece's shape
+
+- **What and where:** `tools/check_city_full_release.py` compares a railing mesh with its name and distance only
+  (`levelled_pieces`). All shapes of one level share one name, 44 of them in the city of 26/12/2026. The
+  lone post of an end in a bay's place, a bay of another length or slope, or far geometry under a near name passes.
+  Counts, places and sizes stay right, so nothing else tells. Roofs have such a check (`require_levels_alike`).
+- **How it would show:** a piece of the railing jumps or changes its form when the eye comes near.
+- **Found:** 26/12/2026, review of `task/side-rails-rule`, finding 1; not known in any sealed city.
+- **Suggested fix:** Require that the levels of one railing piece have about the same box along the run, with a test
+  that swaps two meshes of one level. Measure the spread in the sealed city first.
+
 ## A player who has only the previous city downloads the whole base again
 
 A first installation of R25 keeps R25 alone, without R22. `install.sh` and
