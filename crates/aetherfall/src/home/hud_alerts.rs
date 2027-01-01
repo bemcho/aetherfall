@@ -1169,7 +1169,7 @@ mod tests {
         alerts.iter().map(|alert| alert.text.clone()).collect()
     }
 
-    /// Day 13, when Bench 1 is idle.
+    /// The night of day 12, when Bench 1 is idle.
     fn with_a_free_bench_on_the_bar() -> App {
         let mut app = alert_app_on(staged_at(dusk_of(12) + 1));
         app.update();
@@ -1184,7 +1184,7 @@ mod tests {
         }
         app.update();
         app.update();
-        assert_eq!(alert_words(&app)[0], "Bench 1 is free, day 13");
+        assert_eq!(alert_words(&app)[0], "Bench 1 is free, day 12");
         app
     }
 
@@ -1214,7 +1214,7 @@ mod tests {
         for _ in 0..3 {
             app.update();
         }
-        assert_eq!(alert_words(&app)[0], "Bench 1 is free, day 13");
+        assert_eq!(alert_words(&app)[0], "Bench 1 is free, day 12");
     }
 
     #[test]

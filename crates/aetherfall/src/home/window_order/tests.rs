@@ -5,10 +5,11 @@ use bevy::{prelude::*, ui::ComputedStackIndex};
 
 use crate::{
     home::{
-        cards::{OpenBenchPanel, card_homes::staged_at},
+        cards::{BenchPanelCard, OpenBenchPanel, card_homes::staged_at},
         driver::{HomeGame, HomeSpeed},
         month_window::{MONTH_WINDOW, OpenTheMonth},
         table_fixture::{settle, stand, table},
+        text::Pick,
         tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
         trial_card::{TrialCard, trial_homes::trial_sim},
         ui_toggle::{
@@ -26,7 +27,7 @@ use crate::{
 const MONTH: &str = MONTH_WINDOW.0;
 const BENCH_CARD: &str = "bench_panel";
 
-/// Day 13, when a Bench is idle and may be given work on the Bench card.
+/// The night of day 12, when a Bench is idle and may be given work on the Bench card.
 fn with_an_idle_bench() -> HomeSim {
     staged_at(dusk_of(12) + 1)
 }
@@ -43,10 +44,16 @@ fn at_an_open_bench_card(scratch: &Scratch) -> (App, Entity) {
     (app, screen)
 }
 
+/// With a pick for both Benches, so that Enter can give the order.
 fn open_the_bench_card(app: &mut App) {
     app.world_mut().trigger(OpenBenchPanel);
     settle(app);
-    assert!(is_open(app, BENCH_CARD));
+    let world = app.world_mut();
+    let mut cards = world.query::<&mut BenchPanelCard>();
+    for pick in &mut cards.single_mut(world).expect("the card").picks {
+        pick.get_or_insert(Pick::Idle);
+    }
+    settle(app);
 }
 
 fn press(app: &mut App, key: KeyCode) {
@@ -74,6 +81,13 @@ fn stands_before(app: &mut App, upper: &str, lower: &str) -> bool {
 fn enter_assigns_the_benches(app: &mut App) -> bool {
     press(app, KeyCode::Enter);
     !is_open(app, BENCH_CARD)
+}
+
+#[test]
+fn enter_gives_the_order_of_the_bench_card_in_front() {
+    let scratch = Scratch::new("order-enter");
+    let (mut app, _) = at_an_open_bench_card(&scratch);
+    assert!(enter_assigns_the_benches(&mut app));
 }
 
 #[test]
