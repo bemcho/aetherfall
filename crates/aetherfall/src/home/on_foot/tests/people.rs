@@ -207,6 +207,7 @@ fn grip_waits_when_somebody_steps_onto_the_landing() {
     }
     let hanging = |w: Walker| matches!(w.posture, Posture::Climbing(c) if c.hanging());
     assert!(hanging(w));
+    assert!(!w.is_on_a_checked_way(), "the stone is read on");
     let adult = Somebody::at(0.1, -1.67).on_ground_at(2.28);
     let crowd = AmongPeople::of(adult.posts(), rules.body().radius_m, &on);
     let feet = w.feet;
@@ -217,6 +218,7 @@ fn grip_waits_when_somebody_steps_onto_the_landing() {
     );
     w.follow_keys(NORTH, 0., &on, &rules);
     assert!(!hanging(w));
+    assert!(w.is_on_a_checked_way(), "the stone stays as it is");
     for _ in 0..180 {
         climb::advance(&mut w, &on, 1. / 60.);
         if w.posture == Posture::Standing {
