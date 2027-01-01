@@ -1122,7 +1122,8 @@ class TheWalksViews(unittest.TestCase):
             ("cb2a765be3244ca87506b8d998a1f1a0ce17ffce523203b6a38c6a73e4b9e56d", (26077, 212, 29, 343)),
             ("8bb44fefdf882039ad66eb0b9779481ede22fe86814d61bd0e86d6dc40d15d80", (26077, 212, 29, 342)),
             ("de345a482550b70acb5081dde50336295aea192d02d1e3ffed3464bbb17b15a4", (26077, 212, 29, 342)),
-            ("67293a38333e0b2e9daf35c7f2d82234049f445292f0e84150daa0dd2710e86e", (26077, 212, 29, 342)),
+            ("6cf82c48a0a6d0f250561aa639d4bfc9ad348732e274800683eca5a210832f73", (26077, 212, 29, 342)),
+            ("dd85b1788efae89036af015ff1fe86bab2d583ebb8fddee01d7b6c0e1357fe39", (26077, 212, 29, 342)),
         ]:
             check("new-player", "Compact", digest, expected)
             for index in range(len(expected)):
@@ -1224,7 +1225,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r27"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r28"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()

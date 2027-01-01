@@ -6,7 +6,7 @@
 --version 2c4e6706-r16-ktx2 (R17's city too), --version 2c4e6706-r18-ktx2,
 --version 2c4e6706-r19-ktx2, --version 2c4e6706-r20-ktx2, --version 2c4e6706-r21-ktx2,
 --version 2c4e6706-r22-ktx2 --version 2c4e6706-r23-ktx2 --version 2c4e6706-r24-ktx2 --version 2c4e6706-r25-ktx2 --version 2c4e6706-r26-ktx2
-or --version 2c4e6706-r27-ktx2.
+--version 2c4e6706-r27-ktx2 or --version 2c4e6706-r28-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -84,7 +84,7 @@ RC09 = {
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8,
-# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23, R24, R25, R26 and the installed R27. R7 differs from R6 in its placement, maps, register,
+# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27 and the installed R28. R7 differs from R6 in its placement, maps, register,
 # island, street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
 # maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
@@ -3306,19 +3306,28 @@ R27_KTX2 = R26_KTX2._replace(
         **R26_KTX2.pins,
         PLACEMENT: "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea",
     }),
-    register="4471b37ae1b61a6c3592f2c7564bfc5322bb37cf36687e0c81d517ea353277be",
+    register="a5199a6169748e80da9974b88105e4c99140f177c2d38822939240f84480e7be",
     register_size=170819,
     table="b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
     distance_bounds="155f2307e042a91c7cfa35c18015f2ab70e742c6992438e123b7e4b424be284d",
-    sums="a171e2a2a51594f9219cf09e2b6c535f2d9afdc91c04022ce5f42df7155cadbd")
+    sums="0b36197bf9c88d71ebf2e15bf1997612fe34e30038c17d4e5f217eff126d8383")
+# R28 closes the stone inside the two lantern towers, in their near models alone.
+R28_KTX2 = R27_KTX2._replace(
+    name="2c4e6706-r28-ktx2",
+    pins=MappingProxyType({
+        **R27_KTX2.pins,
+        PLACEMENT: "e5d731cda8dfb542b1aca4b915b3b2b5adb6be5b458c88729a79d6fd21c988ad",
+    }),
+    register="b86004561800a8bf5724386ad824cf4857dc29b68daffe5c89184ac7cb0db0e0",
+    sums="f45d008780adff70def82e64175e0d2a24b96d69a37031bf659d37aead7e58d2")
 # The release the game reads, for the tools that look at the installed city alone.
-INSTALLED = R27_KTX2
+INSTALLED = R28_KTX2
 COMPRESSED = MappingProxyType(
     {version.name: version
      for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2,
                      R12_KTX2, R13_KTX2, R14_KTX2, R15_KTX2, R16_KTX2,
                      R18_KTX2, R19_KTX2, R20_KTX2, R21_KTX2, R22_KTX2, R23_KTX2, R24_KTX2, R25_KTX2,
-                     R26_KTX2, R27_KTX2)})
+                     R26_KTX2, R27_KTX2, R28_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

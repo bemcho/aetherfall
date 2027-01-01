@@ -1,7 +1,7 @@
 """Check the bank and paving joins from the R19 and R20 surveys in both models.
 
 Run on a staged city with AETHERFALL_CITY_DIR pointing at its city folder.
-The installed R27 check is optional when no city has been downloaded.
+The installed R28 check is optional when no city has been downloaded.
 """
 import os
 from pathlib import Path
@@ -140,10 +140,10 @@ class InstalledGardenEdges(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        installed = data / "aetherfall/release-2c4e6706-r27/city"
+        installed = data / "aetherfall/release-2c4e6706-r28/city"
         cls.city = Path(os.environ.get("AETHERFALL_CITY_DIR") or installed)
         if not cls.city.exists() and not os.environ.get("AETHERFALL_CITY_DIR"):
-            raise unittest.SkipTest("R27 is not installed")
+            raise unittest.SkipTest("R28 is not installed")
         _, cls.parts = registered_parts(cls.city)
         cls.surfaces = {tier: local_faces(cls.city, tier, cls.parts) for tier in ("detail", "distance")}
 
