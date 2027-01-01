@@ -2,9 +2,9 @@
 //! clip of the ordinary climb has no hold, the hands take the lip from where
 //! the walker stands, or from the jump, and the same pull carries the body on
 //! without a hang in between.
-use super::super::walker::Walker;
+use super::super::walker::{Walker, turn_between, yaw_of};
 use super::{
-    grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S},
+    grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S, ways_around},
     holds::nearest_face,
     *,
 };
@@ -132,6 +132,33 @@ impl Climb {
         over.can_go_over(solid, rules).then_some(over)
     }
 
+    /// Over the low obstacle in arm's reach that is nearest to the facing, for somebody who stands
+    /// and holds no direction key. A nearer one from the chest up is left to the jump.
+    pub(in super::super) fn straight_over_beside(
+        w: &Walker,
+        solid: &impl Footing,
+        rules: &WalkRules,
+    ) -> Option<Self> {
+        let stone = solid.climbing_stone()?;
+        let at_the_peak = Walker {
+            feet: w.feet + Vec3::Y * rules.scale.metres(rules.jump.height_m),
+            ..*w
+        };
+        for ahead in ways_around(w.facing) {
+            let Some(forward) = Self::face_ahead(w, stone, ahead.extend(0.).xzy(), rules) else {
+                continue;
+            };
+            let over = Self::straight_over(w, forward.xz(), solid, rules);
+            let chest = chest_y(w.feet, rules);
+            if over.is_some()
+                || Self::a_hand_holds_above(chest, &at_the_peak, stone, forward, rules)
+            {
+                return over;
+            }
+        }
+        None
+    }
+
     /// What a jump may do with the lip it met. A high one is held. A low one is
     /// gone over at once where the player wants to cross it, and else let be.
     pub(super) fn held_or_gone_over(
@@ -209,11 +236,21 @@ impl Climb {
     }
 
     /// The boots walk to where the hands take hold.
-    pub(super) fn walks_to_the_hold(&self) -> bool {
+    pub(in super::super) fn walks_to_the_hold(&self) -> bool {
         self.elapsed_s < self.approach_s
             && self
                 .grip
                 .is_some_and(|grip| matches!(grip.pulls_from, PullsFrom::Ground(_)))
+    }
+
+    /// Where the walker faces after `seconds` more. On the way to the hold they turn to the
+    /// obstacle, and are turned as it ends.
+    pub(in super::super) fn turned(&self, facing: f32, seconds: f32) -> f32 {
+        if !self.walks_to_the_hold() {
+            return facing;
+        }
+        let share = (seconds / (self.approach_s - self.elapsed_s)).min(1.);
+        facing + turn_between(facing, yaw_of(self.forward.xz())) * share
     }
 
     /// The feet of this picture on that walk.

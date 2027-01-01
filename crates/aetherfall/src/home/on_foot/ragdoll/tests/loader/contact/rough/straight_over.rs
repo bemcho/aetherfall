@@ -10,6 +10,8 @@ const DEEPEST_M: f32 = 0.035;
 /// Enough of the skin to find the worst pictures, which are then measured whole.
 const SAMPLED: usize = 8_000;
 const WORST_PICTURES: usize = 6;
+/// Nearer than this an arm of the walking figure already hangs into the stone.
+const STANDS_BESIDE_M: f32 = 0.45;
 
 /// Where the skin goes deepest into the stone on one crossing.
 struct Deepest {
@@ -26,6 +28,7 @@ struct Start {
     rules: WalkRules,
     feet: Vec3,
     heading: Vec2,
+    facing: Vec2,
 }
 
 struct Crossing {
@@ -52,6 +55,7 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
         rules,
         feet,
         heading,
+        facing,
         ..
     } = start;
     let ahead = heading.extend(0.).xzy();
@@ -63,7 +67,7 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
         walk.rules = rules;
         walk.walker = Walker {
             feet,
-            facing: yaw_of(heading),
+            facing: yaw_of(facing),
             has_climb: true,
             ..default()
         };
@@ -169,6 +173,7 @@ fn the_surveyors_skin_stays_out_of_a_low_obstacle_on_the_way_over() {
                     stone: low.stone,
                     rules: WalkRules::in_metres(),
                     heading: Vec2::NEG_Y,
+                    facing: Vec2::NEG_Y,
                 })
             })
             .collect()
@@ -204,7 +209,27 @@ fn the_surveyors_skin_stays_out_of_the_citys_low_railings() {
                     stone,
                     rules,
                     heading,
+                    facing: heading,
                 }
+            })
+            .collect()
+    });
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[ignore = "opens the installed surveyor"]
+fn the_surveyors_skin_stays_out_of_a_low_obstacle_that_they_stood_beside() {
+    let failures = unclean(|| {
+        low_obstacles()
+            .into_iter()
+            .map(|low| Start {
+                feet: rests_before(&low, STANDS_BESIDE_M),
+                name: format!("beside {}", low.name),
+                stone: low.stone,
+                rules: WalkRules::in_metres(),
+                heading: Vec2::NEG_Y,
+                facing: Vec2::X,
             })
             .collect()
     });

@@ -13,6 +13,13 @@ use super::{
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 const WRIST_BEHIND_M: f32 = 0.045;
+/// The ways on which a walker looks for an edge in reach, the one they face first. Never behind them.
+pub(super) fn ways_around(facing: f32) -> impl Iterator<Item = Vec2> {
+    [0., FRAC_PI_4, -FRAC_PI_4, FRAC_PI_2, -FRAC_PI_2]
+        .into_iter()
+        .map(move |angle| Vec2::from_angle(angle).rotate(direction_of(facing)))
+}
+
 /// How far to each side the face's direction is read.
 const FACING_M: f32 = 0.13;
 /// Half the supporting width of a gloved palm.
@@ -341,12 +348,10 @@ impl Climb {
             return None;
         }
         let stone = solid.climbing_stone()?;
-        let facing = direction_of(w.facing);
         let wanted_way = w.wanted_way(w.balance.heading);
         // Prefer the edge in front. A jump beside a wall may turn to a
         // reachable side grip, but never drag a player back to a wall behind.
-        for angle in [0., FRAC_PI_4, -FRAC_PI_4, FRAC_PI_2, -FRAC_PI_2] {
-            let ahead = Vec2::from_angle(angle).rotate(facing);
+        for ahead in ways_around(w.facing) {
             if w.velocity_m_s.dot(ahead) < -0.5 {
                 continue;
             }
@@ -490,7 +495,12 @@ impl Climb {
     }
 
     /// The way straight into the stone in `direction`.
-    fn face_ahead(w: &Walker, stone: &Stone, direction: Vec3, rules: &WalkRules) -> Option<Vec3> {
+    pub(super) fn face_ahead(
+        w: &Walker,
+        stone: &Stone,
+        direction: Vec3,
+        rules: &WalkRules,
+    ) -> Option<Vec3> {
         let (high, range) = Self::hands_reach(w, rules)?;
         // Use the two central columns to resolve an oblique face. A gap
         // between the hands can leave either column in air.

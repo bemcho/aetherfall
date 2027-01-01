@@ -401,9 +401,8 @@ impl Walker {
         if (steering.jumps || continuing) && self.posture == Posture::Standing {
             if self.has_climb && steering.rolls.is_none() {
                 let direction = heading(steering, view_yaw);
-                let forward = self
-                    .wanted_way(direction)
-                    .unwrap_or_else(|| direction_of(self.facing));
+                let wanted_way = self.wanted_way(direction);
+                let forward = wanted_way.unwrap_or_else(|| direction_of(self.facing));
                 let over =
                     Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules);
                 // Only a fresh press may look any further than that.
@@ -413,8 +412,7 @@ impl Walker {
                         .then(|| Climb::straight_over(self, forward, solid, rules))?
                 });
                 if let Some(climb) = over {
-                    self.posture = Posture::Climbing(climb);
-                    self.facing = yaw_of(climb.forward.xz());
+                    self.start_climb(climb);
                     return;
                 }
                 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
@@ -424,6 +422,15 @@ impl Walker {
                 {
                     self.velocity_m_s = velocity;
                     self.posture = Posture::InTheAir(jump);
+                    return;
+                }
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                if steering.jumps
+                    && self.balance.ready
+                    && wanted_way.is_none()
+                    && let Some(climb) = Climb::straight_over_beside(self, solid, rules)
+                {
+                    self.start_climb(climb);
                     return;
                 }
             }
@@ -445,6 +452,18 @@ impl Walker {
         {
             self.posture = Posture::Rolling(Roll::new(direction, self.facing));
         }
+    }
+
+    /// A walk to the hold turns the walker on its way. Every other climb begins at the stone.
+    fn start_climb(&mut self, climb: Climb) {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        let turns_on_the_way = climb.walks_to_the_hold();
+        #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+        let turns_on_the_way = false;
+        if !turns_on_the_way {
+            self.facing = yaw_of(climb.forward.xz());
+        }
+        self.posture = Posture::Climbing(climb);
     }
 
     /// Where the player wants to go: as the keys lead, or without one as the walker goes. Nothing
@@ -603,6 +622,10 @@ impl Walker {
     ) -> Vec2 {
         if seconds == 0. {
             return Vec2::ZERO;
+        }
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        {
+            self.facing = climb.turned(self.facing, seconds);
         }
         let progress = climb.advance(self.feet, solid, rules, seconds);
         let feet = progress.feet;

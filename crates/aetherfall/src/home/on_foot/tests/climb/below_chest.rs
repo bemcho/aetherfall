@@ -5,7 +5,7 @@ use super::{
     super::super::{
         climb::take_refusals,
         stone::{ClimbCheck, Footing},
-        walker::yaw_of,
+        walker::{turn_between, yaw_of},
     },
     grab::{held, next},
     shapes::{bar, climbing_bar, extruded, level, upright},
@@ -364,10 +364,14 @@ fn who_walked_into_a_low_obstacle_and_let_go_gets_over_it_with_space() {
                 }
                 assert_eq!(w.velocity_m_s, Vec2::ZERO, "{}: {w:?}", low.name);
                 take_refusals();
-                let Press { hung, walker, .. } = press_space(&low.stone, w, rate);
-                if hung || !is_over(&walker) {
+                let Press {
+                    hung,
+                    jumped,
+                    walker,
+                } = press_space(&low.stone, w, rate);
+                if hung || jumped || !is_over(&walker) {
                     failures.push(format!(
-                        "{}, {slant} degrees at {rate} Hz: hung {hung}, {:?} {:?}: {:?}",
+                        "{}, {slant} degrees at {rate} Hz: hung {hung} jumped {jumped}, {:?} {:?}: {:?}",
                         low.name,
                         walker.feet,
                         walker.posture,
@@ -378,6 +382,46 @@ fn who_walked_into_a_low_obstacle_and_let_go_gets_over_it_with_space() {
         }
     }
     assert!(failures.is_empty(), "{}: {failures:#?}", failures.len());
+}
+
+/// The turn to the obstacle takes the whole way to the hold.
+#[test]
+fn who_goes_over_what_is_beside_them_turns_to_it_little_by_little() {
+    const FASTEST_RAD_S: f32 = 3. * std::f32::consts::PI;
+    let on = stone(&obstacle(1., THICK_M, 0.));
+    for rate in RATES {
+        let dt = 1. / f32::from(rate);
+        let mut w = at(Vec3::Z * -0.44);
+        w.facing = yaw_of(Vec2::X);
+        for frame in 0..rate {
+            let before = w.facing;
+            let keys = Steering {
+                jumps: frame == 0,
+                ..default()
+            };
+            next(&mut w, &on, keys, dt);
+            let turned = turn_between(before, w.facing).abs();
+            assert!(turned <= FASTEST_RAD_S * dt, "{turned} at {rate} Hz");
+        }
+        let left = turn_between(w.facing, yaw_of(Vec2::NEG_Y));
+        assert!(left.abs() < 0.001, "{left} at {rate} Hz");
+    }
+}
+
+/// A wall from the chest up in front is still held, whatever low rail is beside.
+#[test]
+fn a_high_lip_ahead_comes_before_a_low_one_beside() {
+    const SIDE: f32 = 0.4;
+    let mut faces = obstacle(1., THICK_M, 0.);
+    faces.extend(upright((SIDE, 4.), (SIDE, -FRONT), 0., 2.));
+    faces.extend(level(2., (SIDE, 4.), (4., -FRONT)));
+    let on = stone(&faces);
+    for rate in RATES {
+        let mut start = at(Vec3::Z * -0.44);
+        start.facing = yaw_of(Vec2::X);
+        let press = press_space(&on, start, rate);
+        assert!(press.hung, "{rate} Hz: {:?}", press.walker);
+    }
 }
 
 /// Somebody beside a low rail who goes along it at `speed_m_s`, towards +x.

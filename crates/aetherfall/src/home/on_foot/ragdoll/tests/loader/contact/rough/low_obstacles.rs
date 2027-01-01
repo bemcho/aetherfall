@@ -306,6 +306,13 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try>
             walker.posture,
             Posture::InTheAir(_) | Posture::Climbing(_) | Posture::Rolling(_)
         );
+        if busy && !left {
+            println!(
+                "TRACE leaves at {frame} {:?} {:?}",
+                walker.feet - Vec3::Y * ROOT,
+                walker.posture
+            );
+        }
         left |= busy;
         if left && !busy || !left && frame > 90 {
             break;
