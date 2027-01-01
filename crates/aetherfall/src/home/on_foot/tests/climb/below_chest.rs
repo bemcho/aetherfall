@@ -8,7 +8,7 @@ use super::{
         stone::{ClimbCheck, Footing},
         walker::{TURN_RATE, turn_between, yaw_of},
     },
-    grab::{held, next},
+    grab::{held, next, next_looking},
     shapes::{bar, climbing_bar, extruded, level, upright},
     *,
 };
@@ -527,6 +527,94 @@ fn a_high_edge_beside_is_held_however_far_down_it_is_behind() {
     for rate in RATES {
         let press = press_space(&on, beside_the_wall(), rate);
         assert!(press.hung, "{rate} Hz: {:?}", press.walker);
+    }
+}
+
+/// Review of cdfc8333, 01/01/2027: with Automatic climbing the Space of the jump, still held, pulled
+/// the walker over the high edge beside and far down. So did a W that leads along the wall.
+#[test]
+fn keys_still_held_from_the_jump_pull_nobody_far_down_over_an_edge_beside() {
+    const LOOKS_ALONG_THE_WALL: f32 = -std::f32::consts::FRAC_PI_2;
+    let on = stone(&obstacle(CHEST_M + 0.1, THICK_M, FAR_DOWN_M));
+    for (how, forward) in [("Space", 0.), ("Space and W", 1.)] {
+        for rate in RATES {
+            let mut w = beside_the_wall();
+            for frame in 0..2 * rate {
+                w.balance.climbing.read(true, frame == 0, true);
+                let keys = Steering {
+                    forward,
+                    jumps: frame == 0,
+                    ..default()
+                };
+                next_looking(
+                    &mut w,
+                    &on,
+                    keys,
+                    LOOKS_ALONG_THE_WALL,
+                    1. / f32::from(rate),
+                );
+            }
+            assert!(held(&w), "{how} at {rate} Hz: {w:?}");
+            w.balance.climbing.read(true, false, false);
+            next(&mut w, &on, default(), 1. / f32::from(rate));
+            for frame in 0..4 * rate {
+                let forward = f32::from(frame < rate / 2);
+                let keys = Steering {
+                    forward,
+                    ..default()
+                };
+                next(&mut w, &on, keys, 1. / f32::from(rate));
+            }
+            assert!(
+                is_over(&w) && (w.feet.y + FAR_DOWN_M).abs() < 0.01,
+                "W after {how} at {rate} Hz: {w:?}"
+            );
+        }
+    }
+}
+
+/// Who faces the edge has asked for the fall, and where none is far nobody is asked.
+#[test]
+fn space_still_held_pulls_over_a_high_edge_faced_or_with_no_far_fall() {
+    for (why, start, down_m) in [
+        ("faced", at(Vec3::Z * -0.44), FAR_DOWN_M),
+        ("no far fall", beside_the_wall(), NOT_FAR_DOWN_M),
+    ] {
+        let on = stone(&obstacle(CHEST_M + 0.1, THICK_M, down_m));
+        for rate in RATES {
+            let mut w = start;
+            let mut hung = false;
+            for frame in 0..5 * rate {
+                w.balance.climbing.read(true, frame == 0, true);
+                let keys = Steering {
+                    jumps: frame == 0,
+                    ..default()
+                };
+                next(&mut w, &on, keys, 1. / f32::from(rate));
+                hung |= held(&w);
+            }
+            assert!(hung && is_over(&w), "{why} at {rate} Hz: {w:?}");
+        }
+    }
+}
+
+/// In the first person somebody runs sideways at a thin rail, which the fitted clip takes, and has
+/// let go of the key. Only the speed leads to the rail then.
+#[test]
+fn nobody_who_slides_sideways_at_a_thin_rail_is_thrown_far_down() {
+    for (down_m, crosses) in [(FAR_DOWN_M, false), (NOT_FAR_DOWN_M, true)] {
+        let on = stone(&obstacle(1., 0.07, down_m));
+        for rate in RATES {
+            let mut start = beside_the_wall();
+            start.velocity_m_s = Vec2::NEG_Y;
+            let Press { hung, walker, .. } = press_space(&on, start, rate);
+            assert!(!hung, "{down_m} m at {rate} Hz: {walker:?}");
+            assert_eq!(
+                is_over(&walker),
+                crosses,
+                "{down_m} m at {rate} Hz: {walker:?}"
+            );
+        }
     }
 }
 

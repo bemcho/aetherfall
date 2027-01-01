@@ -271,7 +271,7 @@ fn a_real_fall_after_the_rail_obeys_the_original_three_metre_limit() {
 }
 
 #[test]
-fn rails_final_waiting_opens_no_shut_gate_and_ends_before_it() {
+fn rails_final_waiting_holds_at_a_shut_gate_and_ends_short_of_the_landing() {
     let stone = rail();
     let closed = AsTheGateStands {
         stone: &stone,
