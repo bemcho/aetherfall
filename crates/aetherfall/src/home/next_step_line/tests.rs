@@ -1,5 +1,7 @@
 //! The hint line in the live game as it is launched: when it asks, what it shows and where it goes.
 
+mod every_hint;
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -11,7 +13,7 @@ use af_home::{
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
     next_step::{OpenOrder, PurseAim, Work, WorkEnd, WorkReason, WorkStart},
-    testkit::{home, play_a_month},
+    testkit::{home, play_a_month, with_purse},
     time::{dawn_of, dusk_of},
 };
 use af_sim::fixed::aether;
@@ -556,11 +558,11 @@ fn a_stored_value_names_its_choice_and_an_unknown_one_is_an_error() {
     );
 }
 
-#[test]
-fn a_hint_of_two_lines_leaves_the_open_month_as_it_is() {
-    let scratch = Scratch::new("hint-two-lines");
-    let (mut app, _) = table(&scratch);
-    let sim = with_the_nets_begun(after_a_close_weighing(21), 0);
+/// Opens The Month over `sim` beside a hint of one line, and then shows the real hint.
+fn assert_a_hint_of_two_lines_leaves_the_open_month(name: &str, sim: HomeSim, size: UVec2) {
+    let scratch = Scratch::new(name);
+    let (mut app, screen) = table(&scratch);
+    resize_view(&mut app, screen, size, 1.);
     let real_hint = next_step(&sim);
     paused_in(&mut app, sim);
     let let_time_run = NextStep::LetTimeRun {
@@ -585,6 +587,20 @@ fn a_hint_of_two_lines_leaves_the_open_month_as_it_is() {
     let month_now = (window_rect(&mut app, MONTH_WINDOW), day_cells(&mut app));
     assert_eq!(month_now, month);
     assert!(two_lines.max.y <= month.0.min.y, "{two_lines:?} {month:?}");
+}
+
+#[test]
+fn a_hint_of_two_lines_leaves_the_open_month_as_it_is() {
+    let sim = with_the_nets_begun(after_a_close_weighing(21), 0);
+    assert_a_hint_of_two_lines_leaves_the_open_month("hint-two-lines", sim, SCREEN);
+}
+
+#[test]
+fn a_hint_of_work_that_ends_too_late_leaves_the_open_month_as_it_is() {
+    for (name, size) in [("hint-late", SCREEN), ("hint-late-low", LOW_SCREEN)] {
+        let sim = with_purse(&after_a_close_weighing(45), 0);
+        assert_a_hint_of_two_lines_leaves_the_open_month(name, sim, size);
+    }
 }
 
 fn hint_rect(app: &mut App) -> Rect {
