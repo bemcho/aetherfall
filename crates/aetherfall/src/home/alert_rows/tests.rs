@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use af_home::time::dusk_of;
+use af_home::{ids::BenchId, time::dusk_of};
 use bevy::{
     input::{ButtonState, mouse::MouseScrollUnit},
     text::FontSize,
@@ -14,7 +14,7 @@ use super::*;
 use crate::{
     camera::wheel_tests::camera_distance,
     home::{
-        cards::card_homes::staged_at,
+        cards::{OpenBenchPanel, card_homes::staged_at},
         hud::GATE_ALERTS,
         hud_alerts::{AlertButton, AlertsBar, HomeAlerts, Notification},
         hud_model::{Alert, AlertKind},
@@ -23,6 +23,7 @@ use crate::{
         pick::HomeSelection,
         table_fixture::{settle, stand, table},
         text::{HomeText, set_aside_line},
+        tree_wall::NewsSlot,
     },
     tests::Scratch,
     widgets::ui_fixtures::{
@@ -223,6 +224,32 @@ fn every_notice_shows_at_1280_by_720_with_no_window_open() {
     let (mut app, screen) = home_with_notices(&scratch, &GATE_ALERTS);
     see_at(&mut app, screen, USUAL);
     assert_eq!(whole_notices(&mut app), GATE_ALERTS.len());
+}
+
+/// The news row and the bar both show in the middle, above an open window of a Bench.
+#[test]
+fn the_notices_keep_clear_of_the_news_row_while_a_bench_is_open() {
+    let scratch = Scratch::new("notices-and-news");
+    let (mut app, screen) = home_with_notices(&scratch, &FOUR_NOTICES);
+    app.insert_resource(HomeSelection {
+        benches: vec![BenchId(0)],
+        place: None,
+    });
+    for is_job_panel_open in [false, true] {
+        if is_job_panel_open {
+            app.world_mut().trigger(OpenBenchPanel);
+        }
+        for view in [USUAL, LOW, LOW_SCALED] {
+            see_at(&mut app, screen, view);
+            let news = all_with::<NewsSlot>(&mut app)[0];
+            let news = rect_on_screen(&app, news);
+            let bar = seen(&mut app).frame;
+            println!("{view:?}, job panel {is_job_panel_open}: news {news:?}, bar {bar:?}");
+            assert!(!news.is_empty());
+            assert!(news.intersect(bar).is_empty(), "{news:?} over {bar:?}");
+            assert_nothing_is_lost(&mut app, FOUR_NOTICES.len(), view);
+        }
+    }
 }
 
 #[test]
@@ -623,6 +650,35 @@ fn a_notice_higher_than_the_room_has_a_stop_for_each_part_of_it() {
         let to_the_others = if others == 0 { -LOW_PX } else { ACTION_GAP_PX };
         let before_the_last = others.saturating_sub(1) as f32 * ROW_STEP_PX;
         assert_eq!(end.turned_px, HIGH_PX + to_the_others + before_the_last);
+    }
+}
+
+#[test]
+fn a_tall_notice_is_passed_part_by_part_wherever_it_stands() {
+    const TALL_PX: f32 = 200.;
+    const LOW_PX: f32 = ACTION_HEIGHT_PX;
+    const ROOM_PX: f32 = 100.;
+    const TO_THE_TALL_ONE_PX: f32 = LOW_PX + ACTION_GAP_PX;
+    const PAST_A_TALL_ONE_PX: f32 = TALL_PX + ACTION_GAP_PX;
+    let parts_from = |start: f32| [0., 50., 100.].map(|part| (ROOM_PX, start + part));
+    let in_the_middle = [
+        &[(LOW_PX, 0.)][..],
+        &parts_from(TO_THE_TALL_ONE_PX),
+        &[(LOW_PX, TO_THE_TALL_ONE_PX + PAST_A_TALL_ONE_PX)],
+    ];
+    let two_tall = [&parts_from(0.)[..], &parts_from(PAST_A_TALL_ONE_PX)];
+    let room = Vec2::new(300., BAR_FRAME_PX + ROOM_PX);
+    for (heights, stops) in [
+        (&[LOW_PX, TALL_PX, LOW_PX][..], in_the_middle.concat()),
+        (&[TALL_PX, TALL_PX], two_tall.concat()),
+    ] {
+        let notices: Vec<_> = heights.iter().map(|&high| Vec2::new(270., high)).collect();
+        for (stop, &expected) in stops.iter().enumerate() {
+            let fit = BarFit::in_room(&notices, room, stop);
+            assert_eq!((fit.rows.y, fit.turned_px), expected, "{heights:?} {stop}");
+            assert_eq!(fit.left_out, heights.len() - 1);
+            assert_eq!(fit.last_stop, stops.len() - 1);
+        }
     }
 }
 

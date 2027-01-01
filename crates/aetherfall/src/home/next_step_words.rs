@@ -310,7 +310,8 @@ mod tests {
         ids::{BenchId, ProjectId},
         measures::Measures,
         next_step::next_step,
-        testkit::{home, set_measures, with_purse},
+        testkit::{home, run_quietly_to_tick, set_measures, with_purse},
+        time::{dawn_of, dusk_of},
     };
 
     const BENCH_1: BenchId = BenchId(0);
@@ -520,14 +521,29 @@ mod tests {
 
     #[test]
     fn a_trial_beside_the_open_call_is_settled_by_going() {
-        let today = home().day();
-        let (_, why) = words_of(&NextStep::LookAt {
-            card: Prompt::Trial {
-                discovery: "PLA-2c".into(),
-            },
-            settled_on: today,
-        });
-        assert_eq!(why, "Going to the Weighing settles it.");
+        let sim = after_a_close_weighing(21);
+        assert_eq!(
+            why_of_a_trial(sim.ledger().day, &sim),
+            "Going to the Weighing settles it."
+        );
+    }
+
+    fn why_of_a_trial(settled_on: Day, sim: &HomeSim) -> String {
+        let card = Prompt::Trial {
+            discovery: "PLA-2c".into(),
+        };
+        let step = NextStep::LookAt { card, settled_on };
+        hint_words(&step, sim, &HomeText::builtin().unwrap()).why
+    }
+
+    #[test]
+    fn a_card_that_the_dawn_at_hand_settles_does_not_wait_for_another_day() {
+        let mut sim = after_a_close_weighing(21);
+        run_quietly_to_tick(&mut sim, dawn_of(22));
+        assert_eq!(
+            why_of_a_trial(sim.day(), &sim),
+            "It is settled without you once time runs."
+        );
     }
 
     #[test]
@@ -551,6 +567,46 @@ mod tests {
             &run(None, Some(OpenOrder::PutToWork(storm_salt()))),
             "Let time run.",
             "Or put Bench 1 to work: Storm Salt, 200 Aether.",
+        );
+    }
+
+    #[test]
+    fn time_that_runs_to_something_today_names_the_hour() {
+        let today = 22;
+        let mut sim = after_a_close_weighing(21);
+        let step = NextStep::LetTimeRun {
+            until: Some(today),
+            open: None,
+        };
+        for (tick, what) in [
+            (dusk_of(21), "Let time run to day 22."),
+            (dawn_of(today), "Let time run: day 22 begins."),
+            (dawn_of(today) + 1, "Let time run to dusk."),
+            (dusk_of(today), "Let time run to dusk."),
+        ] {
+            run_quietly_to_tick(&mut sim, tick);
+            let words = hint_words(&step, &sim, &HomeText::builtin().unwrap());
+            assert_eq!(words.what, what, "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn no_hint_of_a_played_month_waits_for_the_day_it_is() {
+        let t = HomeText::builtin().unwrap();
+        let mut sim = with_both_benches_at_work(&after_a_close_weighing(21), 0);
+        let mut hints = vec![];
+        for day in 22..=45 {
+            for tick in [dawn_of(day), dawn_of(day) + 1, dusk_of(day)] {
+                run_quietly_to_tick(&mut sim, tick);
+                let words = hint_words(&next_step(&sim), &sim, &t);
+                let said = format!("{} {}", words.what, words.why);
+                assert!(!said.contains(&format!("day {day}.")), "{said}");
+                hints.push(said);
+            }
+        }
+        assert!(
+            hints.iter().any(|said| said.contains("to dusk.")),
+            "{hints:#?}"
         );
     }
 
