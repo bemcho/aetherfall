@@ -1972,7 +1972,7 @@ mod tests {
         assert!(shown.enabled);
         assert_eq!(
             shown.detail,
-            "Month 1: Day 8 of 45, Commons, just now, with earlier rules"
+            "Month 1: Day 8 of 45, Commons, just now, older rules"
         );
         load_from_the_open_window(&mut app, FIRST);
         assert_eq!(game(&app).sim.tick(), file.state.tick);
@@ -2919,7 +2919,7 @@ mod tests {
             open_fully(&mut app, SlotList::Load);
             assert_eq!(
                 row(&mut app, FIRST).detail,
-                "Month 1: Day 45 of 45, Commons, 59 minutes ago, with earlier rules"
+                "Month 1: Day 45 of 45, Commons, 59 minutes ago, older rules"
             );
             let drawn = Drawn::of(&mut app);
             drawn.assert_rows(&app, count);

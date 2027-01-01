@@ -1573,8 +1573,12 @@ mod tests {
     const DEFAULT_LINE: &str =
         "If neither is pressed by the next dawn, the first lead (Lead 1) is taken.";
 
+    /// With the widgets, which give the windows their order.
     fn leads_app(sim: HomeSim) -> App {
-        let mut app = home_app_mounting(sim, mount_library);
+        let mut app = home_app_mounting(sim, |app| {
+            widgets::add_widget_behaviour(app);
+            mount_library(app);
+        });
         app.insert_resource(HomePack(Ok(test_pack())));
         app.update();
         app

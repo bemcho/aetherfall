@@ -93,7 +93,10 @@ fn a_line_that_nothing_shows_is_refused() {
 #[test]
 fn a_wrong_word_in_braces_is_refused() {
     let mut entries = entries();
-    entries.insert("time.locked".to_owned(), "3x works from {date}.".to_owned());
+    entries.insert(
+        "time.locked".to_owned(),
+        "3x works from day {day}.".to_owned(),
+    );
 
     let refused = parse(&entries);
 
