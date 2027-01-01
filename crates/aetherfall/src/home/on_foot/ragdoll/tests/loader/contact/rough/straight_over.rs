@@ -259,3 +259,65 @@ fn the_chest_of_the_rules_is_the_surveyors_own() {
         "the rules say {written} m, the skeleton {measured} m"
     );
 }
+
+// TEMPORARY: what the probe sees at the reading of 0.4976 m.
+#[test]
+#[ignore = "opens the installed surveyor"]
+fn temporary_look_at_the_handrail() {
+    let rules = WalkRules::in_metres();
+    for low in low_obstacles()
+        .into_iter()
+        .filter(|low| low.name.contains("rises 0.31"))
+    {
+        let feet = rests_before(&low, 0.35);
+        let probe = SkinProbe::new(&low.stone, feet, Vec3::NEG_Z, &rules);
+        println!("TRACE feet {feet:?}");
+        for dx in [-0.004_f32, -0.002, -0.001, 0., 0.001, 0.002, 0.004] {
+            for dy in [-0.02_f32, 0., 0.01] {
+                let p = feet + Vec3::new(0.252 + dx, 0.134 + dy, -0.415);
+                let outside = p - probe.ahead;
+                let way = low.stone.ball_way(outside, p, 0.001);
+                let top = low.stone.floor(p.with_y(feet.y + 3.), 0., 4.);
+                let from = probe.space.metres(p);
+                let cast = |dir: Vec3| {
+                    probe
+                        .patch
+                        .cast_ray(Vec3::ZERO, Quat::IDENTITY, from, dir, 1., false)
+                        .map(|(distance, _)| distance)
+                };
+                println!(
+                    "TRACE {p:?} depth {:.4} way {way} top {top:?} sides {:?} {:?} up {:?} down {:?}",
+                    probe.depth_in_stone(&low.stone, p),
+                    cast(Vec3::X),
+                    cast(Vec3::NEG_X),
+                    cast(Vec3::Y),
+                    cast(Vec3::NEG_Y)
+                );
+            }
+        }
+    }
+    let (mut app, _file) = loaded(Source::Tidewarden);
+    for before_m in STANDS_BESIDE_M {
+        for low in low_obstacles() {
+            if low.name.contains("rises 0.31") {
+                let start = Start {
+                    name: low.name.clone(),
+                    feet: rests_before(&low, before_m),
+                    stone: low.stone,
+                    rules,
+                    heading: Vec2::NEG_Y,
+                    facing: Vec2::X,
+                };
+                let feet = start.feet;
+                let crossing = cross(&mut app, start, 60);
+                println!(
+                    "TRACE alone {before_m}: {} at {:?} after {} with {}",
+                    crossing.deepest.depth_m,
+                    feet + crossing.deepest.at,
+                    crossing.deepest.seconds,
+                    crossing.deepest.joint
+                );
+            }
+        }
+    }
+}
