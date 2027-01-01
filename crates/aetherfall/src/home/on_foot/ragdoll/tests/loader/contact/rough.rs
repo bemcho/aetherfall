@@ -64,7 +64,7 @@ const SILL: Vec3 = Vec3::new(-98.14, ROOT + 19.5, -170.3);
 #[test]
 #[ignore = "opens the installed R21 rock and both fitted skins"]
 fn independent_reach_takes_the_rounded_rock_without_cutting_through_it() {
-    check_pulls((ROCK, INTO_THE_ROCK), 1.);
+    check_pulls((ROCK, INTO_THE_ROCK), Hands::Hang, 1.);
 }
 
 #[test]
@@ -219,19 +219,19 @@ fn flat_takeoffs_keep_the_exact_fitted_jump_on_both_figures() {
 #[test]
 #[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
 fn the_way_over_the_railing_stays_out_of_the_stone() {
-    check_pulls((RAIL, INTO_THE_RAIL), 0.9);
+    check_pulls((RAIL, INTO_THE_RAIL), Hands::Hang, 0.9);
 }
 
 #[test]
 #[ignore = "opens the installed R21 upper court and both fitted skins"]
 fn climb_finish_stays_on_the_upper_court_rail() {
-    check_pulls((COURT, EAST), 1.04);
+    check_pulls((COURT, EAST), Hands::PullAtOnce, 1.04);
 }
 
 #[test]
 #[ignore = "opens the installed door 016 and both fitted skins"]
 fn independent_reach_from_the_rail_to_the_raised_door() {
-    check_pulls((SILL, EAST), 1.85);
+    check_pulls((SILL, EAST), Hands::Hang, 1.85);
 }
 
 /// The skin check uses only the permanent stone. In play the door starts
@@ -390,17 +390,24 @@ fn stair_pavilion_walk_from_the_stair_and_back() {
     }
 }
 
-fn check_pulls(place: (Vec3, f32), rise_m: f32) {
+fn check_pulls(place: (Vec3, f32), hands: Hands, rise_m: f32) {
     let failures: Vec<String> = [Source::Tidewarden, Source::Missing]
         .into_iter()
         .flat_map(|source| [20_u16, 60, 144].map(|rate| (source, rate)))
         .filter_map(|(source, rate)| {
-            pull_up_at(source, rate, place, rise_m)
+            pull_up_at(source, rate, place, hands, rise_m)
                 .err()
                 .map(|why| format!("{source:?} at {rate} Hz: {why}"))
         })
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// What the hands do with a lip: a low one they only pass.
+#[derive(Clone, Copy, PartialEq)]
+enum Hands {
+    Hang,
+    PullAtOnce,
 }
 
 /// Jumps at `focus` facing `yaw`, pulls up and checks that the walker comes
@@ -409,6 +416,7 @@ fn pull_up_at(
     source: Source,
     rate: u16,
     (focus, yaw): (Vec3, f32),
+    hands: Hands,
     rise_m: f32,
 ) -> Result<(), String> {
     let rules = WalkRules::trial();
@@ -524,10 +532,14 @@ fn pull_up_at(
         "PULL {source:?} {rate} Hz held {held} pictures, rose {rose:.3} m, posture {:?}, deepest {deepest:.4} m",
         w.posture
     );
-    if held <= at(0.4) {
+    let held_right = match hands {
+        Hands::Hang => held > at(0.4),
+        Hands::PullAtOnce => held == 0,
+    };
+    if !held_right {
         let notes = take_refusals();
         return Err(format!(
-            "the hands held only {held} pictures: {:?}",
+            "the hands held {held} pictures: {:?}",
             &notes[..notes.len().min(12)]
         ));
     }

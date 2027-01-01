@@ -13,6 +13,8 @@ const RATES: [u16; 3] = [20, 60, 144];
 const CHEST_M: f32 = 1.322;
 /// Too deep for the rear boot of the clip.
 const THICK_M: f32 = 0.3;
+/// The same, and nobody can stand on it.
+const NO_ROOM_ON_TOP_M: f32 = 0.22;
 
 fn at(feet: Vec3) -> Walker {
     let mut w = ready();
@@ -26,8 +28,14 @@ fn at(feet: Vec3) -> Walker {
 pub(in crate::home::on_foot) fn rests_before(low: &LowObstacle, before_m: f32) -> Vec3 {
     let rules = WalkRules::in_metres();
     let place = Vec3::Z * (before_m + low.front_m - FRONT);
+    let (ground, _) = low.stone.floor(place, 0.4, 0.4).expect("ground there");
     low.stone
-        .step(place, Vec2::ZERO, rules.body(), rules.limits())
+        .step(
+            place.with_y(ground),
+            Vec2::ZERO,
+            rules.body(),
+            rules.limits(),
+        )
         .feet
 }
 
@@ -111,6 +119,7 @@ pub(in crate::home::on_foot) fn low_obstacles() -> Vec<LowObstacle> {
             floor_behind_m: 0.,
         });
     }
+    found.push(wall_at_the_foot_of_a_slope());
     found
 }
 
@@ -129,6 +138,18 @@ fn rail_before_a_terrace() -> LowObstacle {
         stone: stone(&faces),
         front_m: 0.,
         floor_behind_m: 0.5,
+    }
+}
+
+/// The last steps to it lead down a little.
+fn wall_at_the_foot_of_a_slope() -> LowObstacle {
+    let ground = [(-5., 0.2), (0., 0.)];
+    let wall = [(0., 1.), (THICK_M, 1.), (THICK_M, 0.), (5., 0.)];
+    LowObstacle {
+        name: "a thick wall at the foot of a slope".into(),
+        stone: stone(&extruded(&[&ground[..], &wall[..]].concat(), -4., 4.)),
+        front_m: 0.,
+        floor_behind_m: 0.,
     }
 }
 
@@ -203,12 +224,12 @@ fn a_rail_seen_from_a_lower_floor_is_still_hung_from() {
 
 #[test]
 fn nobody_hangs_where_the_way_over_a_low_rail_is_blocked() {
-    let mut close = obstacle(1., 0.07, 0.);
+    let mut close = obstacle(1., NO_ROOM_ON_TOP_M, 0.);
     close.extend(wall(FRONT + 0.4, 0., 4.));
     let mut roof = obstacle(1., THICK_M, 0.);
     roof.extend(floor(2.1, FRONT - 0.2, 6.));
     let mut no_floor = floor(0., -5., FRONT).to_vec();
-    no_floor.extend(bar((0., THICK_M), (0., 1.)));
+    no_floor.extend(bar((0., NO_ROOM_ON_TOP_M), (0., 1.)));
     for (name, faces) in [
         ("a wall close behind", close),
         ("a roof", roof),

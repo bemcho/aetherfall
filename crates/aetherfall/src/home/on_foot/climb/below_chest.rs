@@ -8,6 +8,7 @@ use super::{
     holds::nearest_face,
     *,
 };
+use gt_collision::Stepped;
 
 /// A lip beside the walker is not what they jump at: about 60 degrees.
 const TOWARDS_IT: f32 = 0.5;
@@ -25,11 +26,24 @@ fn walked_to_the_face(w: &Walker, forward: Vec3, stone: &Stone, rules: &WalkRule
         .or_else(|| refuse(|| Refusal::NoFaceBelowTheChest))?;
     let near = rules.body().radius_m + rules.scale.metres(0.025);
     let way = forward * ((face - w.feet).dot(forward) - near).max(0.);
-    Some(
-        stone
-            .step(w.feet, way.xz(), rules.body(), rules.limits())
-            .feet,
-    )
+    Some(walk(stone, w.feet, w.feet + way, rules).feet)
+}
+
+/// One level stride, over whatever a walk steps on.
+fn walk(stone: &Stone, feet: Vec3, to: Vec3, rules: &WalkRules) -> Stepped {
+    stone.step(feet, (to - feet).xz(), rules.body(), rules.limits())
+}
+
+/// The feet of somebody who walked from `feet` to right over or under `to`.
+fn walked_to(stone: &Stone, feet: Vec3, to: Vec3, rules: &WalkRules) -> Option<Vec3> {
+    let there = walk(stone, feet, to, rules);
+    let off = there.feet.xz().distance(to.xz());
+    require(!there.blocked && off <= rules.scale.metres(FIT_M), || {
+        Refusal::PathObstructed {
+            leg: "to the obstacle",
+        }
+    })
+    .then_some(there.feet)
 }
 
 /// Below the chest, and not so low that a jump clears it.
@@ -62,15 +76,9 @@ impl Climb {
         if !is_for_the_hands(over.held_lip()?, w.feet, rules) {
             return None;
         }
-        let over = over.walked_from(w.feet, near.y, rules);
-        let (from, start) = (w.feet + lift, over.start + lift);
-        let walks_there = require(
-            unobstructed(stone, from, start, rules.body(), rules),
-            || Refusal::PathObstructed {
-                leg: "to the obstacle",
-            },
-        );
-        (walks_there && over.can_pull(solid, rules)).then_some(over)
+        let start = walked_to(stone, w.feet, over.start, rules)?;
+        let over = over.walked_from(w.feet, start, rules);
+        over.can_pull(solid, rules).then_some(over)
     }
 
     /// What a jump may do with the lip it met. A high one is held. A low one
@@ -85,16 +93,31 @@ impl Climb {
             .then(|| self.without_a_hang(CATCH_S))
     }
 
-    /// The way there leads over ground that ends at the height `ground_y`.
-    fn walked_from(mut self, from: Vec3, ground_y: f32, rules: &WalkRules) -> Self {
+    fn walked_from(mut self, from: Vec3, start: Vec3, rules: &WalkRules) -> Self {
         self.from = from;
-        self.start.y = ground_y;
-        self.takeoff = self.start;
+        self.start = start;
+        self.takeoff = start;
         if let Some(grip) = &mut self.grip {
             grip.start_from(from);
         }
         let walk_s = rules.scale.real(from.distance(self.start)) / rules.walk_m_s;
         self.without_a_hang(walk_s.max(REACH_S))
+    }
+
+    /// The boots walk to where the hands take hold. A jump that caught the lip
+    /// is carried there instead.
+    pub(super) fn walks_to_the_hold(&self) -> bool {
+        self.elapsed_s < self.approach_s && self.grip.is_some_and(|grip| grip.begins_at(self.from))
+    }
+
+    pub(super) fn next_stride(
+        &self,
+        feet: Vec3,
+        solid: &impl Footing,
+        rules: &WalkRules,
+    ) -> Option<Vec3> {
+        let step = walk(solid.climbing_stone()?, feet, self.on_the_way(rules), rules);
+        (!step.blocked).then_some(step.feet)
     }
 
     /// The boots may still stand on something while the hands take hold.

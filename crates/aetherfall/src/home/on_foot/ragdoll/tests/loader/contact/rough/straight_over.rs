@@ -97,6 +97,18 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
         }
         let palette = sampled.palette(world);
         let depth_m = deepest_of(world, &sampled, palette.clone()).0;
+        if tick - press <= usize::from(rate) * 3 / 10 && depth_m > 0.012 {
+            let (d, i, at) = deepest_of(world, &whole, whole.palette(world));
+            let joint = strongest_joint(&whole, &whole.points[i]);
+            println!(
+                "TICK {} {d:.4} {} at {:.3} feet {:.3} {:?}",
+                tick - press,
+                world.get::<Name>(joint).unwrap(),
+                (at - feet) / rules.scale.metres(1.),
+                (walk.walker.feet - feet) / rules.scale.metres(1.),
+                walk.walker.posture
+            );
+        }
         worst.push((depth_m, tick - press, palette));
         worst.sort_by(|a, b| b.0.total_cmp(&a.0));
         worst.truncate(WORST_PICTURES);

@@ -89,6 +89,10 @@ impl Grip {
         self.back_first = false;
     }
 
+    pub(super) fn begins_at(&self, feet: Vec3) -> bool {
+        self.caught == feet
+    }
+
     pub(super) fn pull_at_once(&mut self) {
         self.pulling = true;
     }

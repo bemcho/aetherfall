@@ -346,8 +346,9 @@ fn climbing_a_rail_across_cells_needs_both_tiles_a_clear_exit_and_dry_ground() {
     let start = Vec3::new(CELL - 0.79 * 3., HIGH_ROOT, 16.);
     let offset = start.with_y(0.);
     let rules = WalkRules::trial();
-    // The clip takes the rail, and the hands alone the thicker wall.
-    let (rail, thick) = ((0.07, false), (0.3, true));
+    // The clip takes the rail, and the hands alone the thicker wall. Its top
+    // is still too narrow to stand on.
+    let (rail, thick) = ((0.07, false), (0.22, true));
     for (name, (depth, by_the_hands), blocked, wet, missing) in [
         ("clear", rail, false, false, false),
         ("wall", rail, true, false, false),

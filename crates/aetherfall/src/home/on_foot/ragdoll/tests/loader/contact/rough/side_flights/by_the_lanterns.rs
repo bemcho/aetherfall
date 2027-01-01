@@ -16,9 +16,6 @@ const ASIDE: f32 = 0.3;
 const WALK_FROM: f32 = 257.8;
 const RUN_FROM: f32 = 256.6;
 
-/// Where the hands catch the edge and do not pull up from a walk. A run gets over.
-const HANGS_AT_THE_BED: [f32; 2] = [-16.5, 22.5];
-
 /// A little over the ground.
 fn place(east: f32, south: f32) -> Vec3 {
     Vec3::new(east, ROOT + 2., south)
@@ -53,11 +50,7 @@ fn space_takes_the_surveyor_back_up_from_the_bed_by_the_lanterns() {
     for east in PLACES {
         let walked =
             after_four_seconds(&mut stairs, place(east, WALK_FROM), Keys::SpaceWhileWalking);
-        if HANGS_AT_THE_BED.contains(&east) {
-            assert!(matches!(walked.posture, Posture::Climbing(_)), "{east}");
-        } else {
-            assert_up_on_the_paving(&walked, east);
-        }
+        assert_up_on_the_paving(&walked, east);
         let ran = after_four_seconds(&mut stairs, place(east, RUN_FROM), Keys::SpaceAtARun);
         assert_up_on_the_paving(&ran, east);
     }

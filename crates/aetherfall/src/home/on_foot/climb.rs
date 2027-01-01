@@ -552,6 +552,10 @@ impl Climb {
         self.elapsed_s += seconds;
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         self.close_the_hands();
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.walks_to_the_hold() {
+            return self.next_stride(feet, solid, rules);
+        }
         if self.elapsed_s < end_s {
             let here = self.on_the_way(rules);
             return solid.is_clear(here, rules.body()).then_some(here);
