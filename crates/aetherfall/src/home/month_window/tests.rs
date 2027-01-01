@@ -21,6 +21,7 @@ use crate::{
         cards::card_homes::staged_at,
         covenant_scene::say_homes::staged_save,
         hud::{DocketDays, DocketTitle},
+        hud_alerts::one_line_px,
         hud_format::whole_aether,
         month_words::day_rows,
         table_fixture::{settle, stand, table},
@@ -561,6 +562,67 @@ fn assert_inside(rect: Rect, limit: Rect, what: &str) {
     let limit = limit.inflate(EDGE_TOLERANCE_PX);
     let is_inside = limit.contains(rect.min) && limit.contains(rect.max);
     assert!(is_inside, "{what}: {rect:?} leaves {limit:?}");
+}
+
+/// How far below the top of a row's words something of the row ends.
+fn foot_below_the_words(app: &App, words: Entity, other: Entity) -> f32 {
+    rect_on_screen(app, other).max.y - rect_on_screen(app, words).min.y
+}
+
+#[test]
+fn the_day_and_its_aether_stand_beside_the_first_line_of_a_row() {
+    let scratch = Scratch::new("month-first-line");
+    let (mut app, screen) = table(&scratch);
+    let sim = a_played_month();
+    let rows = day_rows(&sim, &words());
+    stand(&mut app, sim);
+    open(&mut app);
+    for size in [LOW_SCREEN, SCREEN] {
+        resize_view(&mut app, screen, size, 1.);
+        settle(&mut app);
+        let world = app.world_mut();
+        let mut listed = world.query_filtered::<Entity, With<ListedDay>>();
+        let listed: Vec<Entity> = listed.iter(world).collect();
+        assert_eq!(listed.len(), rows.len());
+        let one_line = one_line_px(UiTheme::HUD_TEXT_PX).ceil();
+        let mut long_rows = 0;
+        for entity in listed {
+            let texts = texts_under(&mut app, entity);
+            let of = |words: &str| texts.iter().find(|(_, said)| said == words).unwrap().0;
+            let day = app.world().get::<ListedDay>(entity).unwrap();
+            let row = rows.iter().find(|row| day.holds(row.first)).unwrap();
+            let told = of(&row.told);
+            long_rows += usize::from(rect_on_screen(&app, told).height() > 1.5 * one_line);
+            for figure in [row.days(&words()), row.aether.clone()] {
+                let foot = foot_below_the_words(&app, told, of(&figure));
+                assert!(
+                    (one_line - 4. ..=one_line + 1.).contains(&foot),
+                    "{figure:?} ends {foot} px below the top of {:?} at {size}",
+                    row.told
+                );
+            }
+        }
+        assert!(long_rows > 0, "no row of several lines at {size}");
+    }
+}
+
+#[test]
+fn the_line_under_the_last_row_keeps_a_gap() {
+    let scratch = Scratch::new("month-beginning-gap");
+    let (mut app, _) = table(&scratch);
+    let mut sim = staged_save("board_day8");
+    let later = dawn_of(sim.day() + 3) + 1;
+    run_quietly_to_tick(&mut sim, later);
+    stand(&mut app, sim);
+    open(&mut app);
+    let list = the_one::<DayList>(&mut app);
+    let parts = app.world().get::<Children>(list).unwrap().to_vec();
+    let [.., last_row, beginning] = parts[..] else {
+        panic!("rows and the line under them");
+    };
+    assert!(app.world().get::<ListedDay>(last_row).is_some());
+    let gap = rect_on_screen(&app, beginning).min.y - rect_on_screen(&app, last_row).max.y;
+    assert!((4. ..=ACTION_GAP_PX).contains(&gap), "{gap} px");
 }
 
 #[test]
