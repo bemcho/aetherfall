@@ -12,7 +12,6 @@ use bevy::{
         AssetApp, AssetPlugin,
         io::{
             AssetSourceBuilder,
-            file::FileAssetReader,
             memory::{Dir, MemoryAssetReader},
         },
     },
@@ -65,10 +64,7 @@ fn loaded(source: Source) -> (App, Handle<Gltf>) {
     }
     let mut app = App::new();
     let fallback = figures.join("m04-moves.glb");
-    app.register_asset_source(
-        "figures",
-        AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&figures))),
-    );
+    figure::register_figures(&mut app, figures);
     if source == Source::Tidewarden {
         figure::register_tidewarden(&mut app);
     } else {
