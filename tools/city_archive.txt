@@ -6,7 +6,7 @@
 # plain cuts of the archive: joined end to end they are the archive again.
 #
 # Free space is needed for the download, for the unpacked city and for a margin, all in bytes.
-unpacked-bytes 8443302960
+unpacked-bytes 8458883120
 base-release release-2c4e6706-r22
 base-unpacked-bytes 8411567991
 margin-bytes 500000000
