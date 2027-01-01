@@ -780,7 +780,7 @@ mod tests {
     use crate::{
         home::{
             HomeMode,
-            alert_rows::NoticeRows,
+            alert_rows::{BarFit, NoticeRows},
             cards::{
                 OpenTenderCard, add_cards,
                 card_homes::{free_use_sim, staged_at},
@@ -1756,7 +1756,11 @@ mod tests {
         assert_eq!(buttons.len(), 4);
         let first = rect_on_screen(app, buttons[0]);
         let last = buttons[3];
-        assert!(frame.contains(first.min) && frame.contains(first.max));
+        assert!(
+            frame.contains(first.min) && frame.contains(first.max),
+            "{first:?} leaves {frame:?}, {:?}",
+            app.world().get::<BarFit>(bar)
+        );
         assert!(first.min.y - frame.min.y >= ACTION_GAP_PX);
         assert!(rect_on_screen(app, last).min.y > first.max.y);
         for &hit in buttons {
