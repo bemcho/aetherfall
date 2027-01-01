@@ -23,12 +23,13 @@ use super::{
     OnFoot, OnFootSystems,
     fixtures::{MovingBox, MovingSolids},
     people::People,
+    sliding_doors::DoorsForPassers,
 };
 use crate::{
     AppState,
     home::{art::city, driver::HomeLook},
 };
-use lift::{DoorsForPassers, Landing, Lift, Seen};
+use lift::{Landing, Lift, Seen};
 use parts::{Part, Pose};
 
 const OWNER: &str = "underside";

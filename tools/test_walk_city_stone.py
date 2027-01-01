@@ -36,7 +36,8 @@ SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153,
                      "release-2c4e6706-r23": 313,
                      "release-2c4e6706-r24": 313,
                      "release-2c4e6706-r25": 313,
-                     "release-2c4e6706-r26": 313}
+                     "release-2c4e6706-r26": 313,
+                     "release-2c4e6706-r27": 313}
 # The two modules that carry marks, with the materials they have without marks (R6).
 UNMARKED_MODELS = {ISLAND: ["Warm paving", "Sunwarmed rift"], SLOPES: ["Warm paving"]}
 RELEASES = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "aetherfall"
@@ -219,7 +220,7 @@ def stored_choice_line(out, kind, case):
     stored = (out / "data/aetherfall/settings.txt").read_text().splitlines()
     wanted = {"views": [STORED_OFF], "large": LARGE_WINDOW + [STORED_OFF], "orbit": [STORED_OFF],
               "default": LARGE_WINDOW}
-    assert stored == [HOME_LOOK_OFF, SMAA, "game.gardens = off"] + wanted[kind] + ["game.clouds = off", "game.tooltips = off"], (kind, stored)
+    assert stored == [HOME_LOOK_OFF, SMAA, "game.gardens = off"] + wanted[kind] + ["game.clouds = off", "game.tooltips = off", "game.next_step = off"], (kind, stored)
     choice = "off" if STORED_OFF in stored else "strong"
     if case == "stored-ignored" and kind == "views":
         choice = "strong"

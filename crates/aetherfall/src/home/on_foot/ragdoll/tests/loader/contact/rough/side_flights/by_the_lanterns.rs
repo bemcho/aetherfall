@@ -22,7 +22,7 @@ fn place(east: f32, south: f32) -> Vec3 {
 }
 
 #[test]
-#[ignore = "opens the private R26 cells and the surveyor"]
+#[ignore = "opens the private R27 cells and the surveyor"]
 fn the_surveyor_walks_through_where_the_lantern_railings_stood() {
     let mut stairs = OnTheStairs::open();
     for east in PLACES {
@@ -44,7 +44,7 @@ fn the_surveyor_walks_through_where_the_lantern_railings_stood() {
 }
 
 #[test]
-#[ignore = "opens the private R26 cells and the surveyor"]
+#[ignore = "opens the private R27 cells and the surveyor"]
 fn space_takes_the_surveyor_back_up_from_the_bed_by_the_lanterns() {
     let mut stairs = OnTheStairs::open();
     for east in PLACES {

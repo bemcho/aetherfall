@@ -1,0 +1,146 @@
+//! What the eye has before it in the city's own pieces, where simple shapes are not near enough.
+
+use std::path::{Path, PathBuf};
+
+use bevy::gltf::gltf::{Gltf, Node};
+use gt_collision::SolidMesh;
+
+use super::{
+    super::pieces::{
+        self, FLOOR_M, Part, Piece, Sight,
+        tests::{CROUCHED_M, STANDING_M},
+    },
+    *,
+};
+
+const FILES: [&str; 2] = ["rc-50-west-stair-lantern", "rc-58-east-stair-lantern"];
+/// One sees through between the bars of a railing. This is over the floor and under the lowest bar.
+const OVER_THE_TERRACE_M: f32 = FLOOR_M + 0.05;
+
+struct RealPiece {
+    part: Part,
+    mesh: SolidMesh,
+}
+
+fn city() -> PathBuf {
+    std::env::var_os("AETHERFALL_CITY_DIR")
+        .expect("a city with the towers' stairs")
+        .into()
+}
+
+fn faces(node: &Node, blob: &[u8]) -> Vec<[Vec3; 3]> {
+    let mut faces = Vec::new();
+    for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
+        let reader = primitive.reader(|_| Some(blob));
+        let points: Vec<_> = reader.read_positions().expect("positions").collect();
+        let corners: Vec<_> = reader
+            .read_indices()
+            .expect("indices")
+            .into_u32()
+            .map(|index| Vec3::from_array(points[index as usize]))
+            .collect();
+        faces.extend_from_slice(corners.as_chunks().0);
+    }
+    for child in node.children() {
+        faces.extend(self::faces(&child, blob));
+    }
+    faces
+}
+
+fn ends_m(faces: &[[Vec3; 3]]) -> [Vec3; 2] {
+    let corners = || faces.iter().flatten().copied();
+    [
+        corners().reduce(Vec3::min).expect("a face"),
+        corners().reduce(Vec3::max).expect("a face"),
+    ]
+}
+
+/// The pieces that can stand before the player, in real metres about the axis.
+fn real_pieces(file: &Path) -> Vec<RealPiece> {
+    let model = Gltf::open(file).expect("the tower's file");
+    let blob = model.blob.as_deref().expect("one file");
+    let named = |name: &str| model.nodes().find(|node| node.name() == Some(name));
+    let foot_of_the_column = ["tower-50-column-00", "tower-58-column-00"]
+        .into_iter()
+        .find_map(named)
+        .expect("the column");
+    let [low, high] = ends_m(&faces(&foot_of_the_column, blob));
+    let sill = low.midpoint(high).with_y(low.y);
+    model
+        .nodes()
+        .filter_map(|node| {
+            let name = node.name()?;
+            let piece = Part::named(name, 0.)?.piece;
+            if name.contains("-rail-") || matches!(piece, Piece::Lamp(_)) {
+                return None;
+            }
+            let mut faces = faces(&node, blob);
+            for corner in faces.iter_mut().flatten() {
+                *corner = (*corner - sill) / UNITS_PER_M;
+            }
+            if piece == Piece::Terrace {
+                faces.retain(|face| face.iter().all(|corner| corner.y < OVER_THE_TERRACE_M));
+            }
+            let [low, high] = ends_m(&faces);
+            Some(RealPiece {
+                part: Part::named(name, high.y - low.y)?,
+                mesh: SolidMesh::new(&faces).expect("a piece"),
+            })
+        })
+        .collect()
+}
+
+/// Looks at somebody at each of these places from all round and by each of these degrees up.
+fn assert_that_the_head_is_seen(places: &[Vec3], ups: &[f32]) {
+    for file in FILES {
+        let path = city()
+            .join("modules/detail")
+            .join(file)
+            .with_extension("glb");
+        let pieces = real_pieces(&path);
+        assert!(pieces.len() > 400, "{file}: {} pieces", pieces.len());
+        for &feet in places {
+            for (turn, &up) in (0..24_u8).flat_map(|turn| ups.iter().map(move |up| (turn, up))) {
+                let back = f32::from(turn) * 15.;
+                for eyes_m in [STANDING_M, CROUCHED_M] {
+                    let sight = Sight::from_behind(feet, eyes_m, back, up);
+                    let before = pieces.iter().find(|piece| {
+                        sight.shows(&piece.part)
+                            && piece.mesh.ball_way(sight.head, sight.eye, 0.002) < 1.
+                    });
+                    assert_eq!(
+                        before.map(|piece| piece.part),
+                        None,
+                        "{file}, at {feet}, back {back}, {up} up, eyes at {eyes_m} m"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a city with the towers' stairs in AETHERFALL_CITY_DIR"]
+fn the_head_is_seen_on_the_landing_of_the_real_towers() {
+    let ups = [-75., -60., -45., -30., -15., 0., 15., 30., 45.];
+    let mut places = vec![Vec3::new(0., FLOOR_M, -1.3), Vec3::new(0., FLOOR_M, -1.55)];
+    for turn in [150., 180., 210.] {
+        for from_axis_m in [0.5, 0.65, 0.85] {
+            let at = pieces::place(turn, from_axis_m);
+            places.push(Vec3::new(at.x, FLOOR_M, at.y));
+        }
+    }
+    assert_that_the_head_is_seen(&places, &ups);
+}
+
+#[test]
+#[ignore = "needs a city with the towers' stairs in AETHERFALL_CITY_DIR"]
+fn the_head_is_seen_in_the_foot_door_of_the_real_towers() {
+    // From farther below, the edge of the second step comes before the eye.
+    let ups = [-75., -60., -45., -30., -15., 0., 15., 30.];
+    let places: Vec<_> = [-0.25, 0., 0.25]
+        .into_iter()
+        .flat_map(|x| [0.85, 1., 1.2, 1.4, 1.6, 1.8, 1.9].map(|z| Vec3::new(x, 0., z)))
+        .collect();
+    assert_that_the_head_is_seen(&places, &ups);
+}

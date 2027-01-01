@@ -611,6 +611,7 @@ class TheRunsTest(WalkTaaCase):
                     "game.gardens = high",
                     "game.steam = high",
                     "game.tooltips = off",
+                    "game.next_step = off",
                 ],
             )
             walker = run["walker"]
@@ -827,6 +828,7 @@ class TheLiveRunsTest(WalkTaaCase):
                         "game.gardens = high",
                         "game.steam = high",
                         "game.tooltips = off",
+                        "game.next_step = off",
                     ],
                 )
                 motion = ["--reduce-motion"] if held == "held" else []

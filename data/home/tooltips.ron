@@ -52,6 +52,7 @@
     // The docket and its days.
     "docket.window": "The Docket: your Month, one line for each day.",
     "docket.days": "How many days the Month has.",
+    "docket.title": "Opens The Month: your days and your purse so far.",
     "docket.today": "Today.",
     "docket.past": "A day that has passed.",
     "docket.key": "A day with something coming. Its line says what.",
@@ -151,6 +152,11 @@
     "weighing.banner": "The Weighing is called.",
     "weighing.unfinished": "The Weighing still waits for its result.",
     "month.window": "How your Month went.",
+    // The window The Month, and the hint line under the date.
+    "calendar.window": "The Month: your purse and your days, one by one.",
+    "calendar.day": "A day. Click it to find it in the list.",
+    "calendar.close": "Closes The Month.",
+    "next_step.line": "Shows you where to do this. You give the order.",
     "tender.filed": "Your Tender has been filed.",
 
     // The Library and the leads of a trial.

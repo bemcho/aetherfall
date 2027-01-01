@@ -6,6 +6,7 @@ mod battle_tooltips;
 mod camera;
 pub mod capture;
 mod convert;
+mod curve;
 pub mod driver;
 mod engine_shader;
 mod fog;
@@ -122,6 +123,8 @@ pub enum Action {
     HomeDouble,
     HomeTriple,
     WatchStair,
+    HomeMonth,
+    HomeNextStep,
     FootJump,
     FootCrouch,
     FootCrawl,
@@ -136,7 +139,7 @@ pub enum Action {
 impl Action {
     /// All but the walk's own. They may hold every key that the city reads by itself, as a player
     /// may have stored one of them long ago.
-    const BESIDE_THE_WALK: [Self; 21] = [
+    const BESIDE_THE_WALK: [Self; 23] = [
         Self::Pause,
         Self::Stop,
         Self::AttackMove,
@@ -158,6 +161,8 @@ impl Action {
         Self::HomeDouble,
         Self::HomeTriple,
         Self::WatchStair,
+        Self::HomeMonth,
+        Self::HomeNextStep,
     ];
 }
 
@@ -448,6 +453,14 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::KeyV),
         )
         .label("watch_stair", "Hold to look from the Watch Stair")
+        .action("home_month", Action::HomeMonth, Binding::Key(KeyCode::KeyM))
+        .label("home_month", "Open or close The Month")
+        .action(
+            "home_next_step",
+            Action::HomeNextStep,
+            Binding::Key(KeyCode::KeyN),
+        )
+        .label("home_next_step", "Go to the next step")
         // A group of its own: a new key here cannot clash with one the player has stored elsewhere.
         // In a walk it takes the key of Pause or play from the city.
         .action_in(

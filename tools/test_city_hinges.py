@@ -22,6 +22,17 @@ def front():
     return dict(nodes=nodes, meshes=meshes)
 
 
+def in_an_arch(doc):
+    """The city with the doors of both lantern towers too: leaves without a frame of their own."""
+    for place, east in (("077", 40.), ("078", 80.)):
+        for node in front()["nodes"]:
+            if not node["name"].startswith("great-door"):
+                node["name"] = node["name"].replace("073", place)
+                node["translation"][0] += east
+                doc["nodes"].append(node)
+    return doc
+
+
 class Hinges(unittest.TestCase):
     def check(self, doc):
         release.levelled_pieces(doc, release.LEVELLED_KINDS[release.DOOR_PART])
@@ -51,6 +62,31 @@ class Hinges(unittest.TestCase):
             node["translation"][0] += .2
         with self.assertRaisesRegex(ValueError, "hinge"):
             self.check(doc)
+
+    def test_the_towers_doors_hang_in_the_arches_of_the_towers(self):
+        self.check(in_an_arch(front()))
+
+    def test_no_other_door_does_without_a_frame(self):
+        doc = in_an_arch(front())
+        for node in doc["nodes"]:
+            node["name"] = node["name"].replace("077", "012")
+        with self.assertRaisesRegex(ValueError, "paired leaves"):
+            self.check(doc)
+
+    def test_one_tower_alone_has_no_door(self):
+        doc = in_an_arch(front())
+        doc["nodes"] = [node for node in doc["nodes"] if not node["name"].endswith("078")]
+        with self.assertRaisesRegex(ValueError, "paired leaves"):
+            self.check(doc)
+
+    def test_the_leaves_in_an_arch_meet_in_its_middle(self):
+        for axis in range(3):
+            doc = in_an_arch(front())
+            for node in doc["nodes"]:
+                if node["name"].startswith("door-right") and node["name"].endswith("077"):
+                    node["translation"][axis] += .05
+            with self.subTest(axis=axis), self.assertRaisesRegex(ValueError, "077: .*meet"):
+                self.check(doc)
 
     def test_uniform_sizes_may_not_change_at_distance(self):
         doc = front()

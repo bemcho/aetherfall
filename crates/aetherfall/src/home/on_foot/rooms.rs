@@ -34,6 +34,7 @@ use super::{
     gate::{self, GATEWAY, Gate},
     great_hall::HallStrengths,
     house_lamps,
+    shadow_keepers::{FOR_THE_SUN, ShadowKeepers},
     stone::Stone,
     walker::PeopleScale,
     walking,
@@ -71,9 +72,6 @@ const GATE_METAL: &str = "Weigh House | Front great-gate";
 /// drawn hall behind it.
 const GLASS_PART: &str = "meridian-great-doors";
 const GLASS: [&str; 2] = ["Weigh House | Hall glass", "Meridian | Lit glass"];
-
-/// What only the sun sees: it throws its shadow and is in no picture.
-const FOR_THE_SUN: usize = 1;
 
 /// The share of the sky's light that a surface under the mountain still gets, of 255.
 const SKY_INDOORS: u8 = 64;
@@ -562,28 +560,13 @@ fn let_the_sun_see_the_rock(mut commands: Commands, suns: Query<Entity, Added<Pr
     }
 }
 
-/// Layers do not go down to a node's children, so each surface gets its own.
 fn show_the_rock(
-    mut commands: Commands,
     house: Res<House>,
     rocks: Query<Entity, With<RockInTheRooms>>,
-    children: Query<&Children>,
-    surfaces: Query<Option<&RenderLayers>, With<Mesh3d>>,
+    mut keepers: ShadowKeepers,
 ) {
-    let wanted = if house.shows_the_rock() {
-        RenderLayers::default()
-    } else {
-        RenderLayers::layer(FOR_THE_SUN)
-    };
     for rock in &rocks {
-        for surface in children.iter_descendants(rock) {
-            let Ok(layers) = surfaces.get(surface) else {
-                continue;
-            };
-            if layers.cloned().unwrap_or_default() != wanted {
-                commands.entity(surface).insert(wanted.clone());
-            }
-        }
+        keepers.show(rock, house.shows_the_rock());
     }
 }
 

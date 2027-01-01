@@ -16,12 +16,15 @@ mod ground;
 mod house_lamps;
 mod indoors;
 mod jump;
+mod lantern_towers;
 mod model_files;
 mod people;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod ragdoll;
 mod roll;
 mod rooms;
+mod shadow_keepers;
+mod sliding_doors;
 mod solid;
 mod stone;
 #[cfg(test)]
@@ -54,6 +57,7 @@ use super::{
     cover_map::CoverMap,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
+    month_window::MonthInView,
     time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds, add_buttons_beside_the_date},
     tooltips::key_cap,
 };
@@ -333,6 +337,7 @@ pub(super) fn add(app: &mut App) {
     compass_doors::add(app);
     great_hall::add(app);
     underside::add(app);
+    lantern_towers::add(app);
 }
 
 /// Whoever reads an action before `Update` comes after this, or one press does two things.
@@ -445,7 +450,20 @@ struct Access<'w, 's> {
     stone: Option<Res<'w, Stone>>,
     files: Option<Res<'w, stone::StoneFiles>>,
     cover: Res<'w, CoverMap>,
+    beside_the_walk: WindowsForThePointer<'w, 's>,
+}
+
+/// The windows that stay open in a walk and need the pointer.
+#[derive(SystemParam)]
+struct WindowsForThePointer<'w, 's> {
     bench: BenchInView<'w, 's>,
+    month: MonthInView<'w, 's>,
+}
+
+impl WindowsForThePointer<'_, '_> {
+    fn one_is_in_view(&self) -> bool {
+        self.bench.is_in_view() || self.month.is_in_view()
+    }
 }
 
 impl Access<'_, '_> {
@@ -734,18 +752,18 @@ fn read(
     bindings: Res<Bindings<Action>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     looking: Looking,
-    mut was_at_the_bench: Local<bool>,
+    mut was_at_a_window: Local<bool>,
 ) {
     let Some(mut person) = walk else {
         return;
     };
     let walk = &mut *person;
-    let was_steered = walk.active && !*was_at_the_bench;
+    let was_steered = walk.active && !*was_at_a_window;
     walk.active = access.open();
-    *was_at_the_bench = access.bench.is_in_view();
+    *was_at_a_window = access.beside_the_walk.one_is_in_view();
     walk.steering = Steering::default();
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-    if !walk.active || *was_at_the_bench {
+    if !walk.active || *was_at_a_window {
         walk.walker.balance.climbing = default();
     }
     if !walk.active {
@@ -763,7 +781,7 @@ fn read(
         }
         return;
     }
-    if *was_at_the_bench {
+    if *was_at_a_window {
         // As with every key let go: the body stops by itself, a jump lands and a roll ends.
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         walk.walker.balance.read(false, false);
@@ -993,13 +1011,13 @@ fn forget_the_other_view(mut cameras: Query<&mut TemporalAntiAliasing>) {
     }
 }
 
-/// The mouse turns the walker, but at the Science Bench it is the player's to press buttons with.
+/// The mouse turns the walker, but before an open window it is the player's to press buttons with.
 fn lock_pointer(
     walk: Res<OnFoot>,
-    bench: BenchInView,
+    beside_the_walk: WindowsForThePointer,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    let locked = walk.active && !bench.is_in_view();
+    let locked = walk.active && !beside_the_walk.one_is_in_view();
     for mut cursor in &mut cursors {
         cursor.grab_mode = if locked {
             CursorGrabMode::Locked
