@@ -196,6 +196,11 @@ fn walked_to(stone: &Stone, feet: Vec3, way: Vec2, rules: &WalkRules) -> Option<
 
 /// The low edge before somebody who stands at `feet`, if there is one within a stride.
 fn obstacle_ahead(stone: &Stone, feet: Vec3, heading: Vec2, rules: &WalkRules) -> Option<Obstacle> {
+    edge_ahead(stone, feet, heading, rules).filter(|edge| edge.top_m <= HIGHEST_M)
+}
+
+/// The same up to the height that raised hands reach.
+fn edge_ahead(stone: &Stone, feet: Vec3, heading: Vec2, rules: &WalkRules) -> Option<Obstacle> {
     let m = |v| rules.scale.metres(v);
     let along = heading.extend(0.).xzy();
     let from = feet + Vec3::Y * m(SHIN_M);
@@ -212,22 +217,24 @@ fn obstacle_ahead(stone: &Stone, feet: Vec3, heading: Vec2, rules: &WalkRules) -
         })
         .map(|(y, _)| y)
         .max_by(f32::total_cmp)?;
-    let top_m = rules.scale.real(top - feet.y);
-    (top_m <= HIGHEST_M).then_some(Obstacle {
+    Some(Obstacle {
         feet,
         heading,
         ahead_m,
-        top_m,
+        top_m: rules.scale.real(top - feet.y),
     })
 }
 
+/// What one looks for before somebody who stands there and faces that way.
+type Look = fn(&Stone, Vec3, Vec2, &WalkRules) -> Option<Obstacle>;
+
 /// The obstacles of the city, one for each stretch, heading and level.
-fn obstacles(city: &mut OnTheStairs) -> Vec<Obstacle> {
+fn obstacles(city: &mut OnTheStairs, look: Look) -> Vec<Obstacle> {
     let rules = city.rules;
     let mut found = BTreeMap::new();
     let places = walked_places(city, &mut |stone, feet| {
         for (side, heading) in WAYS.into_iter().enumerate() {
-            let Some(edge) = obstacle_ahead(stone, feet, heading, &rules) else {
+            let Some(edge) = look(stone, feet, heading, &rules) else {
                 continue;
             };
             let front = feet.xz() + heading * rules.scale.metres(edge.ahead_m);
@@ -654,12 +661,133 @@ fn space_at_the_refused_edge_over_the_deepest_fall_is_a_hop_on_the_spot() {
     assert!(tried.ends_m.abs() < ROUNDED_M, "{row}");
 }
 
+/// Steps up to a lip of 1.42 m before the Weigh House, 2.2 units south of the box where its rooms answer: east, height
+/// over the root and south of the feet, and where its edge is.
+const BESIDE_THE_ROOMS: (Vec3, Vec2) = (Vec3::new(22.5, 57., -0.6), Vec2::X);
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn the_edge_beside_the_house_with_rooms_is_gone_over() {
+    let mut city = OnTheStairs::open();
+    let edge = railing_at(&mut city, BESIDE_THE_ROOMS);
+    for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
+        let coming = Coming::with(keys);
+        let tried = press(&mut city, &edge, coming).expect("room to stand there");
+        let row = row(&edge, coming, &tried);
+        println!("LOW;{row}");
+        assert!(
+            matches!(tried.came_to, Outcome::Over | Outcome::HangsThenOver),
+            "{row}"
+        );
+    }
+}
+
+/// An edge from the chest up with a far fall close behind it.
+fn high_edge_over_a_far_fall(
+    stone: &Stone,
+    feet: Vec3,
+    heading: Vec2,
+    rules: &WalkRules,
+) -> Option<Obstacle> {
+    const BEHIND_M: [f32; 3] = [0.5, 0.75, 1.];
+    let m = |v| rules.scale.metres(v);
+    let chest_m = rules.scale.real(rules.body().height_m) * rules.climb.chest_share;
+    edge_ahead(stone, feet, heading, rules).filter(|edge| {
+        edge.top_m >= chest_m
+            && BEHIND_M.iter().all(|behind_m| {
+                let way = (heading * m(edge.ahead_m + behind_m)).extend(0.).xzy();
+                let top = feet + way + Vec3::Y * m(edge.top_m);
+                let down = m(edge.top_m + rules.jump.deepest_fall_m);
+                stone.floor(top, m(0.1), down).is_none()
+            })
+    })
+}
+
+/// What three seconds of Space, held from the jump, came to.
+struct HeldSpace {
+    hangs: bool,
+    /// Down from the start, in real metres.
+    fell_m: f32,
+    /// From the facing to the way of the climb, where there was one.
+    aside_deg: Option<f32>,
+}
+
+fn hold_space(city: &mut OnTheStairs, feet: Vec3, facing: Vec2) -> HeldSpace {
+    const HELD_S: f32 = 3.;
+    let yaw = yaw_of(facing);
+    let mut walker = Walker {
+        feet,
+        facing: yaw,
+        ..city.surveyor
+    };
+    let mut aside_deg = None;
+    for frame in 0..(HELD_S / FRAME_S) as u32 {
+        let jumps = frame == 0;
+        walker.balance.climbing.read(true, jumps, true);
+        let keys = Steering { jumps, ..default() };
+        city.step(&mut walker, keys, yaw, FRAME_S);
+        if let Posture::Climbing(climb) = walker.posture {
+            aside_deg.get_or_insert_with(|| {
+                let turn = turn_between(yaw, yaw_of(climb.forward.xz()));
+                turn.abs().to_degrees()
+            });
+        }
+    }
+    HeldSpace {
+        hangs: matches!(walker.posture, Posture::Climbing(climb) if climb.hanging()),
+        fell_m: city.rules.scale.real(feet.y - walker.feet.y),
+        aside_deg,
+    }
+}
+
+/// Who faces along such an edge and keeps Space held from the jump hangs there at most. Prints
+/// where the hands hold.
+#[test]
+#[ignore = "walks through the whole installed city with the surveyor"]
+fn space_held_beside_a_high_edge_throws_nobody_far_down() {
+    let mut city = OnTheStairs::open();
+    let deepest_m = city.rules.jump.deepest_fall_m + ROUNDED_M;
+    let (mut hung, mut thrown) = (0, Vec::new());
+    for edge in obstacles(&mut city, high_edge_over_a_far_fall) {
+        let Some(feet) = stands_before(&mut city, &edge, STANDS_M) else {
+            continue;
+        };
+        for along in [edge.heading.perp(), -edge.heading.perp()] {
+            let HeldSpace {
+                hangs,
+                fell_m,
+                aside_deg,
+            } = hold_space(&mut city, feet, along);
+            let place = feet - Vec3::Y * ROOT;
+            let Obstacle { heading, top_m, .. } = edge;
+            let row = format!("{place} edge to {heading}, {top_m:.2} m, facing {along}");
+            if hangs {
+                println!("LOW hangs at {row}");
+                hung += 1;
+            }
+            if fell_m > deepest_m {
+                println!("LOW fell {fell_m:.2} m, {aside_deg:?} degrees aside, at {row}");
+                if aside_deg.is_none_or(|deg| deg > FACED_DEG + ROUNDED_DEG) {
+                    thrown.push(row);
+                }
+            }
+        }
+    }
+    println!("LOW {hung} hang");
+    assert!(
+        thrown.is_empty(),
+        "{} are thrown: {thrown:#?}",
+        thrown.len()
+    );
+    assert!(hung > 0, "no such edge was held");
+}
+
 /// Prints a line for each low obstacle of the city and each way to come at it.
 #[test]
 #[ignore = "walks through the whole installed city with the surveyor"]
 fn no_obstacle_below_the_chest_is_hung_from_or_freezes_anybody() {
     let mut city = OnTheStairs::open();
-    let edges = obstacles(&mut city);
+    let edges = obstacles(&mut city, obstacle_ahead);
     let surveyor = city.surveyor;
     let share = edges.len().div_ceil(SURVEYORS);
     let mut survey = Survey::default();

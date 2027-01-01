@@ -2,6 +2,7 @@
 
 use super::super::super::{
     solid::{Extent, Square},
+    stone::ClimbCheck,
     walker::WalkRules,
 };
 use super::*;
@@ -375,6 +376,37 @@ fn near_the_box_the_rooms_are_read_after_the_cells_under_the_feet_and_ahead() {
         "{reads:?}"
     );
     assert_eq!((reads[4], reads.len()), (Tile::Rooms, 10), "{reads:?}");
+}
+
+/// The box where the rooms answer ends at x = 23 and 8 units up.
+#[test]
+fn a_climb_keeps_out_of_the_rooms_box_and_not_out_of_a_ball_round_its_way() {
+    let scratch = baked_house("climb-beside", HOUSE);
+    fs::write(scratch.0.join(water::FILE_NAME), water::water_file(&[])).unwrap();
+    let mut ground = open(&scratch.0).unwrap();
+    settle(&mut ground, at(26., 12.));
+    let covers = |from: Vec3, to: Vec3| {
+        let low = from.xz().min(to.xz());
+        let high = from.xz().max(to.xz());
+        ground.covers_climb(low, high, from, to, BODY, ClimbCheck::Launch)
+    };
+    let drop = |x: f32, down: f32| {
+        let foot = at(x, 12.);
+        covers(foot + Vec3::Y * down, foot)
+    };
+    let beside = 23. + BODY.radius_m;
+    for down in [1., 9., 60.] {
+        assert!(drop(beside + 0.05, down), "{down} beside the box");
+        assert!(!drop(beside - 0.05, down), "{down} with a shoulder in it");
+    }
+    let across = |y: f32| covers(Vec3::new(26., y, 12.), Vec3::new(16., y, 12.));
+    assert!(across(8.05), "over the roof of the box");
+    assert!(!across(7.95), "through the top of the box");
+    let below = -BODY_HEIGHT - BODY.height_m;
+    assert!(across(below - 0.05), "under the floor of the box");
+    assert!(!across(below + 0.05), "with the head in the box");
+    let past_the_corner = (Vec3::new(26., 1., 23.), Vec3::new(20., 1., 29.));
+    assert!(covers(past_the_corner.0, past_the_corner.1));
 }
 
 #[test]

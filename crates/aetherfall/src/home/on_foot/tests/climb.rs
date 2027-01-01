@@ -271,7 +271,7 @@ fn a_real_fall_after_the_rail_obeys_the_original_three_metre_limit() {
 }
 
 #[test]
-fn rails_final_waiting_cannot_open_a_shut_gate() {
+fn rails_final_waiting_holds_at_a_shut_gate_and_ends_short_of_the_landing() {
     let stone = rail();
     let closed = AsTheGateStands {
         stone: &stone,
@@ -284,12 +284,23 @@ fn rails_final_waiting_cannot_open_a_shut_gate() {
         advance(&mut walker, &stone, 1. / 60.);
     }
     let held = walker.feet;
-    for _ in 0..120 {
-        advance(&mut walker, &closed, 1. / 60.);
-        assert_eq!(walker.feet, held);
+    let mut waits = walker;
+    for _ in 0..55 {
+        advance(&mut waits, &closed, 1. / 60.);
+        assert_eq!(waits.feet, held);
     }
-    finish(&mut walker, &stone, 60);
-    assert!(walker.feet.z < -1.6);
+    let mut let_through = waits;
+    finish(&mut let_through, &stone, 60);
+    assert!(let_through.feet.z < -1.6);
+    for _ in 0..120 {
+        advance(&mut waits, &closed, 1. / 60.);
+        assert!(
+            closed.is_clear(waits.feet, WalkRules::in_metres().body()),
+            "{waits:?}"
+        );
+    }
+    assert_eq!(waits.posture, Posture::Standing);
+    assert!(waits.feet.z > let_through.feet.z + 0.3, "{waits:?}");
 }
 
 #[test]

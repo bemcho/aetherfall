@@ -785,6 +785,7 @@ fn read(
         // As with every key let go: the body stops by itself, a jump lands and a roll ends.
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         walk.walker.balance.read(false, false);
+        walk.steering.holds_w = keys.pressed(walker::AHEAD);
         return;
     }
     walk.steering = steering(&keys);
@@ -1053,7 +1054,25 @@ fn exit(
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 fn hanging(walk: &OnFoot) -> bool {
-    matches!(walk.walker.posture,walker::Posture::Climbing(climb) if climb.hanging())
+    grip_of(walk).is_some()
+}
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+fn grip_of(walk: &OnFoot) -> Option<climb::Climb> {
+    match walk.walker.posture {
+        walker::Posture::Climbing(climb) => Some(climb).filter(climb::Climb::hanging),
+        _ => None,
+    }
+}
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+fn keys_while_hanging(grip: &climb::Climb, automatic: bool, jump: &str) -> String {
+    let (pulls, kicks) = match (automatic, grip.only_w_pulls()) {
+        (true, false) => (format!("W or {jump}"), String::new()),
+        (true, true) => ("W".to_owned(), String::new()),
+        (false, _) => ("W".to_owned(), format!(" · {jump} kick away")),
+    };
+    format!("Hanging · {pulls} pull up · S let go{kicks} · G leave · Esc Menu")
 }
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
@@ -1074,13 +1093,9 @@ fn name_the_keys(
 ) {
     let words = match walk {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        Some(walk) if hanging(&walk) => {
+        Some(walk) if let Some(grip) = grip_of(&walk) => {
             let jump = key_cap(bindings.binding(Action::FootJump));
-            if climb_mode::automatic(settings.as_deref()) {
-                format!("Hanging · W or {jump} pull up · S let go · G leave · Esc Menu")
-            } else {
-                format!("Hanging · W pull up · S let go · {jump} kick away · G leave · Esc Menu")
-            }
+            keys_while_hanging(&grip, climb_mode::automatic(settings.as_deref()), &jump)
         }
         Some(_) => keys_while_walking(&bindings),
         None => LIVE_TO_BATTLE.to_owned(),

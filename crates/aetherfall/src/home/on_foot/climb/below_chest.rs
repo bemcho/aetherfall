@@ -202,7 +202,7 @@ impl Climb {
     /// Without a hang nobody can let go again, so the press asks for the whole
     /// way. The pictures ask for the swing from ever higher up: slanted from the
     /// ground at first and level at last. What shuts it after that ends the
-    /// climb, see `falls_without_a_hang`.
+    /// climb, see `Climb::advance`.
     pub(super) fn can_go_over(&self, w: &Walker, solid: &impl Footing, rules: &WalkRules) -> bool {
         let Some(grip) = self.grip else {
             return false;
@@ -216,15 +216,17 @@ impl Climb {
     }
 
     /// A far fall is for the edge that the player faces or names. Nobody is thrown down one beside.
-    fn may_fall_behind_it(&self, w: &Walker, rules: &WalkRules) -> bool {
-        require(!self.falls_far(rules) || is_named(w, self.forward), || {
-            Refusal::FarFallAside {
-                drop_m: rules.scale.real(self.from.y - self.landing.y),
-            }
+    pub(in super::super) fn may_fall_behind_it(&self, w: &Walker, rules: &WalkRules) -> bool {
+        require(!self.falls_far_aside(w, rules), || Refusal::FarFallAside {
+            drop_m: rules.scale.real(self.from.y - self.landing.y),
         })
     }
 
-    /// Hands that hold can wait, a pull that has begun cannot. So it only begins
+    pub(super) fn falls_far_aside(&self, w: &Walker, rules: &WalkRules) -> bool {
+        self.falls_far(rules) && !is_named(w, self.forward)
+    }
+
+    /// Hands that hold can wait, a pull that has begun falls. So it only begins
     /// where no more than people are in the way of its swing.
     pub(super) fn can_leave_the_hang(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
         self.can_pull(solid, rules)
@@ -278,14 +280,6 @@ impl Climb {
             }
             PullsFrom::Hang | PullsFrom::Jump => None,
         }
-    }
-
-    /// The fall out of a pull that began without a hang. Its way is refused for
-    /// good, and nobody could let go of it.
-    pub(super) fn falls_without_a_hang(&self, feet: Vec3, rules: &WalkRules) -> Option<Jump> {
-        self.grip
-            .filter(|grip| grip.pulls_from != PullsFrom::Hang)
-            .map(|_| self.let_go(feet, false, rules).0)
     }
 
     /// The boots can meet the ground: until the fitted clip lifts the body,
