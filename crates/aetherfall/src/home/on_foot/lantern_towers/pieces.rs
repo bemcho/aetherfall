@@ -4,6 +4,8 @@
 //! sill. Turns are in degrees from the south, clockwise from above. The sizes are those of the city's
 //! files, which `aetherfall.worktrees/reports/lantern-towers/way-up/SIZES.md` lists.
 
+use std::array;
+
 use bevy::prelude::*;
 
 use super::super::city_doors;
@@ -22,6 +24,17 @@ const STRIP_TURN: f32 = 30.;
 const RING_M: f32 = 0.33;
 const WALL_M: f32 = 1.05;
 const STEP_MIDDLE_M: f32 = 0.65;
+/// The outside is made in four quarters on each of two storeys, and the lamp room on them is one. The
+/// middles of their surfaces lie well on either side of these heights.
+const STOREYS_MEET_M: f32 = 5.;
+const LAMP_ROOM_FROM_M: f32 = 9.8;
+/// The highest place of each storey.
+const STOREY_TOPS_M: [f32; 2] = [4.43, 9.78];
+/// A quarter opens when its middle comes within 80 degrees of the way to the eye, and closes at 90: no
+/// place on the stair has one between the player and the eye from there on. This is the cosine.
+const FACES_THE_EYE: f32 = 0.174;
+/// A storey closes only this far over its top, so it does not flicker there.
+const OVER_A_STOREY_M: f32 = 0.1;
 const WAY_IN: Vec2 = Vec2::new(0., 1.3);
 /// From here to the south its side walls and its lintel are about the player, and no eye has them behind it.
 const WAY_IN_FROM_M: f32 = 0.8;
@@ -45,9 +58,17 @@ pub(super) enum Side {
     East,
 }
 
+/// A part of the outside's wall. Side 0 looks south, and they go on clockwise from above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Quarter {
+    storey: usize,
+    side: u8,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Piece {
     Outside,
+    Quarter(Quarter),
     Terrace,
     TerraceDoor(Side),
     FootDoor,
@@ -134,11 +155,27 @@ impl Piece {
         Some(piece)
     }
 
+    /// What a surface of the outside belongs to, by its middle.
+    pub(super) fn of_the_outside(middle: Vec3) -> Self {
+        if middle.y > LAMP_ROOM_FROM_M {
+            return Self::Outside;
+        }
+        let turn = (-middle.x).atan2(middle.z).to_degrees().rem_euclid(360.);
+        Self::Quarter(Quarter {
+            storey: usize::from(middle.y > STOREYS_MEET_M),
+            side: (turn / 90.).round() as u8 % 4,
+        })
+    }
+
     /// Whether the city shows it while both doors are shut. The rest is inside.
     pub(super) fn is_outside(self) -> bool {
         matches!(
             self,
-            Self::Outside | Self::Terrace | Self::TerraceDoor(_) | Self::FootDoor
+            Self::Outside
+                | Self::Quarter(_)
+                | Self::Terrace
+                | Self::TerraceDoor(_)
+                | Self::FootDoor
         )
     }
 
@@ -168,6 +205,23 @@ impl Look {
             Self::CutOpen(sight) => sight.shows(part),
         }
     }
+
+    pub(super) fn opened(&self) -> Opened {
+        match self {
+            Self::Shut | Self::Whole => Opened::default(),
+            Self::CutOpen(sight) => sight.opened,
+        }
+    }
+}
+
+/// The quarters of the outside that the eye looks through, by storey and side.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Opened([[bool; 4]; 2]);
+
+impl Opened {
+    fn has(self, Quarter { storey, side }: Quarter) -> bool {
+        self.0[storey][usize::from(side)]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,12 +230,47 @@ pub(super) struct Sight {
     /// The player's own eyes, where the eye behind them looks.
     pub(super) head: Vec3,
     pub(super) eye: Vec3,
+    opened: Opened,
 }
 
 impl Sight {
+    /// `before` is what was open in the last picture.
+    pub(super) fn new([feet, head, eye]: [Vec3; 3], before: Opened) -> Self {
+        let mut sight = Self {
+            feet,
+            head,
+            eye,
+            opened: before,
+        };
+        sight.opened = Opened(array::from_fn(|storey| {
+            array::from_fn(|side| {
+                sight.looks_through(Quarter {
+                    storey,
+                    side: side as u8,
+                })
+            })
+        }));
+        sight
+    }
+
+    /// Whether the eye needs this quarter open. What is open stays so a little longer.
+    fn looks_through(&self, quarter: Quarter) -> bool {
+        let Quarter { storey, side } = quarter;
+        let [over_m, faces] = if self.opened.has(quarter) {
+            [OVER_A_STOREY_M, 0.]
+        } else {
+            [0., FACES_THE_EYE]
+        };
+        let to_the_eye = (self.eye - self.feet).xz().normalize_or_zero();
+        let is_about_the_player = !is_inside(self.feet) || side == 0 && self.is_in_the_way_in();
+        self.feet.y.min(self.eye.y) < STOREY_TOPS_M[storey] + over_m
+            && (is_about_the_player || place(f32::from(side) * 90., 1.).dot(to_the_eye) > faces)
+    }
+
     pub(super) fn shows(&self, part: &Part) -> bool {
         match part.piece {
             Piece::Outside | Piece::TerraceDoor(_) => false,
+            Piece::Quarter(quarter) => !self.opened.has(quarter),
             Piece::Foot => true,
             Piece::Terrace | Piece::Landing => {
                 self.is_low(FLOOR_M - LANDING_THICK_M, FLOOR_OVER_FEET_M)
@@ -313,7 +402,7 @@ impl Sight {
             1.
         };
         let eye = head + way * free;
-        Self { feet, head, eye }
+        Self::new([feet, head, eye], Opened::default())
     }
 }
 
@@ -351,7 +440,7 @@ pub(super) mod tests {
         let back = place(turn_of(30) - 90., 4.8);
         let eye = feet + Vec3::new(back.x, 3., back.y);
         let head = feet + Vec3::Y * STANDING_M;
-        Sight { feet, head, eye }
+        Sight::new([feet, head, eye], Opened::default())
     }
 
     fn walls_at(ring: u8) -> impl Iterator<Item = Piece> {
@@ -432,6 +521,108 @@ pub(super) mod tests {
         assert!(!sight.shows(&part(Piece::Outside)) && !sight.shows(&part(Piece::Terrace)));
     }
 
+    fn quarters() -> impl Iterator<Item = Quarter> {
+        (0..2).flat_map(|storey| (0..4).map(move |side| Quarter { storey, side }))
+    }
+
+    /// The storeys' quarters that are drawn, the lower storey first.
+    fn drawn(sight: &Sight) -> [Vec<u8>; 2] {
+        [0, 1].map(|storey| {
+            quarters()
+                .filter(|quarter| quarter.storey == storey)
+                .filter(|&quarter| sight.shows(&part(Piece::Quarter(quarter))))
+                .map(|quarter| quarter.side)
+                .collect()
+        })
+    }
+
+    /// Fails if a surface of the city's files is taken for another part of the outside.
+    #[test]
+    fn a_surface_of_the_outside_is_known_by_its_place() {
+        let quarter = |storey, side| Piece::Quarter(Quarter { storey, side });
+        for (turn, from_axis_m, height_m, piece) in [
+            (0., 1.74, 1.82, quarter(0, 0)),
+            (90., 2.08, -0.01, quarter(0, 1)),
+            (182., 1.8, 4.04, quarter(0, 2)),
+            (358., 1.28, 6.68, quarter(1, 0)),
+            (270., 1.4, 7.03, quarter(1, 3)),
+            (270., 0.2, 9.84, Piece::Outside),
+            (0., 0., 13., Piece::Outside),
+        ] {
+            let at = place(turn, from_axis_m);
+            let middle = Vec3::new(at.x, height_m, at.y);
+            assert_eq!(Piece::of_the_outside(middle), piece, "{turn} {height_m}");
+        }
+    }
+
+    #[test]
+    fn the_far_side_of_the_outside_stays_and_the_near_side_opens() {
+        for back in 0..36_u16 {
+            let back = f32::from(back) * 10.;
+            let sight = on_step(10, STANDING_M, back, -15.);
+            for quarter in quarters() {
+                let aside = (f32::from(quarter.side) * 90. - back + 180.).rem_euclid(360.) - 180.;
+                let is_drawn = sight.shows(&part(Piece::Quarter(quarter)));
+                assert_eq!(is_drawn, aside.abs() >= 80., "{quarter:?}, back {back}");
+            }
+        }
+    }
+
+    /// Fails if the walls flicker while the camera stands where a quarter opens.
+    #[test]
+    fn a_camera_that_trembles_changes_the_outside_once_at_most() {
+        for back in 0..72_u16 {
+            let back = f32::from(back) * 5.;
+            let mut opened = Opened::default();
+            let mut changes = 0;
+            for picture in 0..20_u8 {
+                let trembles = if picture.is_multiple_of(2) { 2. } else { -2. };
+                let Sight {
+                    feet, head, eye, ..
+                } = on_step(10, STANDING_M, back + trembles, -15.);
+                let now = Sight::new([feet, head, eye], opened).opened;
+                changes += u8::from(picture > 0 && now != opened);
+                opened = now;
+            }
+            assert!(changes <= 1, "{changes} changes, back {back}");
+        }
+    }
+
+    #[test]
+    fn a_storey_under_the_player_and_the_eye_stands_whole() {
+        let all = vec![0, 1, 2, 3];
+        let far = vec![2, 3];
+        for (step, up, [lower, upper]) in [
+            (10, -15., [&far, &far]),
+            (30, -15., [&all, &far]),
+            (30, 45., [&far, &far]),
+        ] {
+            let sight = on_step(step, STANDING_M, 45., up);
+            assert_eq!(drawn(&sight), [lower.clone(), upper.clone()], "{step} {up}");
+        }
+        let feet = Vec3::new(0., FLOOR_M, -1.9);
+        let sight = Sight::from_behind(feet, STANDING_M, 180., -15.);
+        assert_eq!(drawn(&sight), [all.clone(), all]);
+    }
+
+    /// Fails if the door's own wall hides somebody in it from an eye beside them.
+    #[test]
+    fn the_wall_round_the_foot_door_is_open_while_the_player_is_in_it() {
+        for back in 0..24_u16 {
+            let feet = Vec3::new(0., 0., 1.6);
+            let sight = Sight::from_behind(feet, STANDING_M, f32::from(back) * 15., -15.);
+            assert!(drawn(&sight).iter().all(|sides| !sides.contains(&0)));
+        }
+    }
+
+    /// The eye goes on through the tower for a while after the player has left it.
+    #[test]
+    fn nothing_of_the_outside_stands_before_somebody_who_has_gone_out_at_the_foot() {
+        let feet = Vec3::new(0., 0., 2.5);
+        let sight = Sight::from_behind(feet, STANDING_M, 180., -15.);
+        assert!(drawn(&sight).iter().all(Vec::is_empty));
+    }
+
     #[test]
     fn the_steps_go_on_to_over_the_head_and_no_farther() {
         let sight = on_the_stair();
@@ -445,7 +636,7 @@ pub(super) mod tests {
         let feet = Vec3::new(0., FLOOR_M, -1.9);
         let eye = feet + Vec3::new(0., 3., 4.8);
         let head = feet + Vec3::Y * STANDING_M;
-        let sight = Sight { feet, head, eye };
+        let sight = Sight::new([feet, head, eye], Opened::default());
         assert!(!is_inside(feet));
         assert!(sight.shows(&part(Piece::Terrace)) && sight.shows(&part(Piece::Landing)));
         assert!(!sight.shows(&part(Piece::Column { ring: 30 })));

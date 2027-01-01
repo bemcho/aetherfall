@@ -7,6 +7,8 @@
 //! - **The eye and the tower agree.** What the eye goes through is not drawn between it and the player.
 //!   The floor under them stops it, and all of the tower does when it is as near as their own eyes. The
 //!   tower closes only when nothing of it would stand between the two.
+//! - **The far side of the outside stays**, and all of a storey that lies under the player and the eye,
+//!   so the cut open tower stands in its pond. The lamp room over them is away.
 //! - **The outside keeps its shadow** all the time, or the sun would shine on the stair.
 //! - **The doors.** The one at the foot is a house door of the city and moves with those
 //!   (`city_doors.rs`). The one to the terrace is here, with the edge that no fall goes over.
@@ -200,6 +202,8 @@ fn know_the_pieces(
     nodes: Query<(Entity, &Name), NewNode>,
     children: Query<&Children>,
     surfaces: Query<&Aabb, With<Mesh3d>>,
+    places: TransformHelper,
+    look: Res<HomeLook>,
     mut towers: ResMut<LanternTowers>,
 ) {
     for (node, name) in &nodes {
@@ -211,6 +215,21 @@ fn know_the_pieces(
         let Some(part) = Part::named(name, height_m) else {
             continue;
         };
+        if part.piece == Piece::Outside {
+            let root_m = look.table.root_height_m();
+            for surface in children.iter_descendants(node) {
+                let (Ok(size), Ok(place)) = (
+                    surfaces.get(surface),
+                    places.compute_global_transform(surface),
+                ) else {
+                    continue;
+                };
+                let middle = place.transform_point(size.center.into());
+                let piece = Piece::of_the_outside(about_the_axis(part.tower, root_m, middle));
+                commands.entity(surface).insert(Part { piece, ..part });
+            }
+            continue;
+        }
         commands.entity(node).insert(part);
         // The far model has only the outside, and a door says nothing of the stair behind it.
         towers.0[part.tower].is_there |= matches!(part.piece, Piece::Step(_));
@@ -345,6 +364,7 @@ fn look(
 ) {
     let root_m = home.table.root_height_m();
     let eye = cameras.iter().next();
+    let before = looks.0;
     let of = |tower: usize| {
         let state = &towers.0[tower];
         if let Some((walk, (camera, eye))) = walk
@@ -355,11 +375,15 @@ fn look(
             return if walk.rules.scale.real(camera.0.distance) < OWN_EYES_M {
                 Look::Whole
             } else {
-                Look::CutOpen(Sight {
-                    feet: about_the_axis(tower, root_m, walk.feet()),
-                    head: about_the_axis(tower, root_m, Vec3::from_array(camera.0.focus)),
-                    eye: about_the_axis(tower, root_m, eye.translation),
-                })
+                let places = [
+                    walk.feet(),
+                    Vec3::from_array(camera.0.focus),
+                    eye.translation,
+                ];
+                Look::CutOpen(Sight::new(
+                    places.map(|at| about_the_axis(tower, root_m, at)),
+                    before[tower].opened(),
+                ))
             };
         }
         let is_shut = state.terrace.is_shut()

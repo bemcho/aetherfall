@@ -29,7 +29,11 @@ fn city() -> PathBuf {
 }
 
 fn faces(node: &Node, blob: &[u8]) -> Vec<[Vec3; 3]> {
-    let mut faces = Vec::new();
+    surfaces(node, blob).concat()
+}
+
+fn surfaces(node: &Node, blob: &[u8]) -> Vec<Vec<[Vec3; 3]>> {
+    let mut surfaces = Vec::new();
     for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
         let reader = primitive.reader(|_| Some(blob));
         let points: Vec<_> = reader.read_positions().expect("positions").collect();
@@ -39,12 +43,12 @@ fn faces(node: &Node, blob: &[u8]) -> Vec<[Vec3; 3]> {
             .into_u32()
             .map(|index| Vec3::from_array(points[index as usize]))
             .collect();
-        faces.extend_from_slice(corners.as_chunks().0);
+        surfaces.push(corners.as_chunks().0.to_vec());
     }
     for child in node.children() {
-        faces.extend(self::faces(&child, blob));
+        surfaces.extend(self::surfaces(&child, blob));
     }
-    faces
+    surfaces
 }
 
 fn ends_m(faces: &[[Vec3; 3]]) -> [Vec3; 2] {
@@ -66,28 +70,46 @@ fn real_pieces(file: &Path) -> Vec<RealPiece> {
         .expect("the column");
     let [low, high] = ends_m(&faces(&foot_of_the_column, blob));
     let sill = low.midpoint(high).with_y(low.y);
-    model
-        .nodes()
-        .filter_map(|node| {
-            let name = node.name()?;
-            let piece = Part::named(name, 0.)?.piece;
-            if name.contains("-rail-") || matches!(piece, Piece::Lamp(_)) {
-                return None;
-            }
-            let mut faces = faces(&node, blob);
+    let mut pieces = Vec::new();
+    for node in model.nodes() {
+        let Some((name, part)) = node
+            .name()
+            .and_then(|name| Some((name, Part::named(name, 0.)?)))
+        else {
+            continue;
+        };
+        if name.contains("-rail-") || matches!(part.piece, Piece::Lamp(_)) {
+            continue;
+        }
+        let bodies = if part.piece == Piece::Outside {
+            surfaces(&node, blob)
+        } else {
+            vec![faces(&node, blob)]
+        };
+        for mut faces in bodies {
             for corner in faces.iter_mut().flatten() {
                 *corner = (*corner - sill) / UNITS_PER_M;
             }
-            if piece == Piece::Terrace {
+            if part.piece == Piece::Terrace {
                 faces.retain(|face| face.iter().all(|corner| corner.y < OVER_THE_TERRACE_M));
             }
             let [low, high] = ends_m(&faces);
-            Some(RealPiece {
-                part: Part::named(name, high.y - low.y)?,
+            let piece = if part.piece == Piece::Outside {
+                Piece::of_the_outside(low.midpoint(high))
+            } else {
+                part.piece
+            };
+            pieces.push(RealPiece {
+                part: Part {
+                    piece,
+                    height_m: high.y - low.y,
+                    ..part
+                },
                 mesh: SolidMesh::new(&faces).expect("a piece"),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    pieces
 }
 
 /// Looks at somebody at each of these places from all round and by each of these degrees up.
