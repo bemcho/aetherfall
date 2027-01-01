@@ -26,15 +26,21 @@ enum Keys {
     WalkIn,
     SpaceWhileWalking,
     SpaceAtARun,
+    SpaceAfterWalkingIn,
 }
 
 impl Keys {
+    /// So long W leads into the obstacle, and so long after the start of it Space follows.
+    const WALKS_IN: u32 = 36;
+    const STANDS_BY: u32 = 66;
+
     fn at(self, frame: u32) -> Steering {
         let (walks, jumps) = match self {
             Self::Space => (false, frame == 0),
             Self::WalkIn => (true, false),
             Self::SpaceWhileWalking => (true, frame == 30),
             Self::SpaceAtARun => (true, frame == 12),
+            Self::SpaceAfterWalkingIn => (frame < Self::WALKS_IN, frame == Self::STANDS_BY),
         };
         Steering {
             forward: f32::from(walks),

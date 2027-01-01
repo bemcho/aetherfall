@@ -28,6 +28,47 @@ const HIGHEST_M: f32 = 1.6;
 const STANDS_M: f32 = 0.42;
 const WALKS_FROM_M: f32 = 1.1;
 
+/// How somebody comes to an obstacle and presses Space.
+#[derive(Clone, Copy, Debug)]
+struct Coming {
+    keys: Keys,
+    /// From the obstacle to the feet at the start, in real metres.
+    from_m: f32,
+    /// Between the way the surveyor faces and looks at the start and the way straight at it.
+    slant_deg: f32,
+}
+
+impl Coming {
+    /// Straight at it.
+    const fn with(keys: Keys) -> Self {
+        let from_m = match keys {
+            Keys::Space | Keys::SpaceAfterWalkingIn => STANDS_M,
+            _ => WALKS_FROM_M,
+        };
+        Self {
+            keys,
+            from_m,
+            slant_deg: 0.,
+        }
+    }
+
+    /// W at a slant into it. The surveyor slides along it, lets go and stands beside it.
+    const fn walked_in(slant_deg: f32) -> Self {
+        Self {
+            slant_deg,
+            ..Self::with(Keys::SpaceAfterWalkingIn)
+        }
+    }
+}
+
+/// Every obstacle of the survey is tried in each of these ways.
+const EVERY_WAY: [Coming; 4] = [
+    Coming::with(Keys::Space),
+    Coming::with(Keys::SpaceWhileWalking),
+    Coming::with(Keys::SpaceAtARun),
+    Coming::walked_in(25.),
+];
+
 const WAYS: [Vec2; 4] = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y];
 
 /// A place on the grid, and its floor to the nearest city unit.
@@ -203,14 +244,15 @@ impl Try {
 
 /// Space before `edge`, W while the hands hold, until the surveyor stands again. Nothing where no
 /// one can stand to try it.
-fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
+fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try> {
+    let Coming {
+        keys,
+        from_m,
+        slant_deg,
+    } = coming;
     let rules = city.rules;
     let m = |v| rules.scale.metres(v);
-    let back = match keys {
-        Keys::Space => STANDS_M,
-        _ => WALKS_FROM_M,
-    };
-    let place = edge.feet + (edge.heading * m(edge.ahead_m - back)).extend(0.).xzy();
+    let place = edge.feet + (edge.heading * m(edge.ahead_m - from_m)).extend(0.).xzy();
     let stone = city.stone_at(place);
     let (ground, _) = stone.floor(place, m(0.5), m(0.5))?;
     let limits = rules.limits();
@@ -223,7 +265,7 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
     }
     let start = Walker {
         feet: stood.feet,
-        facing: yaw_of(edge.heading),
+        facing: yaw_of(Vec2::from_angle(slant_deg.to_radians()).rotate(edge.heading)),
         ..city.surveyor
     };
     let (mut walker, yaw) = (start, start.facing);
@@ -339,11 +381,11 @@ fn try_all(edges: &[Obstacle], surveyor: Walker) -> Survey {
     let mut city = OnTheStairs::with(surveyor);
     let mut survey = Survey::default();
     for edge in edges {
-        for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
-            let Some(tried) = press(&mut city, edge, keys) else {
+        for coming in EVERY_WAY {
+            let Some(tried) = press(&mut city, edge, coming) else {
                 continue;
             };
-            let row = row(edge, keys, &tried);
+            let row = row(edge, coming.keys, &tried);
             println!("LOW;{row}");
             survey.tries += 1;
             if tried.came_to == Outcome::Stuck {
@@ -413,7 +455,7 @@ fn nobody_freezes_again_where_someone_did() {
             let Some(edge) = obstacle_ahead(city.stone_at(feet), feet, heading, &rules) else {
                 continue;
             };
-            let Some(tried) = press(&mut city, &edge, keys) else {
+            let Some(tried) = press(&mut city, &edge, Coming::with(keys)) else {
                 continue;
             };
             *came_to.entry(tried.came_to).or_insert(0) += 1;
@@ -427,6 +469,63 @@ fn nobody_freezes_again_where_someone_did() {
         assert!(!came_to.is_empty(), "nobody can stand at {place}");
     }
     assert!(stuck.is_empty(), "{} are stuck: {stuck:#?}", stuck.len());
+}
+
+/// Lead, 01/01/2027: east, height over the root and south of the feet, and where the railing is. The
+/// owner's own on its low wall, the first landing of the west side stairs, and the hand rail of a flight.
+const WALKED_INTO: [(Vec3, Vec2); 3] = [
+    (Vec3::new(-29.05, 7.5, 206.5), Vec2::NEG_X),
+    (Vec3::new(-39.05, 16.79, 203.), Vec2::X),
+    (Vec3::new(-43.05, 16.98, 200.), Vec2::X),
+];
+
+/// From straight at a railing to nearly along it, to either side.
+const SLANTS_DEG: [f32; 5] = [10., 25., 45., 65., 80.];
+
+/// The railing at one of these places.
+fn railing_at(city: &mut OnTheStairs, (place, heading): (Vec3, Vec2)) -> Obstacle {
+    let feet = city
+        .standing_at(place + Vec3::Y * (ROOT + 0.5), heading)
+        .feet;
+    let rules = city.rules;
+    obstacle_ahead(city.stone_at(feet), feet, heading, &rules).expect("a railing there")
+}
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn who_walked_into_a_railing_and_let_go_gets_over_it_with_space() {
+    let mut city = OnTheStairs::open();
+    let mut failures = Vec::new();
+    for place in WALKED_INTO {
+        let edge = railing_at(&mut city, place);
+        for slant_deg in SLANTS_DEG.into_iter().flat_map(|slant| [slant, -slant]) {
+            let coming = Coming::walked_in(slant_deg);
+            let tried = press(&mut city, &edge, coming).expect("room to stand there");
+            let row = row(&edge, coming.keys, &tried);
+            println!("LOW {slant_deg} degrees;{row}");
+            if tried.came_to != Outcome::Over {
+                failures.push(format!("{slant_deg} degrees: {row}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}: {failures:#?}", failures.len());
+}
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn who_runs_along_the_owners_railing_only_jumps() {
+    let mut city = OnTheStairs::open();
+    let edge = railing_at(&mut city, WALKED_INTO[0]);
+    for slant_deg in [90., -90.] {
+        let along = Coming {
+            slant_deg,
+            from_m: STANDS_M,
+            ..Coming::with(Keys::SpaceAtARun)
+        };
+        let tried = press(&mut city, &edge, along).expect("room to stand there");
+        let row = row(&edge, along.keys, &tried);
+        assert_eq!(tried.came_to, Outcome::Jumps, "{slant_deg} degrees: {row}");
+    }
 }
 
 /// Prints a line for each low obstacle of the city and each way to come at it.
