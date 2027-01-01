@@ -804,7 +804,10 @@ pub(super) mod tests {
                 let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), -15.);
                 let is_drawn = sight.shows(&part(Piece::WayIn));
                 let panels = [PANELS - 1, 0, 1].map(|side| Piece::Panel(Panel { storey: 0, side }));
-                let over_it = [11, 0, 1].map(|strip| Piece::Wall { strip, ring: 6 });
+                let over_it = [11, 0, 1].map(|strip| Piece::Wall {
+                    strip,
+                    ring: OVER_THE_FOOT_DOOR_RING,
+                });
                 for piece in panels.into_iter().chain(over_it) {
                     let has_piece = sight.shows(&part(piece));
                     assert_eq!(has_piece, is_drawn, "{piece:?}, feet {feet}, back {back}");
