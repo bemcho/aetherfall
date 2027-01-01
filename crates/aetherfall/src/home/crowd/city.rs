@@ -947,6 +947,60 @@ mod tests {
         );
     }
 
+    /// Why each of `benches` is left out of the flat square, with `things` beside its ways.
+    fn refusals(benches: &Benches, things: Vec<Circle>) -> Vec<berths::BenchRefusal> {
+        let (grid, origin) = square_map(|_| false);
+        let ways = ways_of(&square_runs(), HALF_WIDTH_M);
+        let streets = Streets {
+            in_the_way: things,
+            ..proven_lanes(&grid, origin, &ways).unwrap()
+        };
+        let places = berths::places(&grid, origin, &streets, &room(), benches).unwrap();
+        let left_out = places.benches_left_out.into_iter();
+        left_out.map(|(_, refusal)| refusal).collect()
+    }
+
+    /// The city's table of furniture names each bench, and its walk map the stones it stands on.
+    #[test]
+    fn a_bench_is_not_in_its_own_way_but_what_stands_before_it_is() {
+        let shipped = Benches::to_visit();
+        let thing = |at, radius_m| Circle { at, radius_m };
+        let mut things = Vec::new();
+        for bench in &shipped.all {
+            let [east, south] = bench.looks;
+            let beside = |ahead_m: f32, right_m: f32| {
+                let [x, z] = bench.at;
+                [
+                    x + east * ahead_m - south * right_m,
+                    z + south * ahead_m + east * right_m,
+                ]
+            };
+            things.extend([-2.1, 0.0, 2.1].map(|right_m| thing(beside(0.0, right_m), 1.7)));
+            let stones = [-3.7, 3.7].map(|right_m| thing(beside(0.5, right_m), 0.5));
+            things.extend(stones);
+        }
+        assert_eq!(refusals(&shipped, things.clone()), []);
+
+        things.push(thing(shipped.stand_at(shipped.all[0]), 0.5));
+        assert_eq!(refusals(&shipped, things), [berths::BenchRefusal::InTheWay]);
+    }
+
+    #[test]
+    fn nobody_goes_through_a_bench_to_sit_down_on_it() {
+        let mut benches = Benches::to_visit();
+        benches.all.truncate(1);
+        assert_eq!(refusals(&benches, Vec::new()), []);
+        // The same place to stand, with the bench between it and the lane.
+        let stands_at = benches.stand_at(benches.all[0]);
+        let bench = &mut benches.all[0];
+        bench.at = [0, 1].map(|axis| 2.0 * stands_at[axis] - bench.at[axis]);
+        bench.looks = bench.looks.map(|along| -along);
+        assert_eq!(
+            refusals(&benches, Vec::new()),
+            [berths::BenchRefusal::InTheWay]
+        );
+    }
+
     #[test]
     fn a_bench_with_a_hole_on_the_way_to_it_is_left_out() {
         let shipped = Benches::to_visit();
