@@ -691,6 +691,44 @@ pub(super) mod tests {
         }
     }
 
+    /// Fails if a strip of the round wall hangs in the air over the door once the passage that carries it is gone.
+    #[test]
+    fn the_wall_over_the_foot_door_goes_with_the_passage_under_it() {
+        for (x, z) in [-0.25, 0., 0.25]
+            .into_iter()
+            .flat_map(|x| (0..30_u8).map(move |z| (x, 0.5 + 0.05 * f32::from(z))))
+        {
+            for back in (0..360_u16).step_by(5) {
+                let feet = Vec3::new(x, 0., z);
+                let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), -15.);
+                if sight.shows(&part(Piece::WayIn)) {
+                    continue;
+                }
+                let over_the_door: &[u8] = if sight.is_in_the_way_in() {
+                    &[11, 0, 1]
+                } else {
+                    &[0]
+                };
+                for &strip in over_the_door {
+                    let wall = Piece::Wall { strip, ring: 6 };
+                    assert!(!sight.shows(&part(wall)), "{wall:?} at {feet}, back {back}");
+                }
+            }
+        }
+    }
+
+    /// The piers beside the door stand on the ground, so they stay as they were.
+    #[test]
+    fn the_wall_beside_the_foot_door_stands_while_the_player_is_in_it() {
+        let sight = Sight::from_behind(Vec3::new(0., 0., 1.6), STANDING_M, 0., -15.);
+        for strip in [11, 1] {
+            for ring in 0..6 {
+                let wall = Piece::Wall { strip, ring };
+                assert!(sight.shows(&part(wall)), "{wall:?}");
+            }
+        }
+    }
+
     /// The eye goes on through the tower for a while after the player has left it.
     #[test]
     fn nothing_of_the_outside_stands_before_somebody_who_has_gone_out_at_the_foot() {
