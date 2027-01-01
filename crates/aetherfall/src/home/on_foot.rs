@@ -81,6 +81,8 @@ pub(super) struct Trial {
     toggle: bool,
     mark: Option<Entity>,
     loading: Option<Task<Result<Stone, SolidError>>>,
+    /// Where the player clicked to start, until the stone there is known.
+    asked: Option<Ray3d>,
     rules: WalkRules,
 }
 
@@ -534,7 +536,6 @@ fn keys_while_walking(bindings: &Bindings<Action>) -> String {
 
 const CLOSE_FIRST: &str = "Close the open card or window first, then walk.";
 const PREPARING: &str = "Preparing the walk…";
-#[cfg(test)]
 const NO_START_HERE: &str = "Nobody can start there. Click a clear street.";
 const NOT_WALKED_YET: &str = "This part of the city cannot be walked yet.";
 
@@ -610,6 +611,7 @@ impl Trial {
 
     fn disarm(&mut self, commands: &mut Commands) {
         self.loading = None;
+        self.asked = None;
         if let Some(mark) = self.mark.take() {
             commands.entity(mark).try_despawn();
         }
@@ -676,42 +678,56 @@ fn point(
         &OrbitCamera,
         &mut OrbitControls,
     )>,
+    mut notices: Notice,
 ) {
-    let (Some(mark), Some(stone)) = (trial.mark, access.stone.as_deref()) else {
+    let Some(mark) = trial.mark else {
         return;
     };
     let Ok((mut node, mut shown)) = marks.get_mut(mark) else {
         return;
     };
     *shown = Visibility::Hidden;
-    if !access.open() || !access.world.pointer {
+    if !access.open() {
         return;
     }
-    let Some(at) = access
+    let Ok((camera, eye, transform, orbit, mut controls)) = cameras.single_mut() else {
+        return;
+    };
+    let pointer = access
         .windows
         .single()
         .ok()
         .and_then(Window::cursor_position)
-    else {
-        return;
-    };
-    let Ok((camera, eye, transform, orbit, mut controls)) = cameras.single_mut() else {
-        return;
-    };
-    let Ok(ray) = camera.viewport_to_world(eye, at) else {
+        .filter(|_| access.world.pointer)
+        .and_then(|at| Some((at, camera.viewport_to_world(eye, at).ok()?)));
+    let clicked = access.mouse.just_pressed(MouseButton::Left);
+    if let Some((_, ray)) = pointer.filter(|_| clicked) {
+        trial.asked = Some(ray);
+    }
+    let Some(stone) = access.stone.as_deref() else {
         return;
     };
     let rules = trial.rules;
-    let map = access.cover.standing();
-    let Some(feet) = stone.paving(ray, rules, &access.look.table, map) else {
+    let (table, map) = (&access.look.table, access.cover.standing());
+    if let Some((at, ray)) = pointer
+        && stone.paving(ray, rules, table, map).is_some()
+    {
+        node.left = px(at.x - 11.);
+        node.top = px(at.y - 11.);
+        *shown = Visibility::Visible;
+    }
+    let Some(asked) = trial.asked else {
         return;
     };
-    node.left = px(at.x - 11.);
-    node.top = px(at.y - 11.);
-    *shown = Visibility::Visible;
-    if !access.mouse.just_pressed(MouseButton::Left) {
+    if !stone.knows_the_sight(asked, &rules, table, map) {
+        show_in_notice(&mut notices, PREPARING);
         return;
     }
+    trial.asked = None;
+    let Some(feet) = stone.paving(asked, rules, table, map) else {
+        show_in_notice(&mut notices, NO_START_HERE);
+        return;
+    };
     commands.entity(mark).despawn();
     trial.mark = None;
     let yaw = rules.start_yaw_deg.to_radians();
