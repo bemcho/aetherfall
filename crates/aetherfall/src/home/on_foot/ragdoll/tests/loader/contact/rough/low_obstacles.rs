@@ -685,8 +685,11 @@ fn the_edge_beside_the_house_with_rooms_is_gone_over() {
 
 /// The low walls that run from the lanterns to the front of the Weigh House: between the faces of each, east.
 const RAILS_TO_THE_HOUSE: [[f32; 2]; 2] = [[25.8, 27.4], [-23.2, -21.6]];
-/// From where a body meets the side doors, whose frames stand out to -8.41, to the lanterns, south.
-const RAIL_ENDS: [f32; 2] = [-7.4, -0.9];
+/// From the side doors to the lanterns, south. The doors' frames stand out to -8.41: who touches them
+/// has no room for the hands.
+const RAIL_ENDS: [f32; 2] = [-7.15, -0.9];
+/// A pull asks for the cell past its landing too, and the right rail's lies over the edge of one.
+const PAST_THE_LANDING: f32 = 9.;
 /// In city units.
 const ALONG_THE_RAIL: f32 = 0.25;
 
@@ -699,6 +702,9 @@ fn the_rails_to_the_side_doors_are_gone_over_everywhere_and_from_both_sides() {
     let places = ((to - from) / ALONG_THE_RAIL).round() as u16;
     let (mut tries, mut failures) = (0, Vec::new());
     for [west, east] in RAILS_TO_THE_HOUSE {
+        for far in [west - PAST_THE_LANDING, east + PAST_THE_LANDING] {
+            city.stone_at(Vec3::new(far, 57. + ROOT, from));
+        }
         for n in 0..=places {
             let south = f32::from(n).mul_add(ALONG_THE_RAIL, from);
             for (side, heading) in [(west - 1.6, Vec2::X), (east + 1.6, Vec2::NEG_X)] {
