@@ -338,7 +338,7 @@ mod tests {
         assert!(near > 0.9 && far > 0. && far < near * 0.5, "{near} {far}");
         hear_from(&mut app, hearer_at(at + Vec3::Y * scale.metres(260.)));
         run_for(&mut app, 10);
-        assert_eq!(heard(&mut app), []);
+        assert!(heard(&mut app).is_empty());
     }
 
     #[test]
@@ -360,13 +360,13 @@ mod tests {
             assert!(!heard(&mut app).is_empty(), "{silence:?}");
             hear_from(&mut app, silence);
             run_for(&mut app, 2);
-            assert_eq!(heard(&mut app), [], "{silence:?}");
+            assert!(heard(&mut app).is_empty(), "{silence:?}");
         }
         hear_from(&mut app, day);
         run_for(&mut app, 10);
         app.insert_resource(SettingsOpen);
         run_for(&mut app, 2);
-        assert_eq!(heard(&mut app), []);
+        assert!(heard(&mut app).is_empty());
     }
 
     #[test]

@@ -66,8 +66,9 @@ fn costs_in(book: &DayBook) -> usize {
 #[cfg(test)]
 mod tests {
     use af_home::{
-        command::{HomeAction, JobChoice},
+        command::HomeAction,
         ids::{BenchId, PlotId},
+        jobs::JobChoice,
         testkit,
     };
 
@@ -140,7 +141,7 @@ mod tests {
         let nowhere = HomeAction::PlaceShelf { plot: PlotId(9) };
         let nets = HomeAction::Assign {
             bench: BenchId(0),
-            choice: JobChoice::MendingNets,
+            job: JobChoice::MendingNets,
         };
         order(&mut app, [nowhere]);
         order(&mut app, [nets]);
