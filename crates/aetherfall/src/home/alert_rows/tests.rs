@@ -147,9 +147,9 @@ fn is_whole(app: &App, notice: Entity) -> bool {
     seen[0]
 }
 
-/// Each notice is whole, or the bar says how many more there are, clear of the whole ones. Only on the
-/// low screen may the bar have no room for the words: there the line in the corner says how many there
-/// are beside its own.
+/// Each notice is whole, or the bar says how many more there are, clear of the whole ones. Only in a
+/// tight view may the bar have no room for the words: there the line in the corner says how many
+/// there are beside its own.
 fn assert_nothing_is_lost(app: &mut App, notices: usize, view: View) {
     let left_out = notices - whole_notices(app);
     let said = said_count(app);
