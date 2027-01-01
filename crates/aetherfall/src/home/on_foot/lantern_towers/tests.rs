@@ -1,6 +1,8 @@
 //! The towers as the walk meets them. `the_player_goes_up_and_down_the_real_towers` needs the city's own
 //! door leaves (`AETHERFALL_CITY_DIR`) and walk cells (`AETHERFALL_WALK_CELLS`).
 
+mod sight;
+
 use std::time::{Duration, Instant};
 
 use bevy::{
@@ -52,7 +54,8 @@ fn node(world: &mut World, name: &str) -> [Entity; 2] {
             Visibility::default(),
         ))
         .id();
-    let surface = world.spawn((Mesh3d::default(), ChildOf(node))).id();
+    let size = Aabb::from_min_max(Vec3::ZERO, Vec3::splat(UNITS_PER_M));
+    let surface = world.spawn((Mesh3d::default(), size, ChildOf(node))).id();
     [node, surface]
 }
 
@@ -71,6 +74,7 @@ fn the_inside_is_drawn_only_when_somebody_can_see_it() {
         .map(|name| node(&mut world, name));
     world.run_system_once(know_the_pieces).unwrap();
     assert!(world.resource::<LanternTowers>().0[WEST].is_there);
+    assert_eq!(world.get::<Part>(step[0]).unwrap().height_m, 1.);
     assert!(world.get::<NotShadowCaster>(step[1]).is_some());
     assert!(world.get::<NotShadowCaster>(outside[1]).is_none());
     let sight = Sight {

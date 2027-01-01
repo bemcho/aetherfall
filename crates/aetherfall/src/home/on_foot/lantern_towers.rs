@@ -20,7 +20,11 @@ mod terrace;
 #[cfg(test)]
 mod tests;
 
-use bevy::{camera::visibility::VisibilitySystems, light::NotShadowCaster, prelude::*};
+use bevy::{
+    camera::{primitives::Aabb, visibility::VisibilitySystems},
+    light::NotShadowCaster,
+    prelude::*,
+};
 use gt_camera::OrbitCamera;
 
 use super::{
@@ -195,11 +199,16 @@ fn know_the_pieces(
     mut commands: Commands,
     nodes: Query<(Entity, &Name), NewNode>,
     children: Query<&Children>,
-    surfaces: Query<(), With<Mesh3d>>,
+    surfaces: Query<&Aabb, With<Mesh3d>>,
     mut towers: ResMut<LanternTowers>,
 ) {
     for (node, name) in &nodes {
-        let Some(part) = Part::named(name) else {
+        let height_m = children
+            .iter_descendants(node)
+            .filter_map(|surface| surfaces.get(surface).ok())
+            .map(|size| 2. * size.half_extents.y / UNITS_PER_M)
+            .fold(0., f32::max);
+        let Some(part) = Part::named(name, height_m) else {
             continue;
         };
         commands.entity(node).insert(part);
@@ -372,7 +381,7 @@ fn show(
     mut keepers: ShadowKeepers,
 ) {
     for (node, part, mut seen) in &mut parts {
-        let is_seen = looks.0[part.tower].shows(part.piece);
+        let is_seen = looks.0[part.tower].shows(part);
         if part.piece.shades_the_city() {
             keepers.show(node, is_seen);
         } else {
