@@ -561,6 +561,46 @@ fn leaving_takes_the_citys_stone_and_the_next_walk_reads_it_again() {
 }
 
 #[test]
+fn a_click_right_after_g_starts_the_walk_once_the_stone_is_there() {
+    let mut town = town("click-at-once", paving);
+    let at = town.at;
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+
+    click(app);
+    // Nobody waits with the pointer on the place.
+    move_the_pointer_away(app);
+    until(app, |app| app.world().contains_resource::<OnFoot>());
+
+    assert!(feet(app).xz().distance(at.xz()) < 0.5, "{}", feet(app));
+}
+
+#[test]
+fn a_right_click_forgets_a_click_that_waits() {
+    let mut town = town("click-taken-back", paving);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    click(app);
+    mouse(app, MouseButton::Right, Pressed);
+    app.update();
+    mouse(app, MouseButton::Right, Released);
+
+    tap(app, KeyCode::KeyG);
+    until(app, mark_is_shown);
+    updates(app, 20);
+
+    assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+fn move_the_pointer_away(app: &mut App) {
+    let world = app.world_mut();
+    let mut windows = world.query::<&mut Window>();
+    for mut window in windows.iter_mut(world) {
+        window.set_cursor_position(Some(Vec2::new(2., 2.)));
+    }
+}
+
+#[test]
 fn a_right_click_on_the_mark_takes_the_citys_stone() {
     let mut town = town("right-click", paving);
     let app = &mut town.app;

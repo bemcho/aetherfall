@@ -1567,6 +1567,7 @@ fn a_roof_and_a_steep_slope_are_no_place_to_start() {
         app.insert_resource(Stone::Square(wrong));
         click(&mut app);
         assert!(!app.world().contains_resource::<OnFoot>());
+        assert!(says(&mut app, NO_START_HERE));
     }
     app.insert_resource(Stone::Square(Square::flat(paving)));
     click(&mut app);

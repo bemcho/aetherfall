@@ -533,6 +533,9 @@ fn keys_while_walking(bindings: &Bindings<Action>) -> String {
 }
 
 const CLOSE_FIRST: &str = "Close the open card or window first, then walk.";
+const PREPARING: &str = "Preparing the walk…";
+#[cfg(test)]
+const NO_START_HERE: &str = "Nobody can start there. Click a clear street.";
 const NOT_WALKED_YET: &str = "This part of the city cannot be walked yet.";
 
 type CityView<'w, 's> = Query<
@@ -601,7 +604,7 @@ impl Trial {
         } else {
             let root = access.look.table.root_height_m();
             self.loading = Some(stone::load(access.files.as_deref(), root));
-            show_in_notice(notices, "Preparing the walk…");
+            show_in_notice(notices, PREPARING);
         }
     }
 
