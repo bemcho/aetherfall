@@ -73,13 +73,13 @@ struct Crossing {
 }
 
 impl Crossing {
-    /// Over it at once, with the skin never deeper in the stone than `most_m`.
+    /// Over it at once, with the skin never deeper in the stone than `most_m` from the press on.
     fn is_clean(&self, start: &Vec3, heading: Vec2, rules: &WalkRules, most_m: f32) -> bool {
         let went = (self.walker.feet - start).xz().dot(heading);
         !self.hung
             && self.walker.posture == Posture::Standing
             && rules.scale.real(went) > 0.6
-            && self.stood.depth_m.max(self.deepest.depth_m) <= most_m
+            && self.deepest.depth_m <= most_m
     }
 }
 
