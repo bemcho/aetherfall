@@ -4,6 +4,7 @@
 //! standing place found on the real surface beyond, or, where no top holds a
 //! body, on the floor past the lip however far down.
 use super::{grip::face_at, *};
+use gt_collision::Flown;
 
 /// How far past the face plane a palm may rest: the length of a hand, in the
 /// order tried. The last is for a bar thinner than the first.
@@ -23,6 +24,8 @@ const BOOT_ASIDE_M: f32 = 0.14;
 /// ahead. Allow a little room at each end for the foot to settle.
 const HEEL_M: f32 = 0.10;
 const TOE_AHEAD_M: f32 = 0.21;
+/// The edge of the next tread up turns a falling round foot aside by less.
+const TREAD_EDGE_M: f32 = 0.09;
 /// Standing places are tried this far apart, from the clip's own inward.
 const PLACE_STEP_M: f32 = 0.05;
 /// During the long pull the outside glove reaches 46 cm off centre
@@ -317,13 +320,13 @@ fn standing_place(
     } else {
         crest
     };
-    let exit = far.with_y(crossing);
+    let over = far.with_y(crossing);
     // A floor found behind a wall is no place: it cannot be reached.
     let lift = Vec3::Y * m(CLEAR_M);
     let way = unobstructed(
         stone,
         edge.with_y(crossing) + lift,
-        exit + lift,
+        over + lift,
         rules.body(),
         rules,
     );
@@ -332,7 +335,9 @@ fn standing_place(
     }) {
         return None;
     }
-    let landing = comes_down(stone, exit, floor, rules)?;
+    let (exit, landing) = comes_down(stone, over, floor, rules)
+        .map(|landing| (over, landing))
+        .or_else(|| beside_the_next_tread(stone, over, floor, rules))?;
     for aside in [-BOOT_ASIDE_M, BOOT_ASIDE_M] {
         let boot = landing + side * m(aside);
         let held = stone
@@ -394,19 +399,41 @@ fn comes_down(stone: &Stone, exit: Vec3, floor: f32, rules: &WalkRules) -> Optio
     if (exit.y - floor).abs() <= m(FIT_M) {
         return Some(exit);
     }
-    let across = exit + Vec3::Y * m(CLEAR_M);
-    let down = Vec3::Y * (floor - across.y - m(0.10));
-    let fall = stone.step_in_air(
-        across,
-        down * 60.,
-        0.,
-        1. / 60.,
-        rules.body(),
-        rules.limits(),
-    );
-    fall.filter(|fall| {
-        matches!(fall.support, Support::Floor { .. }) && !fall.met_wall && !fall.met_roof
-    })
-    .map(|fall| fall.feet)
-    .or_else(|| refuse(|| Refusal::NoFallToTheFloor))
+    let_down(stone, exit, floor, rules)
+        .filter(|fall| !fall.met_wall)
+        .map(|fall| fall.feet)
+        .or_else(|| refuse(|| Refusal::NoFallToTheFloor))
+}
+
+/// The round foot meets the edge of the next tread up. A little to the side of
+/// it the body comes down freely: where from, and where to.
+fn beside_the_next_tread(
+    stone: &Stone,
+    exit: Vec3,
+    floor: f32,
+    rules: &WalkRules,
+) -> Option<(Vec3, Vec3)> {
+    let m = |v| rules.scale.metres(v);
+    let aside = (let_down(stone, exit, floor, rules)?.feet - exit).with_y(0.);
+    if aside.length() > m(TREAD_EDGE_M) {
+        return None;
+    }
+    let beside = exit + aside + aside.normalize_or_zero() * m(FIT_M);
+    comes_down(stone, beside, floor, rules).map(|landing| (beside, landing))
+}
+
+/// A fall from over `exit` that ends on a floor, whatever it brushes.
+fn let_down(stone: &Stone, exit: Vec3, floor: f32, rules: &WalkRules) -> Option<Flown> {
+    let across = exit + Vec3::Y * rules.scale.metres(CLEAR_M);
+    let down = Vec3::Y * (floor - across.y - rules.scale.metres(0.10));
+    stone
+        .step_in_air(
+            across,
+            down * 60.,
+            0.,
+            1. / 60.,
+            rules.body(),
+            rules.limits(),
+        )
+        .filter(|fall| matches!(fall.support, Support::Floor { .. }) && !fall.met_roof)
 }

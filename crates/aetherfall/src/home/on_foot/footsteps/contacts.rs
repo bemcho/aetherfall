@@ -223,7 +223,7 @@ fn action(
             }
         }
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        (Posture::InTheAir(_), Posture::Climbing(grip)) if grip.hanging() => {
+        (Posture::InTheAir(_), Posture::Climbing(grip)) if grip.held_lip().is_some() => {
             emit(Ground::Paving, 0.34)
         }
         (Posture::InTheAir(jump), _) => {

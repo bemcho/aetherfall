@@ -244,6 +244,28 @@ fn a_person_on_the_far_side_prevents_a_climb_even_after_takeoff() {
     assert_eq!(walker.velocity_m_s, Vec2::ZERO);
 }
 
+/// The same behind a low wall that only the hands take.
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+#[test]
+fn a_person_behind_a_low_wall_leaves_a_jump_and_no_hang() {
+    let on = climb::stone(&climb::obstacle(1., 0.3, 0.));
+    let rules = WalkRules::in_metres();
+    let adult = Somebody::at(0.1, -1.75);
+    let among = AmongPeople::of(adult.posts(), rules.body().radius_m, &on);
+    for rate in RATES {
+        let mut w = climb::ready();
+        w.balance.ready = true;
+        w.feet.z = -0.44;
+        climb::space(&mut w, &among);
+        assert!(matches!(w.posture, Posture::InTheAir(_)), "{w:?}");
+        for _ in 0..rate {
+            climb::advance(&mut w, &among, 1. / f32::from(rate));
+            assert!(!matches!(w.posture, Posture::Climbing(_)), "{w:?}");
+        }
+        assert!(w.posture == Posture::Standing && w.feet.z > -0.79, "{w:?}");
+    }
+}
+
 /// Start on clear stone, then let somebody enter the old or the remaining
 /// corridor at a particular point in the measured one-metre climb.
 fn partway(on: &Stone, rate: u16, seconds: f32) -> Walker {
