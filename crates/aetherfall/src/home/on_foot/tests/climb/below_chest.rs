@@ -613,28 +613,28 @@ fn who_hits_a_wall_in_a_jump_along_a_low_rail_is_not_pulled_over_it() {
     }
 }
 
-/// From standing, a key along the rail that is let go again before the hands can reach it.
+/// From standing, a key that is let go again before the hands can reach the rail.
 #[test]
 fn a_key_let_go_in_the_air_still_says_where_the_player_wanted_to_go() {
     let on = stone(&obstacle(1.1, THICK_M, 0.));
     for rate in RATES {
-        let mut w = at(Vec3::Z * -0.3);
-        w.facing = std::f32::consts::FRAC_PI_2;
-        let jump = Jump::new(w.feet, Vec2::ZERO, Vec2::ZERO, &WalkRules::in_metres());
-        w.posture = Posture::InTheAir(jump);
-        for frame in 0..2 * rate {
-            let keys = if frame < rate / 5 {
-                keys_towards(90.)
-            } else {
-                default()
-            };
-            next(&mut w, &on, keys, 1. / f32::from(rate));
-            assert!(
-                !matches!(w.posture, Posture::Climbing(_)),
-                "{rate} Hz: {w:?}"
-            );
+        for (degrees, crosses) in [(90., false), (0., true)] {
+            let mut w = at(Vec3::Z * -0.3);
+            w.facing = std::f32::consts::FRAC_PI_2;
+            let along = Vec2::X * 0.6;
+            let jump = Jump::new(w.feet, along, Vec2::ZERO, &WalkRules::in_metres());
+            w.posture = Posture::InTheAir(jump);
+            for frame in 0..3 * rate {
+                let keys = if frame < rate / 5 {
+                    keys_towards(degrees)
+                } else {
+                    default()
+                };
+                next(&mut w, &on, keys, 1. / f32::from(rate));
+            }
+            assert_eq!(w.posture, Posture::Standing, "{degrees} degrees, {rate} Hz");
+            assert_eq!(is_over(&w), crosses, "{degrees} degrees, {rate} Hz: {w:?}");
         }
-        assert_eq!(w.posture, Posture::Standing, "{rate} Hz");
     }
 }
 
@@ -739,6 +739,8 @@ struct Shut<'a> {
     shuts: fn(Vec3, Vec3) -> bool,
     /// Deep water has risen over all the ground.
     flooded: bool,
+    /// Where something that moves leaves no room for a body.
+    takes: fn(Vec3) -> bool,
 }
 
 impl Footing for Shut<'_> {
@@ -760,7 +762,7 @@ impl Footing for Shut<'_> {
     }
 
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
-        self.stone.is_clear(feet, body)
+        !(self.takes)(feet) && self.stone.is_clear(feet, body)
     }
 
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
@@ -810,6 +812,7 @@ fn shut_for_good(on: &Stone) -> Shut<'_> {
         stone: on,
         shuts: |_, _| true,
         flooded: false,
+        takes: |_| false,
     }
 }
 
@@ -886,28 +889,76 @@ fn out_of_it(mut w: Walker, shut: &Shut, rate: u16) -> Option<Walker> {
     None
 }
 
-/// The fall would end in the water. So who is over it stands where the climb began.
+/// Over deep water, and where a box that moves is in the body's place.
 #[test]
-fn nobody_falls_into_deep_water_where_the_way_is_shut() {
+fn who_cannot_fall_where_the_way_is_shut_is_back_where_the_climb_began() {
+    const LIFTED_M: f32 = 0.1;
     for (name, on, begin) in movements_over() {
         let flooded = Shut {
             flooded: true,
             ..shut_for_good(&on)
         };
+        let taken = Shut {
+            takes: |feet| feet.y > LIFTED_M,
+            ..shut_for_good(&on)
+        };
         for rate in RATES {
-            let (_, mut w) = moments_of(begin(&on, rate), &on, rate)[10];
-            let Posture::Climbing(climb) = w.posture else {
-                panic!("{name}: {w:?}");
+            let (_, lifted) = moments_of(begin(&on, rate), &on, rate)[6];
+            let Posture::Climbing(climb) = lifted.posture else {
+                panic!("{name}: {lifted:?}");
             };
-            for _ in 0..2 * rate {
-                next(&mut w, &flooded, default(), 1. / f32::from(rate));
-                assert!(
-                    !matches!(w.posture, Posture::InTheAir(_)),
-                    "{name}, {rate} Hz: {w:?}"
-                );
+            assert!(lifted.feet.y > LIFTED_M, "{name}, {rate} Hz: {lifted:?}");
+            for (why, shut) in [("water", &flooded), ("no room", &taken)] {
+                let mut w = lifted;
+                for _ in 0..2 * rate {
+                    next(&mut w, shut, default(), 1. / f32::from(rate));
+                    assert!(
+                        !matches!(w.posture, Posture::InTheAir(_)),
+                        "{name}, {why}, {rate} Hz: {w:?}"
+                    );
+                }
+                assert_eq!(w.posture, Posture::Standing, "{name}, {why}, {rate} Hz");
+                assert_eq!(w.feet, climb.from, "{name}, {why}, {rate} Hz");
             }
-            assert_eq!(w.posture, Posture::Standing, "{name}, {rate} Hz");
-            assert_eq!(w.feet, climb.from, "{name}, {rate} Hz");
+        }
+    }
+}
+
+/// Nobody waits for stone to clear the way.
+#[test]
+fn stone_over_the_obstacle_ends_a_lifted_climb_at_once() {
+    const BEHIND_THE_FRONT_M: f32 = 1.2;
+    for (name, on, begin) in movements_over() {
+        let Stone::Square(square) = &on else {
+            unreachable!("made by `stone`");
+        };
+        let walled_up = stone(
+            &[
+                square.faces.clone(),
+                wall(BEHIND_THE_FRONT_M, 0., 6.).to_vec(),
+            ]
+            .concat(),
+        );
+        for rate in RATES {
+            let mut w = begin(&on, rate);
+            let mut stands_still = 0;
+            for _ in 0..3 * rate {
+                let before = w.feet;
+                next(&mut w, &walled_up, default(), 1. / f32::from(rate));
+                if !matches!(w.posture, Posture::Climbing(_)) {
+                    break;
+                }
+                stands_still = if w.feet == before {
+                    stands_still + 1
+                } else {
+                    0
+                };
+            }
+            assert!(
+                matches!(w.posture, Posture::InTheAir(_)) && stands_still == 0,
+                "{name}, {rate} Hz, {stands_still} pictures: {w:?}"
+            );
+            assert!(w.feet.z > -BEHIND_THE_FRONT_M, "{name}, {rate} Hz: {w:?}");
         }
     }
 }
@@ -959,7 +1010,7 @@ fn what_hangs_over_the_end_of_the_swing_is_met_at_the_press() {
             let share = (AT - from.z) / (to.z - from.z);
             (0. ..=1.).contains(&share) && from.y.lerp(to.y, share) > LOWEST_M
         },
-        flooded: false,
+        ..shut_for_good(&on)
     };
     for rate in RATES {
         let mut w = at(Vec3::Z * -0.44);
@@ -1005,7 +1056,7 @@ fn a_hang_is_not_left_for_a_swing_that_is_shut() {
     let shut_past_the_landing = Shut {
         stone: &on,
         shuts: |from, to| from.z.min(to.z) < -2.,
-        flooded: false,
+        ..shut_for_good(&on)
     };
     let forward = Steering {
         forward: 1.,

@@ -402,6 +402,9 @@ fn a_climb_keeps_out_of_the_rooms_box_and_not_out_of_a_ball_round_its_way() {
     let across = |y: f32| covers(Vec3::new(26., y, 12.), Vec3::new(16., y, 12.));
     assert!(across(8.05), "over the roof of the box");
     assert!(!across(7.95), "through the top of the box");
+    let below = -BODY_HEIGHT - BODY.height_m;
+    assert!(across(below - 0.05), "under the floor of the box");
+    assert!(!across(below + 0.05), "with the head in the box");
     let past_the_corner = (Vec3::new(26., 1., 23.), Vec3::new(20., 1., 29.));
     assert!(covers(past_the_corner.0, past_the_corner.1));
 }

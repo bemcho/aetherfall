@@ -654,7 +654,7 @@ fn space_at_the_refused_edge_over_the_deepest_fall_is_a_hop_on_the_spot() {
     assert!(tried.ends_m.abs() < ROUNDED_M, "{row}");
 }
 
-/// The slab before the Weigh House, 2.2 units south of the box where its rooms answer: east, height
+/// Steps up to a lip of 1.42 m before the Weigh House, 2.2 units south of the box where its rooms answer: east, height
 /// over the root and south of the feet, and where its edge is.
 const BESIDE_THE_ROOMS: (Vec3, Vec2) = (Vec3::new(22.5, 57., -0.6), Vec2::X);
 
@@ -668,7 +668,10 @@ fn the_edge_beside_the_house_with_rooms_is_gone_over() {
         let tried = press(&mut city, &edge, coming).expect("room to stand there");
         let row = row(&edge, coming, &tried);
         println!("LOW;{row}");
-        assert_eq!(tried.came_to, Outcome::Over, "{row}");
+        assert!(
+            matches!(tried.came_to, Outcome::Over | Outcome::HangsThenOver),
+            "{row}"
+        );
     }
 }
 

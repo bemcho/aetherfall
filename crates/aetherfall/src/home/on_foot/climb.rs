@@ -117,6 +117,13 @@ impl Progress {
             gives_up_for: None,
         }
     }
+
+    fn given_up(feet: Vec3, posture: Posture) -> Self {
+        Self {
+            feet,
+            gives_up_for: Some(posture),
+        }
+    }
 }
 
 impl Climb {
@@ -550,8 +557,7 @@ impl Climb {
 
     /// Advance the clock only with actual movement. If both ways are closed the
     /// climb ends standing or falling: at once by stone, after `crowd_wait_s` by
-    /// people and gates. Until then it holds this exact pose. Who may neither
-    /// stand nor fall there is back where the climb began. A checked retreat
+    /// people and gates. Until then it holds this exact pose. A checked retreat
     /// before that is never taken from the far side.
     pub(super) fn advance(
         &mut self,
@@ -580,35 +586,32 @@ impl Climb {
             return Progress::on(here);
         }
         if self.can_return(feet, solid, rules) {
-            return Progress {
-                feet: self.from,
-                gives_up_for: Some(Posture::Standing),
-            };
+            return Progress::given_up(self.from, Posture::Standing);
         }
         // People and gates get a while to clear the way. Stone never does.
-        if clear || self.waiting_s >= rules.climb.crowd_wait_s {
-            if self.boots_are_on_the_ground() {
-                return Progress {
-                    feet,
-                    gives_up_for: Some(Posture::Standing),
-                };
-            }
-            if self.may_fall(feet, solid, rules) {
-                return Progress {
-                    feet,
-                    gives_up_for: Some(Posture::InTheAir(self.falls(feet, rules))),
-                };
-            }
-            // As for a fall that cannot end.
-            if solid.is_clear(self.from, rules.body()) {
-                return Progress {
-                    feet: self.from,
-                    gives_up_for: Some(Posture::Standing),
-                };
-            }
+        if (clear || self.waiting_s >= rules.climb.crowd_wait_s)
+            && let Some(end) = self.end_here(feet, solid, rules)
+        {
+            return end;
         }
         self.waiting_s = (self.waiting_s + seconds).min(rules.climb.crowd_wait_s);
         Progress::on(feet)
+    }
+
+    /// Who stands stays there and who can fall falls. Anybody else is back where
+    /// the climb began, as after a fall that cannot end. Nothing while that
+    /// place is taken too.
+    fn end_here(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> Option<Progress> {
+        if self.boots_are_on_the_ground() {
+            return Some(Progress::given_up(feet, Posture::Standing));
+        }
+        if self.may_fall(feet, solid, rules) {
+            let fall = self.fall_out_of_it(feet, rules);
+            return Some(Progress::given_up(feet, Posture::InTheAir(fall)));
+        }
+        solid
+            .is_clear(self.from, rules.body())
+            .then(|| Progress::given_up(self.from, Posture::Standing))
     }
 
     /// Whether the body is free where it is, over dry ground.
@@ -625,16 +628,16 @@ impl Climb {
     }
 
     /// The fall out of a climb whose way is refused for good.
-    fn falls(&self, feet: Vec3, rules: &WalkRules) -> Jump {
+    fn fall_out_of_it(&self, feet: Vec3, rules: &WalkRules) -> Jump {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if self.grip.is_some() {
             return self.let_go(feet, false, rules).0;
         }
-        self.falls_freely(feet, rules)
+        self.free_fall(feet, rules)
     }
 
     /// One that cannot end goes back to where the climb began.
-    fn falls_freely(&self, feet: Vec3, rules: &WalkRules) -> Jump {
+    fn free_fall(&self, feet: Vec3, rules: &WalkRules) -> Jump {
         let mut fall = Jump::fall(feet, Vec2::ZERO, rules);
         fall.from = self.from;
         fall
@@ -752,7 +755,7 @@ impl Climb {
     /// Over the standing place of a long way down, the rest is a fall like any other.
     pub(super) fn long_fall(&self, feet: Vec3, rules: &WalkRules) -> Option<Jump> {
         let over = self.elapsed_s >= self.approach_s + self.rise_s && self.landed_s.is_none();
-        (over && self.falls_far(rules)).then(|| self.falls_freely(feet, rules))
+        (over && self.falls_far(rules)).then(|| self.free_fall(feet, rules))
     }
 
     pub(super) fn landed(&self) -> bool {
