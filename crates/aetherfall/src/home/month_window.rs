@@ -219,18 +219,21 @@ fn choose_with_the_arrows(
     game: Res<HomeGame>,
     mut view: ResMut<MonthView>,
 ) {
-    let last = game.sim.data().clock.month_days;
-    let from = view.chosen.unwrap_or(game.sim.day()).min(last);
-    let chosen = if keys.just_pressed(KeyCode::ArrowLeft) {
-        from.saturating_sub(1).max(1)
+    let by = if keys.just_pressed(KeyCode::ArrowLeft) {
+        -1
     } else if keys.just_pressed(KeyCode::ArrowRight) {
-        (from + 1).min(last)
+        1
     } else {
         return;
     };
-    view.chosen = Some(chosen);
+    let from = view.chosen.unwrap_or(game.sim.day());
+    view.chosen = Some(day_beside(from, by, game.sim.data().clock.month_days));
     // The pointer still rests where it was; the key speaks last.
     view.pointed = None;
+}
+
+fn day_beside(from: Day, by: i16, last: Day) -> Day {
+    from.min(last).saturating_add_signed(by).clamp(1, last)
 }
 
 /// The view in UI pixels, from the primary window: the root of a window that is about to open has no

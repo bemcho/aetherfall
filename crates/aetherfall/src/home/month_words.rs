@@ -546,7 +546,11 @@ fn opens(page: &Page, event: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::covenant_scene::say_homes::staged_save;
+    use crate::home::{
+        cards::card_homes::quiet_say_sim, covenant_scene::say_homes::staged_save,
+        table_fixture::after_a_close_weighing,
+    };
+    use af_cards::use_row::Area;
     use af_home::{
         calendar::calendar,
         command::HomeAction,
@@ -704,6 +708,38 @@ mod tests {
             words.starts_with(&format!("Day {}. ", nets_done.day)),
             "{words}"
         );
+    }
+
+    #[test]
+    fn what_has_come_true_today_is_told_once() {
+        let mut named = quiet_say_sim();
+        let area = Area::War;
+        act_accepted(&mut named, HomeAction::NameQuietArea { area });
+        let today = words_on(&named, named.day());
+        assert!(today.contains("You named War for Storm Salt."), "{today}");
+        assert!(!today.contains("Quiet Say"), "{today}");
+
+        let lamp_out = after_a_close_weighing(31);
+        let today = words_on(&lamp_out, 31);
+        assert!(today.contains("The covenant lamp is out."), "{today}");
+        assert!(!today.contains("Lamp out"), "{today}");
+    }
+
+    #[test]
+    fn what_is_still_ahead_today_is_told_too() {
+        let today = words_on(&played_to(10), 10);
+        assert!(today.contains("Bench 1: job done."), "{today}");
+    }
+
+    #[test]
+    fn the_say_names_every_area_in_good_english() {
+        let t = text();
+        for key in ["month.say", "month.say_unheld"] {
+            for area in [Area::War, Area::Science, Area::People] {
+                let words = t.line(key).replace("{area}", area_name(area, &t));
+                assert!(!words.contains("to the"), "{words}");
+            }
+        }
     }
 
     #[test]

@@ -578,3 +578,49 @@ fn five_lines_of_the_list_show_at_the_smallest_size() {
     let clear = rect_on_screen(&app, list).height() - FADE_PX;
     assert!(clear >= 5. * LOW_VIEW_ROW_PX, "{clear} px over the fade");
 }
+
+#[test]
+fn a_day_that_is_chosen_again_is_gone_to_again() {
+    let scratch = Scratch::new("month-again");
+    let (mut app, screen) = table(&scratch);
+    stand(&mut app, a_played_month());
+    resize_view(&mut app, screen, LOW_SCREEN, 1.);
+    open(&mut app);
+    let day_1 = middle_of_day(&mut app, 1);
+    click(&mut app, screen, day_1);
+    assert!(is_whole_in_the_list(&mut app, 1));
+
+    scroll_to_the_top(&mut app);
+    assert!(!is_whole_in_the_list(&mut app, 1));
+    click(&mut app, screen, day_1);
+    assert!(is_whole_in_the_list(&mut app, 1), "a second click");
+
+    scroll_to_the_top(&mut app);
+    tap(&mut app, KeyCode::ArrowLeft);
+    settle(&mut app);
+    assert!(is_whole_in_the_list(&mut app, 1), "Left on the first day");
+}
+
+fn scroll_to_the_top(app: &mut App) {
+    let list = the_one::<DayList>(app);
+    app.world_mut()
+        .get_mut::<ScrollPosition>(list)
+        .expect("the list scrolls")
+        .y = 0.;
+    settle(app);
+}
+
+#[test]
+fn an_arrow_goes_one_day_and_from_the_close_to_the_last() {
+    let last = 45;
+    for (from, by, wanted) in [
+        (9, -1, 8),
+        (9, 1, 10),
+        (1, -1, 1),
+        (45, 1, 45),
+        (46, -1, 45),
+        (46, 1, 45),
+    ] {
+        assert_eq!(day_beside(from, by, last), wanted, "{from} by {by}");
+    }
+}

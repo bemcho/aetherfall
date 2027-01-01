@@ -293,21 +293,17 @@ fn uncapitalised(words: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use af_cards::use_row::Area;
+    use crate::home::table_fixture::{
+        a_shelf_to_place, after_a_close_weighing, with_both_benches_at_work,
+    };
     use af_home::{
-        command::HomeAction,
         ids::{BenchId, PlotId, ProjectId},
         measures::Measures,
         next_step::next_step,
-        testkit::{
-            act_accepted, close, home, run_quietly_to_tick, set_measures, to_covenant, with_purse,
-        },
-        time::dawn_of,
+        testkit::{home, set_measures, with_purse},
     };
-    use af_sim::ids::Faction;
 
     const BENCH_1: BenchId = BenchId(0);
-    const BENCH_2: BenchId = BenchId(1);
     const SEASON_BOARD: &str = "PLA-2c.People";
 
     fn hearth_from_58_to_54() -> HarmedAim {
@@ -585,27 +581,8 @@ mod tests {
         }
     }
 
-    /// Just after the dawn of `day` in a Month whose lamp goes out on day 31.
-    fn after_a_close_weighing(day: Day) -> HomeSim {
-        let mut sim = home();
-        to_covenant(&mut sim, Area::Science, close(Faction::Tidewardens));
-        run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
-        sim
-    }
-
-    fn with_both_benches_at_work(mut sim: HomeSim) -> HomeSim {
-        let storm_salt = JobChoice::Research {
-            discovery: "PLA-2d".into(),
-        };
-        for (bench, job) in [(BENCH_1, storm_salt), (BENCH_2, JobChoice::MendingNets)] {
-            act_accepted(&mut sim, HomeAction::Assign { bench, job });
-        }
-        sim
-    }
-
     fn lamp_out_with_hearth(hearth: i32) -> HomeSim {
-        let rich = with_purse(&after_a_close_weighing(31), aether(1_000));
-        let mut sim = with_both_benches_at_work(rich);
+        let mut sim = with_both_benches_at_work(&after_a_close_weighing(31), aether(800));
         let measures = Measures {
             hearth,
             guard: 65,
@@ -619,14 +596,13 @@ mod tests {
     fn every_price_the_hint_names_is_the_one_the_rules_take() {
         let t = HomeText::builtin().unwrap();
         let day_21 = after_a_close_weighing(21);
-        let busy = with_both_benches_at_work(with_purse(&day_21, aether(1_000)));
         for (kind, sim) in [
             ("work", with_purse(&day_21, aether(625))),
             ("work", with_purse(&day_21, 0)),
             ("use", lamp_out_with_hearth(40)),
             ("open work", with_purse(&after_a_close_weighing(45), 0)),
             ("open use", lamp_out_with_hearth(65)),
-            ("open shelf", with_purse(&busy, aether(90))),
+            ("open shelf", a_shelf_to_place()),
         ] {
             let step = next_step(&sim);
             let words = hint_words(&step, &sim, &t);

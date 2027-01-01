@@ -15,6 +15,7 @@ use af_home::{
     time::{dawn_of, dusk_of},
 };
 use af_sim::fixed::aether;
+use bevy::input_focus::InputFocus;
 use gt_settings::SetGameValue;
 
 use super::{place::StepPlace, setting::NEXT_STEP_SETTING, *};
@@ -25,10 +26,10 @@ use crate::home::{
     },
     covenant_scene::say_homes::staged_save,
     driver::HomeSpeed,
-    month_window::MonthInView,
-    table_fixture::{settle, stand, table},
+    month_window::{DayCell, MONTH_WINDOW, MonthInView, OpenTheMonth},
+    table_fixture::{after_a_close_weighing, settle, stand, table, with_the_nets_begun},
     tree_wall::{NewsSlot, TreeWallOpen},
-    trial_card::trial_homes::trial_sim,
+    trial_card::{TrialCard, trial_homes::trial_sim},
 };
 use crate::{
     tests::{Scratch, tap},
@@ -256,15 +257,11 @@ fn a_new_month_has_a_hint_of_its_own() {
         .expect("the summary has its button");
     world.trigger(Activate { entity: button });
     settle(&mut app);
-    assert_eq!(game(&app).sim.day(), 1);
+    assert_eq!(game(&app).sim.tick(), 0);
 
     let mut frames = 0;
     while game(&app).sim.tick() == 0 {
-        let shown = line(&mut app).map(|(_, words)| words.what);
-        let is_old = shown
-            .as_deref()
-            .is_none_or(|what| what == "Begin the next Month.");
-        assert!(is_old, "{shown:?} before the Month began");
+        assert_eq!(line(&mut app), None, "before the Month began");
         app.update();
         frames += 1;
         assert!(frames < 100, "the new Month stands still");
@@ -408,7 +405,7 @@ fn a_trial_that_was_put_aside_comes_back() {
     let scratch = Scratch::new("hint-to-trial");
     let (mut app, screen) = table(&scratch);
     paused_in(&mut app, trial_sim());
-    let cards = |app: &mut App| count::<crate::home::trial_card::TrialCard>(app);
+    let cards = count::<TrialCard>;
     assert_eq!(cards(&mut app), 1);
     tap(&mut app, KeyCode::Escape);
     settle(&mut app);
@@ -557,4 +554,90 @@ fn a_stored_value_names_its_choice_and_an_unknown_one_is_an_error() {
         unknown.to_string(),
         "the Next step value \"maybe\" is not on or off"
     );
+}
+
+#[test]
+fn a_hint_of_two_lines_leaves_the_open_month_as_it_is() {
+    let scratch = Scratch::new("hint-two-lines");
+    let (mut app, _) = table(&scratch);
+    let sim = with_the_nets_begun(after_a_close_weighing(21), 0);
+    let real_hint = next_step(&sim);
+    paused_in(&mut app, sim);
+    let let_time_run = NextStep::LetTimeRun {
+        until: None,
+        open: None,
+    };
+    always_answer(&mut app, let_time_run);
+    app.world_mut().trigger(OpenTheMonth);
+    settle(&mut app);
+    let one_line = hint_rect(&mut app);
+    let month = (window_rect(&mut app, MONTH_WINDOW), day_cells(&mut app));
+
+    always_answer(&mut app, real_hint);
+
+    let (words, two_lines) = (line(&mut app).unwrap().1, hint_rect(&mut app));
+    println!(
+        "{one_line:?}\n{two_lines:?} {words:?}\nThe Month at {:?}",
+        month.0
+    );
+    assert!(two_lines.height() > 1.5 * one_line.height(), "{words:?}");
+    let month_now = (window_rect(&mut app, MONTH_WINDOW), day_cells(&mut app));
+    assert_eq!(month_now, month);
+    assert!(two_lines.max.y <= month.0.min.y, "{two_lines:?} {month:?}");
+}
+
+fn hint_rect(app: &mut App) -> Rect {
+    let (entity, _) = line(app).expect("a hint");
+    rect_on_screen(app, entity)
+}
+
+/// They are others once the picture is drawn again.
+fn day_cells(app: &mut App) -> Vec<Entity> {
+    let world = app.world_mut();
+    let mut cells: Vec<Entity> = world
+        .query_filtered::<Entity, With<DayCell>>()
+        .iter(world)
+        .collect();
+    cells.sort_unstable();
+    cells
+}
+
+fn is_open(app: &mut App, name: Draggable) -> bool {
+    let world = app.world_mut();
+    let mut windows = world.query::<&Draggable>();
+    windows.iter(world).any(|&window| window == name)
+}
+
+#[test]
+fn while_another_field_has_the_keys_m_and_n_are_letters() {
+    let scratch = Scratch::new("hint-typing");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, staged_at(dusk_of(10) + 1));
+    let field = app.world_mut().spawn(Node::default()).id();
+    app.insert_resource(InputFocus::from_entity(field));
+
+    for letter in [KeyCode::KeyM, KeyCode::KeyN] {
+        tap(&mut app, letter);
+    }
+    settle(&mut app);
+
+    assert!(!is_open(&mut app, MONTH_WINDOW));
+    assert_eq!(count::<TenderCard>(&mut app), 0);
+}
+
+#[test]
+fn over_a_card_m_opens_the_month_and_n_answers_nothing() {
+    let scratch = Scratch::new("hint-over-a-card");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, trial_sim());
+    let before = game(&app).sim.state_hash();
+
+    for action_key in [KeyCode::KeyM, KeyCode::KeyN] {
+        tap(&mut app, action_key);
+        settle(&mut app);
+    }
+
+    assert!(is_open(&mut app, MONTH_WINDOW));
+    assert_eq!(count::<TrialCard>(&mut app), 1);
+    assert_eq!(game(&app).sim.state_hash(), before);
 }
