@@ -1,9 +1,10 @@
 //! The words of the hint line: what to do next, and why or at what cost. It says what
-//! [`NextStep`] says and no more, in one line at 720x400.
+//! [`NextStep`] says and no more, in two lines at most, so that The Month below stays in its place.
 
 use af_cards::use_row::Measure;
 use af_home::{
     command::Prompt,
+    ids::PlotId,
     jobs::JobChoice,
     next_step::{
         HarmedAim, NextStep, OpenOrder, PurseAim, ShortAim, Work, WorkEnd, WorkReason, WorkStart,
@@ -57,7 +58,7 @@ impl Words<'_> {
             NextStep::PutToWork { work, reason } => HintWords {
                 what: self.work(work),
                 why: self
-                    .warnings_of(work)
+                    .purse_aim(work.purse_aim)
                     .unwrap_or_else(|| self.reason(reason)),
             },
             NextStep::BuildUse {
@@ -146,7 +147,8 @@ impl Words<'_> {
                 .t
                 .line("next.ready_use")
                 .replace("{use}", use_object_name(use_id, self.sim.data())),
-            JobChoice::Research { .. } | JobChoice::MendingNets | JobChoice::AskQuestion { .. } => {
+            JobChoice::AskQuestion { tag } => self.t.line("next.ask_about").replace("{tag}", tag),
+            JobChoice::Research { .. } | JobChoice::MendingNets => {
                 offered_job_words(self.sim, job, self.t).label
             }
         }
@@ -197,15 +199,6 @@ impl Words<'_> {
         }
     }
 
-    /// What the work costs an Aim, and that it ends too late to count.
-    fn warnings_of(&self, work: &Work) -> Option<String> {
-        let too_late = match work.end {
-            WorkEnd::OnDay(_) => None,
-            WorkEnd::AfterTheMonth => Some(self.line("next.warn.after_the_month")),
-        };
-        joined([self.purse_aim(work.purse_aim), too_late])
-    }
-
     fn purse_aim(&self, purse_aim: PurseAim) -> Option<String> {
         match purse_aim {
             PurseAim::Kept => None,
@@ -241,15 +234,15 @@ impl Words<'_> {
 
     /// "Or put Bench 2 to work: Mending nets, free.", with what it costs.
     fn other_order(&self, order: &OpenOrder) -> String {
-        let (words, warnings) = match order {
-            OpenOrder::PutToWork(work) => (self.work(work), self.warnings_of(work)),
+        let (offered, warnings) = match order {
+            OpenOrder::PutToWork(work) => (self.open_work(work), self.purse_aim(work.purse_aim)),
             OpenOrder::BuildUse {
                 use_id,
                 price,
                 purse_aim,
                 harms,
             } => (
-                self.build(use_id, *price),
+                self.or(&self.build(use_id, *price)),
                 joined([self.purse_aim(*purse_aim), self.harms(harms)]),
             ),
             OpenOrder::PlaceShelf {
@@ -257,18 +250,36 @@ impl Words<'_> {
                 price,
                 purse_aim,
             } => (
-                self.t
-                    .line("next.shelf")
-                    .replace("{plot}", plot_name(*plot, self.t))
-                    .replace("{price}", &self.price(*price)),
+                self.or(&self.shelf(*plot, *price)),
                 self.purse_aim(*purse_aim),
             ),
         };
-        let offered = self
-            .t
-            .line("next.or")
-            .replace("{order}", &uncapitalised(&words));
         joined([Some(offered), warnings]).unwrap_or_default()
+    }
+
+    fn or(&self, order: &str) -> String {
+        self.t
+            .line("next.or")
+            .replace("{order}", &uncapitalised(order))
+    }
+
+    /// Work that ends after the Month is told in fewer words: with the warning for the purse it
+    /// would take a third line.
+    fn open_work(&self, work: &Work) -> String {
+        let key = match (work.end, work.start) {
+            (WorkEnd::OnDay(_), _) => return self.or(&self.work(work)),
+            (WorkEnd::AfterTheMonth, WorkStart::Begin) => "next.or_late",
+            (WorkEnd::AfterTheMonth, WorkStart::GoOn) => "next.or_late_again",
+        };
+        self.order_to_a_bench(key, work)
+            .replace("{job}", &self.job(&work.job))
+    }
+
+    fn shelf(&self, plot: PlotId, price: Aether60) -> String {
+        self.t
+            .line("next.shelf")
+            .replace("{plot}", plot_name(plot, self.t))
+            .replace("{price}", &self.price(price))
     }
 }
 
@@ -297,7 +308,7 @@ mod tests {
         a_shelf_to_place, after_a_close_weighing, with_both_benches_at_work,
     };
     use af_home::{
-        ids::{BenchId, PlotId, ProjectId},
+        ids::{BenchId, ProjectId},
         measures::Measures,
         next_step::next_step,
         testkit::{home, set_measures, with_purse},
@@ -408,8 +419,33 @@ mod tests {
             end: WorkEnd::AfterTheMonth,
             ..storm_salt()
         };
-        let (_, why) = words_of(&put_to_work(late, WorkReason::NewFinding));
-        assert_eq!(why, "It ends after the Month.");
+        let stopped = Work {
+            start: WorkStart::GoOn,
+            price: 0,
+            ..late.clone()
+        };
+        let question = Work {
+            job: JobChoice::AskQuestion {
+                tag: "climate".into(),
+            },
+            purse_aim: PurseAim::OutOfReach { lacks: aether(40) },
+            ..late.clone()
+        };
+        for (work, why) in [
+            (late, "Or Bench 1: Storm Salt, 200 Aether, ends late."),
+            (stopped, "Or Bench 1 again: Storm Salt, free, ends late."),
+            (
+                question,
+                "Or Bench 1: ask about climate, 200 Aether, ends late. \
+                 Aether aim then 40 short, unless more comes.",
+            ),
+        ] {
+            let run = NextStep::LetTimeRun {
+                until: None,
+                open: Some(OpenOrder::PutToWork(work)),
+            };
+            says(&run, "Let time run.", why);
+        }
     }
 
     #[test]
@@ -576,8 +612,8 @@ mod tests {
 
     fn as_written(price: Aether60) -> String {
         match price {
-            0 => ", free.".to_owned(),
-            price => format!(", {} Aether.", whole_aether(price)),
+            0 => ", free".to_owned(),
+            price => format!(", {} Aether", whole_aether(price)),
         }
     }
 
