@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const APART: f32 = 2.;
 /// One of them is walked to in this many strides.
 const STRIDES: u16 = 5;
+/// Who climbed and stands this far from where they began, in real metres, has crossed something.
+const CROSSED_M: f32 = 0.6;
 /// Feet no deeper than this under an obstacle's top, in real metres, stand on it.
 const ON_TOP_M: f32 = 0.1;
 /// An obstacle is tried once in a stretch this long, in city units.
@@ -95,6 +97,8 @@ enum Outcome {
     /// The hands held it, and then W led over it.
     HangsThenOver,
     Hangs,
+    /// Over an edge beside it in one movement.
+    OverAnother,
     Jumps,
     Nothing,
     /// Still climbing at the end of the try, and no hands hold: nobody gets out of that.
@@ -270,6 +274,7 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try>
     };
     let (mut walker, yaw) = (start, start.facing);
     let (mut hung_m, mut left) = (None, false);
+    let mut climbed_from = None;
     let mut ground = start.feet.y;
     let (mut refused, mut in_the_air) = (None, Vec::new());
     for frame in 0..LONGEST {
@@ -297,22 +302,16 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try>
                 )
             }));
         }
-        if let Posture::Climbing(climb) = walker.posture
-            && climb.hanging()
-        {
-            hung_m = climb.held_lip().map(|lip| rules.scale.real(lip.y - ground));
+        if let Posture::Climbing(climb) = walker.posture {
+            climbed_from.get_or_insert(climb.from);
+            if climb.hanging() {
+                hung_m = climb.held_lip().map(|lip| rules.scale.real(lip.y - ground));
+            }
         }
         let busy = matches!(
             walker.posture,
             Posture::InTheAir(_) | Posture::Climbing(_) | Posture::Rolling(_)
         );
-        if busy && !left {
-            println!(
-                "TRACE leaves at {frame} {:?} {:?}",
-                walker.feet - Vec3::Y * ROOT,
-                walker.posture
-            );
-        }
         left |= busy;
         if left && !busy || !left && frame > 90 {
             break;
@@ -323,12 +322,16 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try>
     let front = edge.feet.xz() + edge.heading * m(edge.ahead_m);
     let past = (walker.feet.xz() - front).dot(edge.heading) > 0.;
     let on_top = top_m > LOWEST_M && ends_m > top_m - ON_TOP_M;
+    let crossed = climbed_from.is_some_and(|from: Vec3| {
+        rules.scale.real(from.xz().distance(walker.feet.xz())) > CROSSED_M
+    });
     let stuck = matches!(walker.posture, Posture::Climbing(climb) if !climb.hanging());
     let came_to = match (past || on_top, hung_m.is_some(), left) {
         _ if stuck => Outcome::Stuck,
         (true, true, _) => Outcome::HangsThenOver,
         (true, false, _) => Outcome::Over,
         (false, true, _) => Outcome::Hangs,
+        (false, false, _) if crossed => Outcome::OverAnother,
         (false, false, true) => Outcome::Jumps,
         (false, false, false) => Outcome::Nothing,
     };
@@ -479,11 +482,12 @@ fn nobody_freezes_again_where_someone_did() {
 }
 
 /// Lead, 01/01/2027: east, height over the root and south of the feet, and where the railing is. The
-/// owner's own on its low wall, the first landing of the west side stairs, and the hand rail of a flight.
+/// owner's own on its low wall, the first landing of the west side stairs, and the hand rail of a
+/// flight, high enough up it that nobody slides past its end.
 const WALKED_INTO: [(Vec3, Vec2); 3] = [
     (Vec3::new(-29.05, 7.5, 206.5), Vec2::NEG_X),
     (Vec3::new(-39.05, 16.79, 203.), Vec2::X),
-    (Vec3::new(-43.05, 16.98, 200.), Vec2::X),
+    (Vec3::new(-43.05, 18.1, 197.), Vec2::X),
 ];
 
 /// From straight at a railing to nearly along it, to either side.
@@ -498,6 +502,7 @@ fn railing_at(city: &mut OnTheStairs, (place, heading): (Vec3, Vec2)) -> Obstacl
     obstacle_ahead(city.stone_at(feet), feet, heading, &rules).expect("a railing there")
 }
 
+/// In the corner of the landing the railing ahead may come before the one they walked into.
 #[test]
 #[ignore = "opens the installed walking cells and the surveyor"]
 fn who_walked_into_a_railing_and_let_go_gets_over_it_with_space() {
@@ -510,7 +515,7 @@ fn who_walked_into_a_railing_and_let_go_gets_over_it_with_space() {
             let tried = press(&mut city, &edge, coming).expect("room to stand there");
             let row = row(&edge, coming.keys, &tried);
             println!("LOW {slant_deg} degrees;{row}");
-            if tried.came_to != Outcome::Over {
+            if !matches!(tried.came_to, Outcome::Over | Outcome::OverAnother) {
                 failures.push(format!("{slant_deg} degrees: {row}"));
             }
         }

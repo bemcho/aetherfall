@@ -5,7 +5,7 @@ use super::{
     super::super::{
         climb::take_refusals,
         stone::{ClimbCheck, Footing},
-        walker::{turn_between, yaw_of},
+        walker::{TURN_RATE, turn_between, yaw_of},
     },
     grab::{held, next},
     shapes::{bar, climbing_bar, extruded, level, upright},
@@ -384,10 +384,8 @@ fn who_walked_into_a_low_obstacle_and_let_go_gets_over_it_with_space() {
     assert!(failures.is_empty(), "{}: {failures:#?}", failures.len());
 }
 
-/// The turn to the obstacle takes the whole way to the hold.
 #[test]
 fn who_goes_over_what_is_beside_them_turns_to_it_little_by_little() {
-    const FASTEST_RAD_S: f32 = 3. * std::f32::consts::PI;
     let on = stone(&obstacle(1., THICK_M, 0.));
     for rate in RATES {
         let dt = 1. / f32::from(rate);
@@ -401,7 +399,7 @@ fn who_goes_over_what_is_beside_them_turns_to_it_little_by_little() {
             };
             next(&mut w, &on, keys, dt);
             let turned = turn_between(before, w.facing).abs();
-            assert!(turned <= FASTEST_RAD_S * dt, "{turned} at {rate} Hz");
+            assert!(turned <= TURN_RATE * dt + 0.001, "{turned} at {rate} Hz");
         }
         let left = turn_between(w.facing, yaw_of(Vec2::NEG_Y));
         assert!(left.abs() < 0.001, "{left} at {rate} Hz");

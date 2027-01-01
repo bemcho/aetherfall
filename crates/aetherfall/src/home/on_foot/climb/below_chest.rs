@@ -2,7 +2,7 @@
 //! clip of the ordinary climb has no hold, the hands take the lip from where
 //! the walker stands, or from the jump, and the same pull carries the body on
 //! without a hang in between.
-use super::super::walker::{Walker, turn_between, yaw_of};
+use super::super::walker::{TURN_RATE, Walker, turn_between, yaw_of};
 use super::{
     grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S, ways_around},
     holds::nearest_face,
@@ -128,7 +128,9 @@ impl Climb {
             return None;
         }
         let way = WayToTheHold::new(w.feet, over.start, rules);
-        let over = over.walked_from(way, way.end(stone, rules)?, rules);
+        let turn = turn_between(w.facing, yaw_of(over.forward.xz()));
+        let turns_s = turn.abs() / TURN_RATE;
+        let over = over.walked_from(way, way.end(stone, rules)?, turns_s, rules);
         over.can_go_over(solid, rules).then_some(over)
     }
 
@@ -224,7 +226,14 @@ impl Climb {
         )
     }
 
-    fn walked_from(mut self, way: WayToTheHold, start: Vec3, rules: &WalkRules) -> Self {
+    /// The hands reach out once the walker has turned to the obstacle, or they would reach past it.
+    fn walked_from(
+        mut self,
+        way: WayToTheHold,
+        start: Vec3,
+        turns_s: f32,
+        rules: &WalkRules,
+    ) -> Self {
         self.from = way.from;
         self.start = start;
         self.takeoff = start;
@@ -232,7 +241,7 @@ impl Climb {
             grip.start_from(way.from);
         }
         let walk_s = rules.scale.real(way.from.distance(start)) / rules.walk_m_s;
-        self.without_a_hang(PullsFrom::Ground(way), walk_s.max(REACH_S))
+        self.without_a_hang(PullsFrom::Ground(way), walk_s.max(turns_s + REACH_S))
     }
 
     /// The boots walk to where the hands take hold.
@@ -241,16 +250,6 @@ impl Climb {
             && self
                 .grip
                 .is_some_and(|grip| matches!(grip.pulls_from, PullsFrom::Ground(_)))
-    }
-
-    /// Where the walker faces after `seconds` more. On the way to the hold they turn to the
-    /// obstacle, and are turned as it ends.
-    pub(in super::super) fn turned(&self, facing: f32, seconds: f32) -> f32 {
-        if !self.walks_to_the_hold() {
-            return facing;
-        }
-        let share = (seconds / (self.approach_s - self.elapsed_s)).min(1.);
-        facing + turn_between(facing, yaw_of(self.forward.xz())) * share
     }
 
     /// The feet of this picture on that walk.

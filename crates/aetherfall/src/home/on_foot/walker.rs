@@ -21,7 +21,7 @@ const LONGEST_PICTURE_S: f32 = 0.25;
 /// A speed this little over the walk's pace still is the walk's pace.
 const SAME_PACE_M_S: f32 = 0.001;
 /// How fast the body turns to where it goes, in radians a second.
-const TURN_RATE: f32 = 2. * TAU;
+pub(super) const TURN_RATE: f32 = 2. * TAU;
 /// Lying, the whole length has to come round.
 const LYING_TURN_RATE: f32 = PI;
 /// Less than this share of a way is what rounding leaves of it.
@@ -246,6 +246,11 @@ pub(super) fn yaw_of(direction: Vec2) -> f32 {
 /// The shorter way round, in radians.
 pub(super) fn turn_between(from: f32, to: f32) -> f32 {
     (to - from + PI).rem_euclid(TAU) - PI
+}
+
+/// From one yaw towards another, by no more than `most` radians.
+fn turned(from: f32, to: f32, most: f32) -> f32 {
+    from + turn_between(from, to).clamp(-most, most)
 }
 
 /// The level direction that the keys mean, of length 1, or nothing.
@@ -624,8 +629,9 @@ impl Walker {
             return Vec2::ZERO;
         }
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        {
-            self.facing = climb.turned(self.facing, seconds);
+        if climb.walks_to_the_hold() {
+            let yaw = yaw_of(climb.forward.xz());
+            self.facing = turned(self.facing, yaw, TURN_RATE * seconds);
         }
         let progress = climb.advance(self.feet, solid, rules, seconds);
         let feet = progress.feet;
@@ -863,10 +869,9 @@ impl Walker {
             Posture::Lying(_) => LYING_TURN_RATE,
         };
         let limit = rate * counted(seconds);
-        let turn = turn_between(self.facing, yaw).clamp(-limit, limit);
-        let facing = self.facing + turn;
+        let facing = turned(self.facing, yaw, limit);
         if let Posture::Lying(lying) = &mut self.posture {
-            if turn == 0. {
+            if facing == self.facing {
                 return;
             }
             let Some(turned) = room_to_lie(self.feet, facing, solid, rules) else {
