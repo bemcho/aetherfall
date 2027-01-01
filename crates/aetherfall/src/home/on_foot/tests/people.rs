@@ -32,6 +32,7 @@ const NEARLY: f32 = 0.001;
 const STONES_TOUCH: f32 = 0.002;
 const NORTH: Steering = Steering {
     forward: 1.,
+    holds_w: false,
     right: 0.,
     runs: false,
     crouches: false,
