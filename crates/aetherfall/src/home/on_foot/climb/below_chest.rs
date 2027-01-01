@@ -78,7 +78,7 @@ impl Climb {
         }
         let start = walked_to(stone, w.feet, over.start, rules)?;
         let over = over.walked_from(w.feet, start, rules);
-        over.can_pull(solid, rules).then_some(over)
+        over.can_go_over(solid, rules).then_some(over)
     }
 
     /// What a jump may do with the lip it met. A high one is held. A low one
@@ -91,6 +91,20 @@ impl Climb {
         let dot = self.forward.xz().dot(facing);
         require(dot >= TOWARDS_IT, || Refusal::NotFacingIt { dot })
             .then(|| self.without_a_hang(CATCH_S))
+    }
+
+    /// Without a hang nobody can let go again, so the whole way is asked now as
+    /// every later picture will ask it.
+    pub(super) fn can_go_over(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let begins = self.grip.map_or(self.from, |grip| grip.begins());
+        self.can_pull(solid, rules)
+            && (self.hanging()
+                || require(
+                    self.way_on_is_clear(begins, solid, rules, ClimbCheck::Launch),
+                    || Refusal::NoPull {
+                        part: "the swing past the landing",
+                    },
+                ))
     }
 
     fn walked_from(mut self, from: Vec3, start: Vec3, rules: &WalkRules) -> Self {
@@ -107,7 +121,7 @@ impl Climb {
     /// The boots walk to where the hands take hold. A jump that caught the lip
     /// is carried there instead.
     pub(super) fn walks_to_the_hold(&self) -> bool {
-        self.elapsed_s < self.approach_s && self.grip.is_some_and(|grip| grip.begins_at(self.from))
+        self.elapsed_s < self.approach_s && self.grip.is_some_and(|grip| grip.begins() == self.from)
     }
 
     pub(super) fn next_stride(
@@ -120,9 +134,10 @@ impl Climb {
         (!step.blocked).then_some(step.feet)
     }
 
-    /// The boots may still stand on something while the hands take hold.
+    /// The boots may still stand on something: on the walk to where the climb
+    /// begins, and while the hands of a pull without a hang take hold.
     pub(in super::super) fn lifts_off_the_ground(&self) -> bool {
-        self.approach_s > 0. && self.bracing_feet()
+        self.elapsed_s < self.approach_s || self.approach_s > 0. && self.bracing_feet()
     }
 
     /// The hands close during the last of the approach, and the pull begins

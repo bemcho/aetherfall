@@ -89,8 +89,9 @@ impl Grip {
         self.back_first = false;
     }
 
-    pub(super) fn begins_at(&self, feet: Vec3) -> bool {
-        self.caught == feet
+    /// The feet when the climb began.
+    pub(super) fn begins(&self) -> Vec3 {
+        self.caught
     }
 
     pub(super) fn pull_at_once(&mut self) {
@@ -336,7 +337,7 @@ impl Climb {
             }
             if let Some(grab) = Self::at_wall(w, jump.from, stone, ahead.extend(0.).xzy(), rules)
                 && let Some(grab) = grab.held_or_gone_over(facing, rules)
-                && grab.can_pull(solid, rules)
+                && grab.can_go_over(solid, rules)
             {
                 return Some(grab);
             }

@@ -286,17 +286,27 @@ impl Climb {
     }
 
     fn remaining_clear(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let check = if self.waiting_s >= rules.climb.crowd_wait_s {
+            ClimbCheck::AfterCrowdWait
+        } else {
+            ClimbCheck::Crossing
+        };
+        self.way_on_is_clear(feet, solid, rules, check)
+    }
+
+    fn way_on_is_clear(
+        &self,
+        feet: Vec3,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        check: ClimbCheck,
+    ) -> bool {
         if self.phase() >= 1. {
             // The fall is vertical. The air sweep uses the held floor
             // directly, including while a replacement is pending.
             return true;
         }
         let body = rules.body();
-        let check = if self.waiting_s >= rules.climb.crowd_wait_s {
-            ClimbCheck::AfterCrowdWait
-        } else {
-            ClimbCheck::Crossing
-        };
         let mut from = feet;
         if self.elapsed_s < self.approach_s {
             if !solid.free_for_climb(feet, self.takeoff, body, check) {
