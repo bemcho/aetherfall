@@ -557,6 +557,24 @@ impl Ground {
         self.held.remove(&tile);
     }
 
+    #[cfg(test)]
+    pub(super) const fn is_reading(&self) -> bool {
+        self.coming.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) const fn cell_units(&self) -> f32 {
+        self.cell_units
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_reading(&mut self) {
+        while self.is_reading() {
+            self.take_the_finished_read();
+            std::thread::yield_now();
+        }
+    }
+
     pub(super) fn has_rooms(&self) -> bool {
         self.rooms.is_some()
     }

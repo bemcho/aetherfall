@@ -691,7 +691,7 @@ const fn is_gone_over(tried: &Try) -> bool {
 }
 
 /// The low walls that run from the lanterns to the front of the Weigh House: between the faces of each, east.
-const RAILS_TO_THE_HOUSE: [[f32; 2]; 2] = [[25.8, 27.4], [-23.2, -21.6]];
+const RAILS_TO_THE_HOUSE: [[f32; 2]; 2] = [[25.6, 27.2], [-23.2, -21.6]];
 /// From the side doors to the lanterns, south. Nearer to the doors a climbing body, 1.95 to each side,
 /// would reach behind the glass or under their frames.
 const RAIL_ENDS: [f32; 2] = [-7.15, -0.9];
@@ -710,7 +710,7 @@ fn the_rails_to_the_side_doors_are_gone_over_everywhere_and_from_both_sides() {
     let (mut tries, mut failures) = (0, Vec::new());
     for [west, east] in RAILS_TO_THE_HOUSE {
         for far in [west - PAST_THE_LANDING, east + PAST_THE_LANDING] {
-            city.stone_at(Vec3::new(far, 57. + ROOT, from));
+            city.stone_at(Vec3::new(far, 57. + ROOT, to));
         }
         let depth_m = city.rules.scale.real(east - west);
         for n in 0..=places {
@@ -847,6 +847,48 @@ fn who_hangs_before_the_cell_past_the_landing_is_read_gets_over_once_it_is() {
     }
 
     assert!(walker.feet.x > east, "{walker:?}");
+}
+
+/// The route of a climb was checked on the stone held at takeoff, so that stone stays until its end.
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn no_stone_is_read_on_while_the_body_goes_over_the_rail() {
+    let mut city = OnTheStairs::open();
+    let [west, _] = RAILS_TO_THE_HOUSE[0];
+    let edge = railing_at(&mut city, (Vec3::new(west - 1.6, 57., -3.), Vec2::X));
+    let mut walker = Walker {
+        feet: stands_before(&mut city, &edge, STANDS_M).expect("room to stand there"),
+        facing: yaw_of(Vec2::X),
+        ..city.surveyor
+    };
+    let (rules, yaw) = (city.rules, walker.facing);
+    let mut ground = installed_ground();
+    hold(&mut ground, walker.feet);
+    let mut stone = Stone::City(ground);
+    let mut frames = 0..LONGEST;
+    while !walker.is_on_a_checked_way() {
+        let frame = frames.next().expect("Space lifts nobody over the rail");
+        step_on(&stone, &mut walker, Keys::Space.at(frame), yaw);
+    }
+    let Stone::City(ground) = &mut stone else {
+        unreachable!("it was made of a city's ground");
+    };
+    ground.finish_reading();
+    ground.let_go_of_the_stone_at(walker.feet + Vec3::Z * ground.cell_units());
+
+    stone.hold_around(&walker, &rules);
+    assert!(!is_reading(&stone), "in the middle of the climb");
+
+    while walker.posture != Posture::Standing {
+        frames.next().expect("the climb never ends");
+        step_on(&stone, &mut walker, Steering::default(), yaw);
+    }
+    stone.hold_around(&walker, &rules);
+    assert!(is_reading(&stone), "nobody reads on after the climb");
+}
+
+fn is_reading(stone: &Stone) -> bool {
+    matches!(stone, Stone::City(ground) if ground.is_reading())
 }
 
 /// The gateway of the Weigh House, east, and its glass, south.

@@ -397,6 +397,55 @@ fn leaving_the_walk_in_the_middle_of_a_change_frees_all_its_stone() {
     assert_eq!(FREED_OFF_THE_PICTURE.get() - before, all);
 }
 
+const REAL_PLOTS: [Vec3; 2] = [Vec3::new(-309., 1.62, -241.), Vec3::new(-251., 1.6, -241.)];
+
+/// A house waits for feet near it, and hands hold far above the feet. So nobody may hang over ground
+/// that lies lower than the house waits for: it would come round their hands.
+#[test]
+#[ignore = "needs the installed city's cells, baked with its greenhouse"]
+fn beside_both_real_plots_no_ground_lies_too_low_for_the_house_to_wait() {
+    /// What `houses_round` gives somebody who stands or hangs, in city units.
+    const WAITS_FOR: f32 = 2.;
+    const WIDEST: i16 = 60;
+    let folder = PathBuf::from(
+        std::env::var_os("AETHERFALL_WALK_CELLS").expect("AETHERFALL_WALK_CELLS names the cells"),
+    );
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let mut ground = block_on(Ground::open(folder, CityPins::installed(), 0.)).unwrap();
+    for plot in REAL_PLOTS {
+        settle(&mut ground, plot);
+        let house = ground.greenhouse.as_ref().expect("a greenhouse");
+        let (mut floors, mut too_low) = (Vec::new(), Vec::new());
+        for (east, south) in
+            (-WIDEST..=WIDEST).flat_map(|e| (-WIDEST..=WIDEST).map(move |s| (e, s)))
+        {
+            let at = plot + Vec3::new(f32::from(east), 0., f32::from(south)) * 0.5;
+            if !house.is_within(plot, at, WAITS_FOR) {
+                continue;
+            }
+            let floor = ground.floor(at, 2., 80.).map(|(height, _)| height);
+            floors.extend(floor.map(|height| height - plot.y));
+            if !floor.is_some_and(|height| house.is_within(plot, at.with_y(height), WAITS_FOR)) {
+                too_low.push((at, floor));
+            }
+        }
+        floors.sort_by(f32::total_cmp);
+        println!(
+            "{plot}: {} floors from {:?} to {:?}",
+            floors.len(),
+            floors.first(),
+            floors.last()
+        );
+        assert!(floors.len() > 1000, "{plot}: only {} floors", floors.len());
+        assert!(
+            too_low.is_empty(),
+            "{plot}: {} {:?}",
+            too_low.len(),
+            &too_low[..too_low.len().min(20)]
+        );
+    }
+}
+
 #[test]
 #[ignore = "needs the installed city's cells, baked with its greenhouse"]
 fn both_real_houses_are_entered_by_their_open_side_and_have_walls() {
@@ -405,9 +454,8 @@ fn both_real_houses_are_entered_by_their_open_side_and_have_walls() {
     );
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
     let mut ground = block_on(Ground::open(folder, CityPins::installed(), 0.)).unwrap();
-    let plots = [Vec3::new(-309., 1.62, -241.), Vec3::new(-251., 1.6, -241.)];
-    ground.show_houses_on(plots.to_vec());
-    for plot in plots {
+    ground.show_houses_on(REAL_PLOTS.to_vec());
+    for plot in REAL_PLOTS {
         settle(&mut ground, plot + Vec3::Z * 10.);
         let [west, east] = [-1., 1.].map(|side| {
             let street = plot + Vec3::new(side * 3., 0., 10.);
