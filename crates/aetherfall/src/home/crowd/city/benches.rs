@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use super::super::{BenchSeat, Point};
+use super::super::{BenchSeat, Point, distance};
 use crate::home::city_scale::CityScale;
 
 const BENCHES_RON: &str = include_str!("../../../../../../data/home/benches.ron");
@@ -19,6 +19,9 @@ pub(super) struct Bench {
     pub at: Point,
     /// The way a seated person looks, one long.
     pub looks: Point,
+    /// Nobody sets out for it: it is for those who wait long for a free way.
+    #[serde(default)]
+    pub to_wait_on: bool,
 }
 
 impl Bench {
@@ -100,6 +103,14 @@ impl Benches {
             .in_city(CityScale::shipped())
     }
 
+    /// The shipped benches that people set out for.
+    #[cfg(test)]
+    pub fn to_visit() -> Self {
+        let mut benches = Self::shipped();
+        benches.all.retain(|bench| !bench.to_wait_on);
+        benches
+    }
+
     fn in_city(self, scale: CityScale) -> Self {
         Self {
             front_edge_m: scale.metres(self.front_edge_m),
@@ -113,6 +124,18 @@ impl Benches {
     /// The middle between the two who stand before `bench`.
     pub fn stand_at(&self, bench: Bench) -> Point {
         bench.before(self.front_edge_m + self.stands_m)
+    }
+
+    /// Whether what reaches `reach_m` round `at` is the bench itself or close beside or behind it, and
+    /// ends before the middle of the place where people stand. The last step back to the seat is not asked.
+    pub fn is_at_or_behind(&self, bench: Bench, at: Point, reach_m: f32) -> bool {
+        let ahead_m: f32 = [0, 1]
+            .map(|axis| (at[axis] - bench.at[axis]) * bench.looks[axis])
+            .iter()
+            .sum();
+        ahead_m <= self.front_edge_m
+            && ahead_m + reach_m <= self.front_edge_m + self.stands_m
+            && distance(bench.at, at) <= self.reach_m
     }
 
     pub fn seat_of(&self, bench: Bench) -> BenchSeat {

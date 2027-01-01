@@ -1793,3 +1793,14 @@ Of 338,368 reached floors 13 stand in r17 only and 5 in r18 only. No named place
 A cure would measure the edge in units, and judge the slope over a foot's width. The game's own body judges the
 slope by triangle too (`gt_collision`, `sweep.rs`), so a cure of the check alone would part it from the game.
 Before that, count the floors within a degree of the limit.
+
+## A garden test can count another test's log line
+
+`a_city_with_no_gardens_is_only_logged_while_no_quality_is_stored` (`crates/aetherfall/src/home/art/gardens/tests.rs`) fails
+now and then when all `home::` tests run together: 2 lines `gardens unavailable reason=missing` in place of 1.
+
+- **Found** on 01/01/2027 in job `602b27f9` of `task/waiting-bench`, which touches no garden. It passed in the run before, `411734ae`.
+- **Why:** `logged_by` listens on the test's thread. Bevy's worker pool is shared by all tests of the process, so that thread can run a
+  system of another test's app while it waits. The second line names the folder `no test folder`, the other names the test's own.
+  This is read from the log and the code, not reproduced.
+- **Suggested fix:** count only the lines that name the test's own folder.

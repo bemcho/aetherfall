@@ -289,6 +289,8 @@ pub enum StopKind {
     Plaza,
     /// Before a bench, for a party that will sit on it.
     Bench(BenchSeat),
+    /// Before a bench that nobody sets out for: whoever waits long for a free way goes and sits there.
+    BenchToWaitOn(BenchSeat),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -302,7 +304,19 @@ pub struct Stop {
 
 impl Stop {
     pub fn is_before_a_bench(&self) -> bool {
-        matches!(self.kind, StopKind::Bench(_))
+        self.bench().is_some()
+    }
+
+    pub fn is_only_to_wait_on(&self) -> bool {
+        matches!(self.kind, StopKind::BenchToWaitOn(_))
+    }
+
+    /// The bench it is before.
+    pub fn bench(&self) -> Option<BenchSeat> {
+        match self.kind {
+            StopKind::Bench(bench) | StopKind::BenchToWaitOn(bench) => Some(bench),
+            StopKind::StreetEnd | StopKind::Hall | StopKind::Plaza => None,
+        }
     }
 }
 
