@@ -477,8 +477,17 @@ type InteractionState = (
     Has<Pressed>,
     Option<&'static Hovered>,
 );
-type Lifts<'w, 's> =
-    Query<'w, 's, (&'static Lift, &'static mut Tween, InteractionState), With<Interactive>>;
+type Lifts<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Lift,
+        &'static mut Tween,
+        Option<&'static Skin>,
+        InteractionState,
+    ),
+    With<Interactive>,
+>;
 type Skins<'w, 's> = Query<
     'w,
     's,
@@ -511,11 +520,13 @@ fn animate_lift(
 ) {
     let now = time.elapsed_secs_f64();
     for (parent, mut transform) in &mut visuals {
-        let Ok((lift, mut tween, interaction)) = lifts.get_mut(parent.parent()) else {
+        let Ok((lift, mut tween, skin, interaction)) = lifts.get_mut(parent.parent()) else {
             continue;
         };
         let state = button_state(interaction);
+        let stays_in = matches!(skin, Some(Skin::Button(look)) if look.stays_in());
         let target = match state {
+            _ if stays_in => PRESS_SINK_PX,
             ButtonState::Disabled | ButtonState::Rest => 0.0,
             ButtonState::Pressed => PRESS_SINK_PX,
             ButtonState::Hover => -lift.rest_px,
@@ -1937,6 +1948,27 @@ mod tests {
             assert!(app.world().get::<BoxShadow>(entity).is_none());
         }
         expect(&mut app, &[]);
+    }
+
+    #[test]
+    fn a_button_that_stays_in_is_low_under_no_pointer_and_while_disabled() {
+        let scratch = Scratch::new("skin-stays-in");
+        let mut app = ui_app(&scratch, &[], false);
+        let b = button(&mut app, 0.0);
+        let skin = Skin::Button(ButtonLook::BrassIn);
+        app.world_mut().entity_mut(b).insert(skin);
+        for pointer in [None, Some(b), None] {
+            rest_on(&mut app, pointer);
+            step(&mut app, 120);
+            assert_eq!(y(&app, b), Val::Px(PRESS_SINK_PX), "{pointer:?}");
+        }
+        disabled(&mut app, b);
+        step(&mut app, 120);
+        assert_eq!(y(&app, b), Val::Px(PRESS_SINK_PX));
+        let skin = Skin::Button(ButtonLook::Slate);
+        app.world_mut().entity_mut(b).insert(skin);
+        step(&mut app, 120);
+        assert_eq!(y(&app, b), Val::Px(0.0));
     }
 
     #[test]

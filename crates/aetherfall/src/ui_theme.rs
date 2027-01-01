@@ -535,6 +535,12 @@ impl Elevation {
 pub enum ButtonLook {
     Brass,
     Slate,
+    /// Brass that stays pressed in, for the one choice that is in effect.
+    BrassIn,
+    /// The same, dimmed: in effect again once what holds it is gone.
+    BrassInDimmed,
+    /// Flat, without an edge or a shadow: nothing to press.
+    Flat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -551,6 +557,19 @@ const BUTTON_HOVER_SHADOWS: [ShadowSpec; 2] =
     [shadow(2.0, 4.0, 0.0, 0x80), shadow(10.0, 22.0, 0.0, 0xa0)];
 
 impl ButtonLook {
+    /// Whether the face stands as low as under a press, whatever the pointer does.
+    pub const fn stays_in(self) -> bool {
+        matches!(self, Self::BrassIn | Self::BrassInDimmed)
+    }
+
+    pub const fn ink(self) -> Color {
+        match self {
+            Self::Brass | Self::BrassIn => UiTheme::ON_ACCENT,
+            Self::Slate | Self::BrassInDimmed => UiTheme::PRIMARY_TEXT,
+            Self::Flat => DISABLED_TEXT,
+        }
+    }
+
     // Elevation.dc.html L36–43
     pub const fn spec(self, state: ButtonState) -> SurfaceSpec {
         use ButtonState::{Disabled, Hover, Pressed, Rest};
@@ -582,13 +601,28 @@ impl ButtonLook {
                 gradient(180.0, &[(0xa3b0be, 0.0), (0x323b46, 1.0)]),
                 &BUTTON_HOVER_SHADOWS,
             ),
+            (Self::BrassIn, _) => (
+                gradient(180.0, &[(0xa97f2b, 0.0), (0xc89b3c, 0.45), (0xe6c266, 1.0)]),
+                gradient(180.0, &[(0x7a5a1c, 0.0), (0xf6dd98, 1.0)]),
+                &[],
+            ),
+            (Self::BrassInDimmed, _) => (
+                gradient(180.0, &[(0x5a4416, 0.0), (0x7a5a1c, 1.0)]),
+                gradient(180.0, &[(0x2a323c, 0.0), (0x8a6824, 1.0)]),
+                &[],
+            ),
+            (Self::Flat, _) => (
+                gradient(180.0, &[(0x1f262d, 0.0), (0x1f262d, 1.0)]),
+                gradient(180.0, &[(0x1f262d, 0.0), (0x1f262d, 1.0)]),
+                &[],
+            ),
             (_, Disabled) => (
                 gradient(180.0, &[(0x232a32, 0.0), (0x1f262d, 1.0)]),
                 gradient(180.0, &[(0x3a4450, 0.0), (0x2a323c, 1.0)]),
                 &[],
             ),
         };
-        if matches!(state, Pressed) {
+        if matches!(state, Pressed) && matches!(self, Self::Brass | Self::Slate) {
             shadows = const { &[shadow(1.0, 1.0, 0.0, 0x99)] };
         }
         SurfaceSpec {

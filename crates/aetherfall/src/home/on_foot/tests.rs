@@ -2126,7 +2126,7 @@ struct ClockRow {
     buttons: ClockButtons,
     date: Rect,
     /// Pause/play, 2x and 3x.
-    time_buttons: [Rect; 3],
+    time_buttons: [Rect; 4],
 }
 
 fn settle(app: &mut App) {
@@ -2189,7 +2189,7 @@ fn the_walk_button_stands_after_3x_and_moves_neither_the_date_nor_a_time_button(
         assert_eq!(with_it.buttons, ClockButtons::Full, "{size}");
         assert_eq!(with_it.date, without.date, "{size}");
         assert_eq!(with_it.time_buttons, without.time_buttons, "{size}");
-        let triple = with_it.time_buttons[2];
+        let triple = with_it.time_buttons[3];
         assert!(walk.min.x > triple.max.x, "{size}: {walk:?} {triple:?}");
         assert_eq!((walk.min.y, walk.max.y), (triple.min.y, triple.max.y));
         assert!(walk.max.x <= size.x as f32, "{size}: {walk:?}");
@@ -2201,11 +2201,11 @@ fn the_walk_button_stands_after_3x_and_moves_neither_the_date_nor_a_time_button(
 fn at_1280_by_720_the_time_buttons_are_where_the_walks_click_them() {
     let (row, walk, _) = with_and_without_the_walk_button(SCREEN);
     let middles = row.time_buttons.map(|button| button.center());
-    for (middle, x) in middles.into_iter().zip([768., 816., 868.]) {
+    for (middle, x) in middles.into_iter().zip([750., 786., 830., 882.]) {
         assert!(middle.distance(Vec2::new(x, 28.)) <= 1., "{middle}");
     }
     assert!(
-        walk.center().distance(Vec2::new(916., 28.)) <= 1.,
+        walk.center().distance(Vec2::new(930., 28.)) <= 1.,
         "{walk:?}"
     );
 }
@@ -2215,10 +2215,10 @@ fn in_a_low_window_the_row_with_the_walk_button_ends_where_it_ended_without_it()
     let (with_it, walk, without) = with_and_without_the_walk_button(UVec2::new(720, 400));
     assert_eq!(with_it.buttons, ClockButtons::Compact);
     assert!(
-        (walk.max.x - without.time_buttons[2].max.x).abs() <= 1.,
+        (walk.max.x - without.time_buttons[3].max.x).abs() <= 1.,
         "{walk:?}"
     );
-    let triple = with_it.time_buttons[2];
+    let triple = with_it.time_buttons[3];
     assert_eq!((walk.min.y, walk.max.y), (triple.min.y, triple.max.y));
     assert!(with_it.date.min.x >= 0. && with_it.date.max.x <= with_it.time_buttons[0].min.x);
 }

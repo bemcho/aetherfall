@@ -24,7 +24,7 @@ use crate::{
             SayCard, SealColumn, StoryBox, StoryContinueButton, SummaryDialog,
             WeighingNotFinishedCard,
         },
-        driver::{HomeGame, HomeLook, HomeSpeed, HomeSystems, SaveWriter},
+        driver::{HomeGame, HomeLook, HomeSystems, SaveWriter},
         event_cards::{ChoiceButton, DismissEchoButton, EchoLine, EventCard},
         hud::{
             BoardCause, BoardLine, BoardValue, DateText, DocketDays, DocketPeg, DocketTitle,
@@ -606,7 +606,7 @@ fn time_words(
     button: TimeButton,
     hold: Option<ClockHold>,
 ) -> Tooltip {
-    let about = pen.about(time_about(button, game.speed == HomeSpeed::Paused));
+    let about = pen.about(time_about(button));
     if button == TimeButton::Triple && !game.sim.fast_allowed() {
         let from = words_of_day(game.sim.data().clock.fast_from_day, &game.sim, text);
         return about.with_detail(pen.filled(Tip::TimeLocked, &[("date", &from)]));
@@ -621,10 +621,10 @@ fn time_words(
 }
 
 /// What a press on a time button does.
-pub(crate) fn time_about(button: TimeButton, paused: bool) -> Tip {
+pub(crate) fn time_about(button: TimeButton) -> Tip {
     match button {
-        TimeButton::PausePlay if paused => Tip::TimePlay,
-        TimeButton::PausePlay => Tip::TimePause,
+        TimeButton::Pause => Tip::TimePause,
+        TimeButton::Play => Tip::TimePlay,
         TimeButton::Double => Tip::TimeDouble,
         TimeButton::Triple => Tip::TimeTriple,
     }
@@ -633,7 +633,8 @@ pub(crate) fn time_about(button: TimeButton, paused: bool) -> Tip {
 /// The action whose key does what a time button does.
 pub(crate) fn time_key(button: TimeButton) -> Action {
     match button {
-        TimeButton::PausePlay => Action::HomePause,
+        TimeButton::Pause => Action::HomePause,
+        TimeButton::Play => Action::HomeNormal,
         TimeButton::Double => Action::HomeDouble,
         TimeButton::Triple => Action::HomeTriple,
     }

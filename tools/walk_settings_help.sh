@@ -37,7 +37,7 @@ layout() {
     name_x=$((content_left + 80))
     arrow_x=$((content_left + 483))
     keys_box_x=$((content_left + 524))
-    double_x=$((width / 2 + 176))
+    double_x=$((width / 2 + 190))
     # Roll right once the keys have revealed Reset all: the last but one of the whole rows in view.
     case $1 in
         1920x1080) last_row_y=830 ;;

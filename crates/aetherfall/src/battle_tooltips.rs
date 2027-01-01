@@ -118,7 +118,7 @@ fn describe_time_buttons(
 ) {
     let over = game.sim.outcome().is_some();
     for (node, &BattleTimeButton(button)) in &buttons {
-        let about = pen.about(time_about(button, pace.is_paused()));
+        let about = pen.about(time_about(button));
         let words = if over {
             about.with_detail(pen.line(Tip::BattleOver))
         } else {
@@ -539,7 +539,7 @@ mod tests {
     fn a_time_button_names_the_key_that_is_bound() {
         let scratch = Scratch::new("battle-tips-keys");
         let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
-        let pause = button_words(&mut app, TimeButton::PausePlay);
+        let pause = button_words(&mut app, TimeButton::Pause);
         assert_eq!(pause.detail.as_deref(), Some("Key: Space"));
 
         app.world_mut().write_message(Rebind {
@@ -548,7 +548,7 @@ mod tests {
         });
         settle(&mut app);
 
-        let pause = button_words(&mut app, TimeButton::PausePlay);
+        let pause = button_words(&mut app, TimeButton::Pause);
         assert_eq!(pause.detail.as_deref(), Some("Key: P"));
     }
 

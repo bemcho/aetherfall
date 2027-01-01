@@ -1,12 +1,13 @@
-//! Pause/play, 2x and 3x beside the date (owner, 23/12/2026). Play is the normal speed, and a press
-//! on the lit 2x or 3x goes back to it. A press runs the same functions as the speed keys (`input`),
-//! and every look is read from the game each frame.
+//! Pause, play, 2x and 3x beside the date (owner, 23/12/2026 and 02/01/2027). Play is the normal
+//! speed. The one in effect stays pressed in until another is, whatever set it: a press runs the same
+//! functions as the speed keys (`input`), and every look is read from the game each frame.
 
 use af_home::sim::HomeSim;
 use bevy::{
     ecs::system::SystemParam, picking::events::PointerClick, prelude::*, ui::UiSystems,
     ui_widgets::Activate,
 };
+use gt_hud::Notice;
 use gt_settings::SettingsOpen;
 
 pub(super) use crate::time_buttons::TimeButton;
@@ -14,27 +15,29 @@ use crate::{
     AppState,
     pause::MatchPhase,
     time_buttons::{
-        ButtonLight, ButtonRoom, LitButtons, TimeButtonNodes, TimeSigns, UnlitButtons, button_row,
-        light_buttons, row_px, spawn_time_button,
+        BareButtons, ButtonRoom, ButtonStand, ClockMoves, DressedButtons, TimeButtonNodes,
+        TimeSigns, button_row, dress_buttons, row_px, spawn_time_button,
     },
-    ui_feedback::UiFeedbackSystems,
-    ui_theme::UiTheme,
+    ui_feedback::{Skin, UiFeedbackSystems},
+    ui_theme::{UiFont, UiTheme},
+    widgets::{self, MODAL_LAYER},
 };
 
 use super::{
     cards::BenchPanelCard,
     driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
-    hud::{self, ClockButtonRow, ClockButtons, ClockPanel, DateText, HomeHud, HomeNotice},
+    hud::{self, ClockButtonRow, ClockButtons, ClockPanel, DateText, HomeHud},
     input::{PreviousSpeed, ask_for_fast, set_speed, toggle_pause},
     text::{longest_clock_line, speed_label},
 };
 
 /// Every sign of IBM Plex Mono is this part of the font's size wide.
 const MONO_SIGN_WIDTH: f32 = 0.6;
+const ANSWER_GAP_PX: f32 = 6.0;
 pub(super) const FULL_ROW_PX: f32 = row_px(ButtonRoom::Full);
 pub(super) const SLIM_ROW_PX: f32 = row_px(ButtonRoom::Slim);
 
-/// A button that stands after the three, in their row. It takes their height, and the clock panel
+/// A button that stands after the four, in their row. It takes their height, and the clock panel
 /// counts its room.
 #[derive(Component, Default)]
 pub(super) struct BesideTheTimeButtons;
@@ -49,22 +52,10 @@ impl From<ClockButtons> for ButtonRoom {
     }
 }
 
-/// Whether a press can move the clock now, and at what speed it stands.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Clock {
-    Runs(HomeSpeed),
-    Held,
-}
-
-impl Clock {
-    fn lights(self, button: TimeButton) -> bool {
-        self == Self::Runs(button.speed())
-    }
-
-    fn takes(self, button: TimeButton, sim: &HomeSim) -> bool {
-        self != Self::Held && (button != TimeButton::Triple || sim.fast_allowed())
-    }
-}
+/// The line right under the buttons that answers a press which cannot be done. The notice at the
+/// bottom is far from the pointer, and other notices stand around it.
+#[derive(Component)]
+pub(super) struct ClockAnswer;
 
 /// What holds the clock, so that a press cannot move it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,10 +98,11 @@ impl ClockHolds<'_, '_> {
         .find_map(|(holds, hold)| holds.then_some(hold))
     }
 
-    fn clock(&self, game: &HomeGame) -> Clock {
+    fn clock(&self, game: &HomeGame) -> ClockMoves {
         match self.hold(game) {
-            Some(_) => Clock::Held,
-            None => Clock::Runs(game.speed),
+            None => ClockMoves::Now,
+            Some(ClockHold::ClosedMonth) => ClockMoves::NoMore,
+            Some(_) => ClockMoves::Later,
         }
     }
 }
@@ -123,7 +115,7 @@ pub(super) fn add_time_buttons(app: &mut App) {
             Update,
             (
                 add_buttons_beside_the_date,
-                light_time_buttons.before(UiFeedbackSystems::Animate),
+                dress_time_buttons.before(UiFeedbackSystems::Animate),
                 // After the feedback, which dims and restores a label's ink on its own.
                 draw_time_signs.after(UiFeedbackSystems::Animate),
             )
@@ -172,8 +164,36 @@ pub(super) fn add_buttons_beside_the_date(
                 spawned.observe(say_why_fast_is_locked);
             }
         }
+        commands.spawn((ChildOf(row), clock_answer(&theme)));
         commands.entity(panel).insert(ClockButtons::default());
     }
+}
+
+/// Hangs under the row without taking room in it.
+fn clock_answer(theme: &UiTheme) -> impl Bundle {
+    (
+        HomeHud,
+        Node {
+            position_type: PositionType::Absolute,
+            top: percent(100),
+            right: px(0),
+            margin: UiRect::top(px(ANSWER_GAP_PX)),
+            ..default()
+        },
+        GlobalZIndex(MODAL_LAYER + 1),
+        Pickable::IGNORE,
+        children![(
+            HomeHud,
+            ClockAnswer,
+            Notice::default(),
+            Node {
+                padding: widgets::CHIP_PADDING,
+                ..default()
+            },
+            theme.font(UiFont::Body, widgets::TEXT_PX),
+            TextLayout::no_wrap(),
+        )],
+    )
 }
 
 fn press_time_button(
@@ -182,63 +202,68 @@ fn press_time_button(
     mut game: ResMut<HomeGame>,
     mut previous: ResMut<PreviousSpeed>,
     look: Res<HomeLook>,
-    mut notices: Query<&mut Text, With<HomeNotice>>,
+    mut answers: Query<&mut Text, With<ClockAnswer>>,
 ) {
     let Ok(&button) = buttons.get(activate.entity) else {
         return;
     };
     match button {
-        TimeButton::PausePlay => toggle_pause(&mut game, &mut previous),
-        lit if lit.speed() == game.speed => set_speed(&mut game, &mut previous, HomeSpeed::One),
-        TimeButton::Double => set_speed(&mut game, &mut previous, HomeSpeed::Two),
-        TimeButton::Triple => ask_for_fast(&mut game, &mut previous, &look.text, &mut notices),
+        pressed if pressed.speed() == game.speed => {}
+        TimeButton::Pause => toggle_pause(&mut game, &mut previous),
+        TimeButton::Play | TimeButton::Double => {
+            set_speed(&mut game, &mut previous, button.speed());
+        }
+        TimeButton::Triple => ask_for_fast(&mut game, &mut previous, &look.text, &mut answers),
     }
 }
 
-/// A grey button sends no `Activate`, so the click itself tells from which day 3x works.
+/// A locked button sends no `Activate`, so the click itself tells from which day 3x works.
 fn say_why_fast_is_locked(
     _: On<PointerClick>,
     replay: Option<Res<HomeReplay>>,
     mut game: ResMut<HomeGame>,
     mut previous: ResMut<PreviousSpeed>,
     look: Res<HomeLook>,
-    mut notices: Query<&mut Text, With<HomeNotice>>,
+    mut answers: Query<&mut Text, With<ClockAnswer>>,
 ) {
     if replay.is_none() && !game.sim.fast_allowed() {
-        ask_for_fast(&mut game, &mut previous, &look.text, &mut notices);
+        ask_for_fast(&mut game, &mut previous, &look.text, &mut answers);
     }
 }
 
-fn light_time_buttons(
+fn dress_time_buttons(
     game: Res<HomeGame>,
     holds: ClockHolds,
-    mut buttons: UnlitButtons<TimeButton>,
+    mut buttons: BareButtons<TimeButton>,
     mut commands: Commands,
 ) {
     let clock = holds.clock(&game);
-    light_buttons(&mut buttons, &mut commands, |&button| ButtonLight {
-        lit: clock.lights(button),
-        grey: !clock.takes(button, &game.sim),
+    dress_buttons(&mut buttons, &mut commands, |&button| {
+        if button == TimeButton::Triple && !game.sim.fast_allowed() {
+            ButtonStand::Locked
+        } else {
+            ButtonStand::of(button, game.speed, clock)
+        }
     });
 }
 
-fn draw_time_signs(game: Res<HomeGame>, buttons: LitButtons<TimeButton>, mut signs: TimeSigns) {
-    for (entity, &button, &skin, grey) in &buttons {
-        signs.draw(entity, button, game.speed, skin, grey);
+fn draw_time_signs(buttons: DressedButtons<TimeButton>, mut signs: TimeSigns) {
+    for (entity, &button, &skin, disabled) in &buttons {
+        signs.draw(entity, button, skin, disabled);
     }
 }
 
 fn fit_time_buttons(
     panels: Query<&ClockButtons>,
-    buttons: Query<(Entity, &TimeButton)>,
+    buttons: Query<(Entity, &TimeButton, &Skin)>,
     beside: Query<Entity, With<BesideTheTimeButtons>>,
     mut nodes: TimeButtonNodes,
 ) {
     let Ok(&room) = panels.single() else {
         return;
     };
-    for (entity, &button) in &buttons {
-        nodes.fit(entity, button, room.into());
+    for (entity, &button, &skin) in &buttons {
+        nodes.fit(entity, button, skin, room.into());
     }
     for entity in &beside {
         nodes.fit_beside(entity, room.into());
@@ -285,7 +310,7 @@ mod tests {
             },
         },
     };
-    use TimeButton::{Double, PausePlay, Triple};
+    use TimeButton::{Double, Pause, Play, Triple};
 
     const SPEEDS: [HomeSpeed; 4] = [
         HomeSpeed::Paused,
@@ -400,14 +425,22 @@ mod tests {
         release(app, screen);
     }
 
-    fn lit(app: &mut App) -> Vec<TimeButton> {
+    fn with_look(app: &mut App, look: ButtonLook) -> Vec<TimeButton> {
         TimeButton::ALL
             .into_iter()
             .filter(|&kind| {
                 let button = entity_of(app, kind);
-                *app.world().get::<Skin>(button).unwrap() == Skin::Button(ButtonLook::Brass)
+                *app.world().get::<Skin>(button).unwrap() == Skin::Button(look)
             })
             .collect()
+    }
+
+    fn in_effect(app: &mut App) -> Vec<TimeButton> {
+        with_look(app, ButtonLook::BrassIn)
+    }
+
+    fn going_on(app: &mut App) -> Vec<TimeButton> {
+        with_look(app, ButtonLook::BrassInDimmed)
     }
 
     fn grey(app: &mut App) -> Vec<TimeButton> {
@@ -438,10 +471,10 @@ mod tests {
             .collect()
     }
 
-    fn clear_the_notice(app: &mut App) {
+    fn clear_the_answer(app: &mut App) {
         let world = app.world_mut();
         for mut notice in world
-            .query_filtered::<&mut Text, With<HomeNotice>>()
+            .query_filtered::<&mut Text, With<ClockAnswer>>()
             .iter_mut(world)
         {
             notice.0.clear();
@@ -463,26 +496,22 @@ mod tests {
         let (mut app, screen) = live_table(&scratch);
         stand(&mut app, unlocked_month(), HomeSpeed::Paused);
         for start in SPEEDS {
-            // A press on the lit button goes back to normal, which is another key's work.
-            let key_of = |button: TimeButton, key: KeyCode| {
-                if start == button.speed() {
-                    KeyCode::Digit0
-                } else {
-                    key
-                }
-            };
             for (kind, code) in [
-                (PausePlay, KeyCode::Space),
-                (Double, key_of(Double, KeyCode::Minus)),
-                (Triple, key_of(Triple, KeyCode::Equal)),
+                (Pause, KeyCode::Space),
+                (Play, KeyCode::Digit0),
+                (Double, KeyCode::Minus),
+                (Triple, KeyCode::Equal),
             ] {
+                if kind.speed() == start {
+                    continue;
+                }
                 set_the_speed(&mut app, start);
                 let by_key = logged_by(&scratch, || tap(&mut app, code));
-                let (keyed, lit_by_key) = (speed(&app), lit(&mut app));
+                let (keyed, lit_by_key) = (speed(&app), in_effect(&mut app));
                 set_the_speed(&mut app, start);
                 let by_click = logged_by(&scratch, || click(&mut app, screen, kind));
                 assert_eq!(speed(&app), keyed, "{kind:?} at {start:?}");
-                assert_eq!(lit(&mut app), lit_by_key, "{kind:?} at {start:?}");
+                assert_eq!(in_effect(&mut app), lit_by_key, "{kind:?} at {start:?}");
                 assert_eq!(speed_lines(&by_click), speed_lines(&by_key));
                 assert_eq!(speed_lines(&by_key).len(), 1, "{by_key}");
             }
@@ -490,25 +519,18 @@ mod tests {
     }
 
     #[test]
-    fn a_fast_button_sets_its_speed_and_a_second_press_goes_back_to_normal() {
-        let scratch = Scratch::new("time-buttons-back-to-normal");
+    fn a_button_sets_its_speed_and_a_second_press_changes_nothing() {
+        let scratch = Scratch::new("time-buttons-second-press");
         let (mut app, screen) = live_table(&scratch);
         stand(&mut app, unlocked_month(), HomeSpeed::One);
-        for (kind, wanted) in [
-            (Double, HomeSpeed::Two),
-            (Double, HomeSpeed::One),
-            (Triple, HomeSpeed::Three),
-            (Triple, HomeSpeed::One),
-            (Double, HomeSpeed::Two),
-            (Triple, HomeSpeed::Three),
-            (Double, HomeSpeed::Two),
-            (PausePlay, HomeSpeed::Paused),
-            (PausePlay, HomeSpeed::Two),
-            (PausePlay, HomeSpeed::Paused),
-            (Triple, HomeSpeed::Three),
-        ] {
+        for kind in [Double, Triple, Pause, Play, Triple, Double, Pause] {
             click(&mut app, screen, kind);
-            assert_eq!(speed(&app), wanted, "after {kind:?}");
+            assert_eq!(speed(&app), kind.speed());
+            assert_eq!(in_effect(&mut app), [kind]);
+            let again = logged_by(&scratch, || click(&mut app, screen, kind));
+            assert_eq!(speed(&app), kind.speed(), "again {kind:?}");
+            assert_eq!(in_effect(&mut app), [kind]);
+            assert!(speed_lines(&again).is_empty(), "{again}");
         }
     }
 
@@ -522,53 +544,56 @@ mod tests {
         stand(&mut app, sim, HomeSpeed::Paused);
         let log = logged_by(&scratch, || click(&mut app, screen, Double));
         assert_eq!(speed(&app), HomeSpeed::Two);
-        assert_eq!(lit(&mut app), [Double]);
+        assert_eq!(in_effect(&mut app), [Double]);
         assert_eq!(speed_lines(&log), ["Home speed: 2x"]);
     }
 
     #[test]
-    fn play_returns_to_the_speed_before_the_pause_by_click_and_key_in_turn() {
+    fn space_goes_on_at_the_speed_before_the_pause_and_play_at_the_normal_one() {
         let scratch = Scratch::new("time-buttons-in-turn");
         let (mut app, screen) = live_table(&scratch);
         stand(&mut app, unlocked_month(), HomeSpeed::One);
         click(&mut app, screen, Triple);
-        assert_eq!(speed(&app), HomeSpeed::Three);
         tap(&mut app, KeyCode::Space);
         assert_eq!(speed(&app), HomeSpeed::Paused);
-        click(&mut app, screen, PausePlay);
-        assert_eq!(speed(&app), HomeSpeed::Three);
-        click(&mut app, screen, PausePlay);
         tap(&mut app, KeyCode::Space);
         assert_eq!(speed(&app), HomeSpeed::Three);
-        tap(&mut app, KeyCode::Digit0);
-        click(&mut app, screen, PausePlay);
+        click(&mut app, screen, Pause);
+        click(&mut app, screen, Pause);
         tap(&mut app, KeyCode::Space);
+        assert_eq!(speed(&app), HomeSpeed::Three);
+        click(&mut app, screen, Pause);
+        click(&mut app, screen, Play);
         assert_eq!(speed(&app), HomeSpeed::One);
     }
 
     #[test]
-    fn the_lit_button_and_the_pause_sign_follow_the_speed_whoever_set_it() {
+    fn exactly_the_button_of_the_speed_is_in_effect_whoever_set_it() {
         let scratch = Scratch::new("time-buttons-follow");
         let (mut app, _) = live_table(&scratch);
         stand(&mut app, unlocked_month(), HomeSpeed::Paused);
-        for (speed, buttons, sign) in [
-            (HomeSpeed::Paused, &[PausePlay][..], StrokeIcon::Play),
-            (HomeSpeed::One, &[], StrokeIcon::Pause),
-            (HomeSpeed::Two, &[Double], StrokeIcon::Pause),
-            (HomeSpeed::Three, &[Triple], StrokeIcon::Pause),
-        ] {
-            set_the_speed(&mut app, speed);
-            assert_eq!(lit(&mut app), buttons);
-            assert_eq!(sign_of(&mut app, PausePlay), sign.path());
+        for kind in TimeButton::ALL {
+            set_the_speed(&mut app, kind.speed());
+            assert_eq!(in_effect(&mut app), [kind]);
+            assert!(going_on(&mut app).is_empty());
+            for (kind, sign) in [
+                (Pause, StrokeIcon::Pause),
+                (Play, StrokeIcon::Play),
+                (Double, StrokeIcon::Fast),
+                (Triple, StrokeIcon::Fastest),
+            ] {
+                assert_eq!(sign_of(&mut app, kind), sign.path());
+            }
         }
     }
 
     #[test]
-    fn two_and_three_times_carry_their_numbers_and_play_carries_none() {
+    fn two_and_three_times_carry_their_numbers_and_the_others_none() {
         let scratch = Scratch::new("time-buttons-numbers");
         let (mut app, _) = live_table(&scratch);
         for (kind, words) in [
-            (PausePlay, None),
+            (Pause, None),
+            (Play, None),
             (Double, Some("2x")),
             (Triple, Some("3x")),
         ] {
@@ -628,7 +653,7 @@ mod tests {
         run_until(&mut app, |game| game.speed == HomeSpeed::Paused);
         let ledger = app.world().resource::<HomeGame>().sim.ledger();
         assert!(ledger.prompts.contains(&Prompt::Tender));
-        assert_eq!(lit(&mut app), [PausePlay]);
+        assert_eq!(in_effect(&mut app), [Pause]);
         assert_eq!(grey(&mut app), [Triple], "only 3x waits for its day");
     }
 
@@ -644,7 +669,7 @@ mod tests {
         });
         settle(&mut app);
         assert_eq!(speed(&app), HomeSpeed::Paused);
-        assert_eq!(lit(&mut app), [PausePlay]);
+        assert_eq!(in_effect(&mut app), [Pause]);
         assert_eq!(grey(&mut app), [Triple]);
     }
 
@@ -660,7 +685,7 @@ mod tests {
         tap(&mut app, KeyCode::F9);
         until_state(&mut app, AppState::Home);
         settle(&mut app);
-        assert_eq!(lit(&mut app), [Triple]);
+        assert_eq!(in_effect(&mut app), [Triple]);
     }
 
     fn until_state(app: &mut App, wanted: AppState) {
@@ -674,18 +699,28 @@ mod tests {
     }
 
     #[test]
-    fn three_times_is_grey_before_its_day_and_says_from_when_by_click_and_key() {
+    fn a_locked_three_times_lies_flat_under_a_lock_and_says_from_when_by_click_and_key() {
         let scratch = Scratch::new("time-buttons-locked");
         let (mut app, screen) = live_table(&scratch);
         stand(&mut app, day_8(), HomeSpeed::Paused);
         assert_eq!(grey(&mut app), [Triple]);
+        assert_eq!(with_look(&mut app, ButtonLook::Flat), [Triple]);
+        assert_eq!(sign_of(&mut app, Triple), StrokeIcon::Lock.path());
         let by_click = logged_by(&scratch, || click(&mut app, screen, Triple));
         assert_eq!(speed(&app), HomeSpeed::Paused);
-        assert_eq!(texts::<HomeNotice>(&mut app), [LOCKED_NOTICE]);
-        clear_the_notice(&mut app);
+        assert_eq!(texts::<ClockAnswer>(&mut app), [LOCKED_NOTICE]);
+        assert_eq!(speed_lines(&by_click).len(), 1);
+        let button = entity_of(&mut app, Triple);
+        let (button, answer) = (
+            rect_on_screen(&app, button),
+            rects::<ClockAnswer>(&mut app)[0],
+        );
+        assert!(answer.min.y >= button.max.y && answer.min.y < button.max.y + 20.);
+        assert!(answer.min.x <= button.min.x && button.max.x <= answer.max.x + 1.);
+        clear_the_answer(&mut app);
         let by_key = logged_by(&scratch, || tap(&mut app, KeyCode::Equal));
         assert_eq!(speed(&app), HomeSpeed::Paused);
-        assert_eq!(texts::<HomeNotice>(&mut app), [LOCKED_NOTICE]);
+        assert_eq!(texts::<ClockAnswer>(&mut app), [LOCKED_NOTICE]);
         assert_eq!(
             speed_lines(&by_click),
             ["Home speed: 3x is locked until day 16"]
@@ -704,7 +739,7 @@ mod tests {
         assert!(grey(&mut app).is_empty());
         click(&mut app, screen, Triple);
         assert_eq!(speed(&app), HomeSpeed::Three);
-        assert_eq!(lit(&mut app), [Triple]);
+        assert_eq!(in_effect(&mut app), [Triple]);
     }
 
     #[test]
@@ -721,7 +756,7 @@ mod tests {
             )
         };
         let before = month(&app);
-        for kind in [Double, PausePlay, PausePlay, Triple] {
+        for kind in [Double, Pause, Play, Triple] {
             click(&mut app, screen, kind);
         }
         assert_eq!(month(&app), before);
@@ -735,10 +770,11 @@ mod tests {
             game.sim.ledger().prompts.contains(&Prompt::StartCard)
         });
         assert_eq!(grey(&mut app), TimeButton::ALL);
-        assert!(lit(&mut app).is_empty());
+        assert!(in_effect(&mut app).is_empty());
+        assert_eq!(going_on(&mut app), [Pause]);
         let before = speed(&app);
         click(&mut app, screen, Double);
-        click(&mut app, screen, PausePlay);
+        click(&mut app, screen, Play);
         assert_eq!(speed(&app), before);
     }
 
@@ -748,25 +784,28 @@ mod tests {
         let (mut app, _) = live_table(&scratch);
         stand(&mut app, staged_save("say_people_win"), HomeSpeed::One);
         assert_eq!(grey(&mut app), TimeButton::ALL);
-        assert!(lit(&mut app).is_empty());
+        assert!(in_effect(&mut app).is_empty());
+        assert_eq!(going_on(&mut app), [Play]);
         let mut closed = staged_save("free_use_d46");
         act(&mut closed, HomeAction::CloseMonth);
         assert!(closed.ledger().closed);
         stand(&mut app, closed, HomeSpeed::One);
         assert_eq!(grey(&mut app), TimeButton::ALL);
+        assert!(going_on(&mut app).is_empty(), "nothing goes on");
     }
 
     #[test]
     fn the_pause_menu_settings_and_a_replay_grey_every_button() {
         let scratch = Scratch::new("time-buttons-holds");
         let (mut app, _) = live_table(&scratch);
-        stand(&mut app, unlocked_month(), HomeSpeed::One);
+        stand(&mut app, unlocked_month(), HomeSpeed::Two);
 
         app.world_mut()
             .resource_mut::<NextState<MatchPhase>>()
             .set(MatchPhase::PauseMenu);
         settle(&mut app);
         assert_eq!(grey(&mut app), TimeButton::ALL);
+        assert_eq!(going_on(&mut app), [Double]);
         app.world_mut()
             .resource_mut::<NextState<MatchPhase>>()
             .set(MatchPhase::Running);
@@ -790,13 +829,13 @@ mod tests {
         app.update();
         let buttons = TimeButton::ALL.map(|kind| entity_of(&mut app, kind));
         let all_shown = |app: &App| buttons.map(|button| shown(app, button));
-        assert_eq!(all_shown(&app), [true; 3]);
+        assert_eq!(all_shown(&app), [true; 4]);
         tap(&mut app, KeyCode::F1);
-        assert_eq!(all_shown(&app), [false; 3]);
+        assert_eq!(all_shown(&app), [false; 4]);
         tap(&mut app, KeyCode::F1);
-        assert_eq!(all_shown(&app), [true; 3]);
+        assert_eq!(all_shown(&app), [true; 4]);
         tap(&mut app, KeyCode::F3);
-        assert_eq!(all_shown(&app), [false; 3]);
+        assert_eq!(all_shown(&app), [false; 4]);
     }
 
     fn rects<C: Component>(app: &mut App) -> Vec<Rect> {
@@ -818,11 +857,11 @@ mod tests {
         let scratch = Scratch::new("time-buttons-still");
         let (mut app, screen) = live_table(&scratch);
         stand(&mut app, day_8(), HomeSpeed::One);
-        let button = entity_of(&mut app, PausePlay);
+        let button = entity_of(&mut app, Double);
         let rect = rect_on_screen(&app, button);
         let middle = rect.center().y;
         for at in [rect.min.x + 3., rect.max.x - 3.].map(|x| Vec2::new(x, middle)) {
-            for wanted in [HomeSpeed::Paused, HomeSpeed::One] {
+            for wanted in [HomeSpeed::Two; 2] {
                 press_at(&mut app, screen, at);
                 release(&mut app, screen);
                 settle(&mut app);

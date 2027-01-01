@@ -41,6 +41,7 @@ use super::{
     pick::{HomeSelection, Solid, TableSolids, is_click},
     scene::{DrawnCase, PlaceLabel, show_armed_plots, show_selected_halls},
     text::HomeText,
+    time_buttons::ClockAnswer,
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
     watch::WatchView,
@@ -479,7 +480,7 @@ fn read_home_keys(
     mut game: ResMut<HomeGame>,
     mut previous: ResMut<PreviousSpeed>,
     look: Res<HomeLook>,
-    mut notices: Query<&mut Text, With<hud::HomeNotice>>,
+    mut answers: Query<&mut Text, With<ClockAnswer>>,
 ) {
     if actions.just_pressed(Action::Pause) {
         return;
@@ -491,17 +492,17 @@ fn read_home_keys(
     } else if actions.just_pressed(Action::HomeDouble) {
         set_speed(&mut game, &mut previous, HomeSpeed::Two);
     } else if actions.just_pressed(Action::HomeTriple) {
-        ask_for_fast(&mut game, &mut previous, &look.text, &mut notices);
+        ask_for_fast(&mut game, &mut previous, &look.text, &mut answers);
     }
 }
 
-/// 3x once the Month has unlocked it. Before that nothing changes, and the log and the notice say
-/// from which day it works.
+/// 3x once the Month has unlocked it. Before that nothing changes, and the log and the line under
+/// the time buttons say from which day it works.
 pub(super) fn ask_for_fast(
     game: &mut HomeGame,
     previous: &mut PreviousSpeed,
     text: &HomeText,
-    notices: &mut Query<&mut Text, With<hud::HomeNotice>>,
+    answers: &mut Query<&mut Text, With<ClockAnswer>>,
 ) {
     let Some(line) = fast_speed_lock_line(&game.sim) else {
         set_speed(game, previous, HomeSpeed::Three);
@@ -510,7 +511,9 @@ pub(super) fn ask_for_fast(
     info!("{line}");
     let from = words_of_day(game.sim.data().clock.fast_from_day, &game.sim, text);
     let words = text.line("clock.fast_locked").replace("{date}", &from);
-    hud::show_in_notice(notices, &words);
+    for mut answer in answers {
+        answer.0.clone_from(&words);
+    }
 }
 
 pub(super) fn fast_speed_lock_line(sim: &HomeSim) -> Option<String> {

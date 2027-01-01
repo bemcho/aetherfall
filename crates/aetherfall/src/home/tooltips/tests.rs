@@ -366,7 +366,7 @@ fn a_held_clock_says_what_holds_it() {
     settle(&mut app);
 
     assert_eq!(
-        detail_of(&mut app, TimeButton::PausePlay).as_deref(),
+        detail_of(&mut app, TimeButton::Pause).as_deref(),
         Some("Answer the open card first.")
     );
 }
@@ -396,7 +396,7 @@ fn a_key_bound_anew_shows_in_the_box() {
     settle(&mut app);
 
     assert_eq!(
-        detail_of(&mut app, TimeButton::PausePlay).as_deref(),
+        detail_of(&mut app, TimeButton::Pause).as_deref(),
         Some("Key: P")
     );
 }

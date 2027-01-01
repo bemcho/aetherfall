@@ -426,13 +426,7 @@ pub(crate) fn button_with_look<M: Component>(
         padding: CONTROL_LABEL_PADDING,
         ..default()
     };
-    let words = label(
-        theme,
-        text,
-        ACTION_TEXT_PX,
-        UiFont::BodyMedium,
-        ink_on(look),
-    );
+    let words = label(theme, text, ACTION_TEXT_PX, UiFont::BodyMedium, look.ink());
     raised_button(marker, look, face, words)
 }
 
@@ -455,7 +449,7 @@ pub(crate) fn alert_button<M: Component>(theme: &UiTheme, text: &str, marker: M)
             text,
             ACTION_TEXT_PX,
             UiFont::BodyMedium,
-            ink_on(ButtonLook::Brass),
+            ButtonLook::Brass.ink(),
         ),
     );
     raised_button(marker, ButtonLook::Brass, face, words)
@@ -533,13 +527,6 @@ pub(crate) fn icon_button<M: Component>(marker: M, side_px: f32, icon: impl Bund
     raised_button(marker, ButtonLook::Slate, face, icon)
 }
 
-fn ink_on(look: ButtonLook) -> Color {
-    match look {
-        ButtonLook::Brass => UiTheme::ON_ACCENT,
-        ButtonLook::Slate => UiTheme::PRIMARY_TEXT,
-    }
-}
-
 /// The stationary hit target of every button, around the raised face that moves with its state.
 fn raised_button<M: Component>(
     marker: M,
@@ -548,8 +535,8 @@ fn raised_button<M: Component>(
     contents: impl Bundle,
 ) -> impl Bundle {
     let fill = match look {
-        ButtonLook::Brass => UiTheme::ACCENT,
-        ButtonLook::Slate => UiTheme::PANEL_BG,
+        ButtonLook::Brass | ButtonLook::BrassIn => UiTheme::ACCENT,
+        ButtonLook::Slate | ButtonLook::BrassInDimmed | ButtonLook::Flat => UiTheme::PANEL_BG,
     };
     let mut face = Node {
         justify_content: JustifyContent::Center,
