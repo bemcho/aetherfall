@@ -10,8 +10,8 @@ const DEEPEST_M: f32 = 0.035;
 /// Enough of the skin to find the worst pictures, which are then measured whole.
 const SAMPLED: usize = 8_000;
 const WORST_PICTURES: usize = 6;
-/// Right at it, as a walk into it ends, and an arm's width away.
-const STANDS_BESIDE_M: [f32; 2] = [0.31, 0.45];
+/// At 0.31 m, where a walk into it ends, the arm of who only stands there is 3 cm in the stone already.
+const STANDS_BESIDE_M: [f32; 2] = [0.35, 0.45];
 
 /// Where the skin goes deepest into the stone on one crossing.
 struct Deepest {
