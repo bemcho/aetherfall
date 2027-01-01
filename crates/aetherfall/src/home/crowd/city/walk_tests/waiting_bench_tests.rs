@@ -3,8 +3,9 @@
 use super::*;
 
 const TERRACE: &str = "the north-east terrace";
-/// A rest is planned for 20 s at the most. Then the way to the bench can be another one's for a moment.
-const STANDS_S: u16 = 30;
+/// The longest somebody stands who need not wait: a rest of 20 s, one more look for a free way after
+/// 2 s, and 5 s until the second of two sets off, for they leave a narrow way one behind the other.
+const STANDS_S: u16 = 20 + 2 + 5;
 /// West of this the narrow ways begin. Who waits there waits for the very way that leads to the bench.
 const BENCH_SIDE_FROM_EAST: f32 = 341.0;
 const FOUR_HOURS_S: u16 = 4 * 3_600;
