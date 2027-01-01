@@ -8,13 +8,13 @@
 //! The rider is the player: no way of the city's people leads through the car. For the others the doors
 //! open and wait, but they do not call the car away and do not hold a rider back.
 
+use super::super::sliding_doors::{Doors, LINGERS_S, smooth};
+
 /// The approved motion of the lift, 9.5 s from doors to doors.
 const DOORS_S: f32 = 0.75;
 pub(super) const RIDE_S: f32 = 8.;
 /// So long somebody stands in the car before its doors shut.
 const BOARDS_S: f32 = 1.5;
-/// So long doors stay open once nobody is near them.
-const LINGERS_S: f32 = 2.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Landing {
@@ -44,74 +44,6 @@ pub(super) struct Seen {
     pub(super) waits_at: Option<Landing>,
     /// Some of the rider is in the car.
     pub(super) in_car: bool,
-}
-
-fn smooth(share: f32) -> f32 {
-    share * share * (3. - 2. * share)
-}
-
-/// Leaves that slide aside.
-#[derive(Clone, Copy, Debug)]
-struct Doors {
-    /// 0 shut, 1 open.
-    slid: f32,
-    takes_s: f32,
-}
-
-impl Doors {
-    fn shut(takes_s: f32) -> Self {
-        Self { slid: 0., takes_s }
-    }
-
-    fn open_for(&mut self, seconds: f32) {
-        self.slid = (self.slid + seconds / self.takes_s).min(1.);
-    }
-
-    fn shut_for(&mut self, seconds: f32) {
-        self.slid = (self.slid - seconds / self.takes_s).max(0.);
-    }
-
-    fn are_shut(self) -> bool {
-        self.slid == 0.
-    }
-
-    /// The share of their way that the leaves have gone. They start and stop softly.
-    fn share(self) -> f32 {
-        smooth(self.slid)
-    }
-}
-
-/// Doors that open for whoever comes near and shut behind them.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct DoorsForPassers {
-    doors: Doors,
-    alone_s: f32,
-}
-
-impl DoorsForPassers {
-    pub(super) fn shut(takes_s: f32) -> Self {
-        Self {
-            doors: Doors::shut(takes_s),
-            alone_s: LINGERS_S,
-        }
-    }
-
-    pub(super) fn step(&mut self, somebody_is_near: bool, seconds: f32) {
-        self.alone_s = if somebody_is_near {
-            0.
-        } else {
-            self.alone_s + seconds
-        };
-        if self.alone_s < LINGERS_S {
-            self.doors.open_for(seconds);
-        } else {
-            self.doors.shut_for(seconds);
-        }
-    }
-
-    pub(super) fn share(self) -> f32 {
-        self.doors.share()
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -410,17 +342,5 @@ mod tests {
             let wanted = smooth(3. / RIDE_S);
             assert!((lift.share_down() - wanted).abs() < 1e-4, "{hz}: {lift:?}");
         }
-    }
-
-    #[test]
-    fn doors_for_passers_wait_a_moment_before_they_shut() {
-        let mut doors = DoorsForPassers::shut(1.);
-        doors.step(false, 5.);
-        assert_eq!(doors.share(), 0.);
-        doors.step(true, 1.);
-        doors.step(false, 1.);
-        assert_eq!(doors.share(), 1.);
-        doors.step(false, 1.);
-        assert_eq!(doors.share(), 0.);
     }
 }

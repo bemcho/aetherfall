@@ -36,7 +36,8 @@ SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153,
                      "release-2c4e6706-r23": 313,
                      "release-2c4e6706-r24": 313,
                      "release-2c4e6706-r25": 313,
-                     "release-2c4e6706-r26": 313}
+                     "release-2c4e6706-r26": 313,
+                     "release-2c4e6706-r27": 313}
 # The two modules that carry marks, with the materials they have without marks (R6).
 UNMARKED_MODELS = {ISLAND: ["Warm paving", "Sunwarmed rift"], SLOPES: ["Warm paving"]}
 RELEASES = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "aetherfall"

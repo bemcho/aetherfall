@@ -18,7 +18,7 @@ import bake_walk_tiles as baker
 from test_walk_gardens import planted
 from test_cut_weigh_house_rooms import solid, walking_model
 from test_walk_water import deep_points, slab
-from walk_water import BODY_HEIGHT
+from walk_water import BODY_HEIGHT, FOOTING_HEIGHT
 
 STONE, WATER = "Houses | Stone", "Pond | Still water"
 NO_FLOW = np.zeros((1, 3, 3), "<f4")
@@ -144,6 +144,11 @@ class Tiles(unittest.TestCase):
                 city = build_city(Path(folder), (STONE, bed), flow=water, flow_material=name)
                 flowing = baker.bake(city, Path(folder) / "tiles")
             self.assertEqual(flowing["rim_triangles"], still["rim_triangles"])
+
+    def test_the_cells_hold_the_footing_of_a_way_over_the_water(self):
+        index = self.bake((STONE, slab(-40, -10, 250, 280, -5)), (WATER, slab(-40, -10, 250, 280, -0.25)))
+        height = self.cell(index, -1, 8)[:, :, 1]
+        self.assertTrue(np.isclose(height, FOOTING_HEIGHT, atol=0.01).all(1).any())
 
     def test_the_deep_water_stands_beside_the_cells_and_can_be_added_later(self):
         index = self.bake((STONE, slab(-40, 40, 0, 40, 0)), (WATER, slab(-10, 10, 10, 20, 3)),
