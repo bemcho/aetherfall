@@ -84,7 +84,7 @@ pub(super) struct MonthView {
 
 impl MonthView {
     /// The day whose words stand over the axis.
-    fn told_day(&self) -> Option<Day> {
+    pub(super) fn told_day(&self) -> Option<Day> {
         self.pointed.or(self.chosen)
     }
 

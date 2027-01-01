@@ -1008,7 +1008,7 @@ impl WindowPlaces {
     }
 }
 
-/// Stands before every window that is open when it opens.
+/// Stands before every window that is open when it opens, and again when this is inserted anew.
 #[derive(Component, Default)]
 #[require(GlobalZIndex = GlobalZIndex(FRONT_LAYER))]
 pub(crate) struct OpensInFront;
@@ -1016,7 +1016,7 @@ pub(crate) struct OpensInFront;
 /// A window that opened keeps its own layer, which a modal has over the others.
 fn bring_windows_to_the_front(
     mut places: ResMut<WindowPlaces>,
-    opened: Query<Entity, Added<OpensInFront>>,
+    opened: Query<Entity, Changed<OpensInFront>>,
     windows: Query<(Entity, &Draggable)>,
     mut commands: Commands,
 ) {

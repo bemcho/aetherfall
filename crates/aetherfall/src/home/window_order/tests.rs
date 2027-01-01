@@ -1,17 +1,23 @@
 //! Windows over one another in the live game as it is launched, with their real keys and drags.
 
-use af_home::{sim::HomeSim, time::dusk_of};
-use bevy::{prelude::*, ui::ComputedStackIndex};
+use af_home::{
+    sim::HomeSim,
+    time::{Day, dusk_of},
+};
+use bevy::{
+    prelude::*,
+    ui::{ComputedStackIndex, InteractionDisabled},
+};
 
 use crate::{
     home::{
         cards::{BenchPanelCard, OpenBenchPanel, card_homes::staged_at},
         driver::{HomeGame, HomeSpeed},
-        month_window::{MONTH_WINDOW, OpenTheMonth},
+        month_window::{MONTH_WINDOW, MonthView, OpenTheMonth},
         table_fixture::{settle, stand, table},
         text::Pick,
         tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
-        trial_card::{TrialCard, trial_homes::trial_sim},
+        trial_card::{ConfirmTrial, ShowTheTrial, TrialCard, trial_homes::trial_sim},
         ui_toggle::{
             OpenInFull,
             fixtures::{hide, press_the_chip_of},
@@ -77,6 +83,24 @@ fn stands_before(app: &mut App, upper: &str, lower: &str) -> bool {
     is_drawn_over(app, upper, lower)
 }
 
+fn told_day(app: &App) -> Option<Day> {
+    app.world().resource::<MonthView>().told_day()
+}
+
+fn the_trial_card(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    let mut cards = world.query_filtered::<Entity, With<TrialCard>>();
+    cards.single(world).expect("the Trial card")
+}
+
+/// Confirm waits for a pick.
+fn a_manner_is_picked(app: &mut App) -> bool {
+    let world = app.world_mut();
+    let mut waiting =
+        world.query_filtered::<(), (With<ConfirmTrial>, Without<InteractionDisabled>)>();
+    waiting.iter(world).next().is_some()
+}
+
 /// Whether Enter gave the order of the Bench card, which then closes.
 fn enter_assigns_the_benches(app: &mut App) -> bool {
     press(app, KeyCode::Enter);
@@ -111,12 +135,41 @@ fn m_opens_the_month_before_a_card_that_is_no_window_to_drag() {
     press(&mut app, KeyCode::KeyM);
 
     let month = window_named(&mut app, MONTH);
-    let world = app.world_mut();
-    let card = world
-        .query_filtered::<Entity, With<TrialCard>>()
-        .single(world)
-        .unwrap();
+    let card = the_trial_card(&mut app);
     assert!(is_drawn_over(&app, month, card));
+}
+
+/// Nobody can drag the card out from under the window, so asking for it has to bring it forward.
+#[test]
+fn asking_for_the_trial_card_under_the_month_brings_it_to_the_front() {
+    let scratch = Scratch::new("order-trial-again");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, trial_sim());
+    press(&mut app, KeyCode::KeyM);
+
+    app.world_mut().trigger(ShowTheTrial);
+    settle(&mut app);
+
+    let month = window_named(&mut app, MONTH);
+    let card = the_trial_card(&mut app);
+    assert!(is_drawn_over(&app, card, month));
+}
+
+#[test]
+fn the_arrows_choose_a_day_and_no_manner_on_the_trial_card_under_the_month() {
+    let scratch = Scratch::new("order-arrows");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, trial_sim());
+    press(&mut app, KeyCode::KeyM);
+    let day_before = told_day(&app);
+
+    press(&mut app, KeyCode::ArrowRight);
+    assert_ne!(told_day(&app), day_before);
+    assert!(!a_manner_is_picked(&mut app));
+
+    press(&mut app, KeyCode::KeyM);
+    press(&mut app, KeyCode::ArrowRight);
+    assert!(a_manner_is_picked(&mut app));
 }
 
 #[test]
@@ -177,6 +230,22 @@ fn enter_gives_no_order_on_a_card_under_the_tree_wall_and_works_once_it_is_close
     app.world_mut().resource_mut::<TreeWallOpen>().0 = false;
     settle(&mut app);
     assert!(enter_assigns_the_benches(&mut app));
+}
+
+#[test]
+fn escape_closes_the_tree_wall_before_the_card_under_it() {
+    let scratch = Scratch::new("order-escape-tree-wall");
+    let (mut app, _) = at_an_open_bench_card(&scratch);
+    app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+    app.world_mut().trigger(OpenInFull(TREE_WALL_WINDOW));
+    settle(&mut app);
+
+    press(&mut app, KeyCode::Escape);
+    assert!(!is_open(&mut app, TREE_WALL_WINDOW.0) && is_open(&mut app, BENCH_CARD));
+    assert!(!app.world().resource::<TreeWallOpen>().0);
+
+    press(&mut app, KeyCode::Escape);
+    assert!(!is_open(&mut app, BENCH_CARD));
 }
 
 /// The board cannot be closed, so it must not take Enter for good.

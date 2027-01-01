@@ -100,6 +100,7 @@ use super::{
     window_order::WindowOrder,
 };
 use crate::{
+    camera::a_card_picks_with_the_arrows,
     driver::LookAt,
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
@@ -346,7 +347,7 @@ pub fn add_cards(app: &mut App) {
             Update,
             (
                 press_the_default_button_on_enter,
-                move_the_quiet_pick_with_the_arrows,
+                move_the_quiet_pick_with_the_arrows.run_if(a_card_picks_with_the_arrows),
             )
                 .in_set(HomeSystems::Input)
                 .run_if(keys_on_world())
@@ -2802,14 +2803,22 @@ fn show_the_free_use_panel(
     let wanted = (free_use_open(&game.sim) && !later.0 && !covered)
         .then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)))
         .filter(|rows| !rows.0.is_empty());
-    if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
+    let shown = shown.iter().next();
+    if shown.map(|(_, rows)| rows) == wanted.as_ref() {
         return;
     }
-    for (panel, _) in &shown {
-        commands.entity(panel).despawn();
-    }
-    if let Some(rows) = wanted {
-        spawn_free_use_panel(&mut commands, &theme, &look.text, rows);
+    match (shown, wanted) {
+        (Some((panel, _)), Some(rows)) => {
+            // New words are no new opening: the panel keeps its place among the windows.
+            commands.entity(panel).despawn_children();
+            write_free_use_panel(&mut commands, panel, &theme, &look.text, rows);
+        }
+        (Some((panel, _)), None) => commands.entity(panel).despawn(),
+        (None, Some(rows)) => {
+            let panel = spawn_free_use_panel(&mut commands);
+            write_free_use_panel(&mut commands, panel, &theme, &look.text, rows);
+        }
+        (None, None) => {}
     }
 }
 
@@ -2863,20 +2872,24 @@ fn put_the_free_use_panel_aside(_activate: On<Activate>, mut later: ResMut<FreeU
 }
 
 /// The title, one row per button, then the note beside "Later", the default.
-fn spawn_free_use_panel(
-    commands: &mut Commands,
-    theme: &UiTheme,
-    text: &HomeText,
-    rows: FreeUseRows,
-) {
-    let card = spawn_raised_card(
+fn spawn_free_use_panel(commands: &mut Commands) -> Entity {
+    spawn_raised_card(
         commands,
         FREE_USE_PANEL_WIDTH_PX,
         FirstLine::TITLE,
         (FreeUsePanel, FREE_USE_WINDOW, HoldsTheClock),
         CardSurface::Panel,
         percent(96),
-    );
+    )
+}
+
+fn write_free_use_panel(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    text: &HomeText,
+    rows: FreeUseRows,
+) {
     commands.spawn((
         ChildOf(card),
         WindowHeader,
@@ -4317,7 +4330,9 @@ mod tests {
                             assert_eq!(rows.len(), 2);
                             rows.truncate(count_rows);
                             let rows = FreeUseRows(rows);
-                            spawn_free_use_panel(&mut commands, &theme, &look.text, rows.clone());
+                            let panel = spawn_free_use_panel(&mut commands);
+                            let text = &look.text;
+                            write_free_use_panel(&mut commands, panel, &theme, text, rows.clone());
                             spawn_close_dialog(&mut commands, &theme, &look.text, rows);
                             spawn_gate_card(&mut commands, &theme, &look.text);
                         },
@@ -5315,6 +5330,21 @@ mod tests {
 
     fn ids(buttons: &[(Entity, String)]) -> Vec<&str> {
         buttons.iter().map(|(_, id)| id.as_str()).collect()
+    }
+
+    /// As a new window it would jump before one that the player opened over it.
+    #[test]
+    fn a_free_use_panel_with_new_rows_stays_the_same_window() {
+        let mut app = free_use_app(free_use_sim());
+        let panel = the_one::<FreeUsePanel>(&mut app);
+        let world = app.world_mut();
+        world.get_mut::<FreeUseRows>(panel).unwrap().0.pop();
+
+        frames(&mut app, 2);
+
+        assert_eq!(the_one::<FreeUsePanel>(&mut app), panel);
+        let buttons = free_use_buttons(&mut app);
+        assert_eq!(ids(&buttons), ["PLA-2c.People", "PLA-2c.Planet"]);
     }
 
     #[test]

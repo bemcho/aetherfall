@@ -8,7 +8,7 @@ use crate::widgets::{Draggable, ui_rect};
 
 /// The front as it is drawn: by layer, and within a layer by turn.
 #[derive(SystemParam)]
-pub(super) struct WindowOrder<'w, 's> {
+pub(crate) struct WindowOrder<'w, 's> {
     layers: Query<'w, 's, (Option<&'static GlobalZIndex>, &'static ZIndex)>,
     windows: Query<
         'w,

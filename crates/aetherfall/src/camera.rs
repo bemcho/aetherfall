@@ -17,7 +17,7 @@ use gt_settings::{Actions, Dialog, ReduceMotion, settings_closed};
 use crate::convert::mix;
 use crate::driver::{LookAt, Match};
 use crate::home::{
-    HomeMode, MonthInView, ShownHouse,
+    HomeMode, MonthInView, ShownHouse, WindowOrder,
     cards::QuietSayCard,
     cover_map::{self, CoverMap, HeightMap},
     driver::{HomeGame, HomeLook},
@@ -265,8 +265,14 @@ fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>
 
 type ArrowCards = Or<(With<QuietSayCard>, With<TrialCard>)>;
 
-pub(crate) fn a_card_picks_with_the_arrows(cards: Query<&Visibility, ArrowCards>) -> bool {
-    cards.iter().any(|shown| *shown != Visibility::Hidden)
+/// A card under a window gets no arrow: they go to what stands in front.
+pub(crate) fn a_card_picks_with_the_arrows(
+    cards: Query<(Entity, &Visibility), ArrowCards>,
+    order: WindowOrder,
+) -> bool {
+    cards
+        .iter()
+        .any(|(card, shown)| *shown != Visibility::Hidden && !order.lies_under_a_window(card))
 }
 
 /// The arrows pick on the Quiet Say card and on a Trial's while one is on screen, and a day in The
@@ -274,11 +280,12 @@ pub(crate) fn a_card_picks_with_the_arrows(cards: Query<&Visibility, ArrowCards>
 /// It runs in `Last`, where a card that F1 or F3 hides from the player is hidden, so an arrow held
 /// as the card comes on screen pans for one more frame.
 fn lend_the_arrows_to_what_picks_with_them(
-    cards: Query<&Visibility, ArrowCards>,
+    cards: Query<(Entity, &Visibility), ArrowCards>,
+    order: WindowOrder,
     month: MonthInView,
     mut cameras: Query<&mut OrbitControls>,
 ) {
-    let are_lent = a_card_picks_with_the_arrows(cards) || month.is_in_view();
+    let are_lent = a_card_picks_with_the_arrows(cards, order) || month.is_in_view();
     let pan_keys = (!are_lent).then_some(PAN_KEYS);
     for mut controls in &mut cameras {
         if controls.pan_keys != pan_keys {

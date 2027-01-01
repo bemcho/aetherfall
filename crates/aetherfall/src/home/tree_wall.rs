@@ -26,6 +26,7 @@ use bevy::{
 use super::{
     BELOW_TOP_ROW_PX, HomeScene,
     driver::{HomeGame, HomeLook, HomeReplay, HomeSystems},
+    escape::{ClosesOnEscape, EscapePressed},
     hud::area_ink,
     hud_format::whole_aether,
     input::{ClickSolids, place_under},
@@ -84,9 +85,6 @@ const PANEL_WIDTH_PX: f32 = CARDS_AND_TILE_WIDTH_PX
     + FIELD_WIDTH_PX
     + COLUMN_GAP_PX
     + (CARD_INSET_PX + SURFACE_BORDER_PX) * 2.0;
-/// Where the game opens the panel by itself: above the home hint (z 1) and the preview panels (z 2),
-/// below the news row (z 4).
-const PANEL_LAYER: i32 = 3;
 /// The dragged card's ghost rides above every window and below the modals.
 const GHOST_LAYER: i32 = widgets::FRONT_LAYER + 1;
 /// The ghost hangs this far right of and below the pointer, so the drop place stays visible.
@@ -449,12 +447,13 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
             HomeScene,
             TREE_WALL_WINDOW,
             HeaderIsFull,
-            GlobalZIndex(PANEL_LAYER),
+            ClosesOnEscape,
             widgets::panel_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
         ))
         // The panel takes the pointer, so a release over it is never a release over the world.
         .insert(Pickable::default())
+        .observe(close_on_escape)
         .with_children(|panel| {
             spawn_header_row(panel, wall);
             let mut scroll = panel.spawn(scrolling_columns());
@@ -704,6 +703,10 @@ fn spawn_hint(row: &mut ChildSpawnerCommands, wall: WallLook) {
 }
 
 fn close_panel(_activate: On<Activate>, mut open: ResMut<TreeWallOpen>) {
+    open.0 = false;
+}
+
+fn close_on_escape(_escape: On<EscapePressed>, mut open: ResMut<TreeWallOpen>) {
     open.0 = false;
 }
 
