@@ -110,14 +110,16 @@ fn is_whole(app: &App, notice: Entity) -> bool {
     seen[0]
 }
 
-/// Each notice is whole, or the bar says how many more there are, clear of the whole ones. Where the
-/// bar has no room for the words, the line in the corner says how many there are beside its own.
-fn assert_nothing_is_lost(app: &mut App, notices: usize) {
+/// Each notice is whole, or the bar says how many more there are, clear of the whole ones. Only on the
+/// low screen may the bar have no room for the words: there the line in the corner says how many there
+/// are beside its own.
+fn assert_nothing_is_lost(app: &mut App, notices: usize, size: UVec2) {
     let left_out = notices - whole_notices(app);
     let bar = the_bar(app);
     let said = lines_under(app, bar)
         .into_iter()
         .find(|(words, at)| words.ends_with(" more") && !at.is_empty());
+    println!("{size}: {left_out} of {notices} notices left out, the bar says {said:?}");
     match said {
         Some((words, at)) => {
             assert_eq!(words, more_words(left_out));
@@ -125,7 +127,10 @@ fn assert_nothing_is_lost(app: &mut App, notices: usize) {
             assert_stands_clear_in_the_bar(app, at);
         }
         None if left_out == 0 => {}
-        None => assert_the_corner_tells_of(app, notices),
+        None => {
+            assert_eq!(size, LOW_SCREEN, "{left_out} notices are missing");
+            assert_the_corner_tells_of(app, notices);
+        }
     }
 }
 
@@ -161,18 +166,26 @@ fn four_notices_under_the_month_are_all_readable_at_1280_by_720() {
 }
 
 #[test]
+fn every_notice_shows_at_1280_by_720_with_no_window_open() {
+    let scratch = Scratch::new("notices-over-the-city");
+    let (mut app, screen) = home_with_notices(&scratch, &GATE_ALERTS);
+    see_at(&mut app, screen, SCREEN);
+    assert_eq!(whole_notices(&mut app), GATE_ALERTS.len());
+}
+
+#[test]
 fn no_notice_is_cut_and_the_bar_says_how_many_more_there_are() {
     for notices in [&FOUR_NOTICES[..1], &FOUR_NOTICES, &GATE_ALERTS] {
         let scratch = Scratch::new("notices-never-cut");
         let (mut app, screen) = home_with_notices(&scratch, notices);
         for size in [SCREEN, LOW_SCREEN] {
             see_at(&mut app, screen, size);
-            assert_nothing_is_lost(&mut app, notices.len());
+            assert_nothing_is_lost(&mut app, notices.len(), size);
         }
         open_the_month(&mut app);
         for size in [LOW_SCREEN, SCREEN] {
             see_at(&mut app, screen, size);
-            assert_nothing_is_lost(&mut app, notices.len());
+            assert_nothing_is_lost(&mut app, notices.len(), size);
         }
     }
 }
