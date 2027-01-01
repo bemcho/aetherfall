@@ -876,7 +876,7 @@ fn open_the_month_on_a_click_on_the_title(
     mut commands: Commands,
 ) {
     let (node, centre) = *title;
-    let is_on_the_title = ui_rect(node, centre).contains(click.pointer_location.position);
+    let is_on_the_title = ui_rect(node, centre).contains(click.pointer.position);
     if click.button == PointerButton::Primary && is_on_the_title && dragged.is_empty() {
         commands.trigger(OpenTheMonth);
     }
