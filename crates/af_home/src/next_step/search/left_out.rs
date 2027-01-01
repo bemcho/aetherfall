@@ -48,7 +48,7 @@ impl LeftOut {
     }
 
     /// The question is the same work whatever it asks about.
-    fn is(&self, work: &Work) -> bool {
+    fn is_work(&self, work: &Work) -> bool {
         match self {
             Self::Work(JobChoice::AskQuestion { .. }) => work.job.kind() == JobKind::AskQuestion,
             Self::Work(job) => work.job == *job,
@@ -73,7 +73,7 @@ fn next_step_without(sim: &HomeSim, left_out: &LeftOut) -> NextStep {
         return other_use().unwrap_or(NextStep::Answer(Prompt::Close));
     }
     let mut work = open_work(sim);
-    work.retain(|work| !left_out.is(work));
+    work.retain(|work| !left_out.is_work(work));
     work_worth_doing(sim, &work)
         .or_else(other_use)
         .unwrap_or(NextStep::LetTimeRun {
@@ -93,14 +93,7 @@ fn best_ends(
     let mut in_play = vec![copy_of(sim)];
     while let Some(mut home) = in_play.pop() {
         if home.ledger().closed {
-            let aims = Aims::at_the_close(&home);
-            let most = best.first().map_or(0, Aims::met);
-            if aims.met() > most {
-                best.clear();
-            }
-            if aims.met() >= most {
-                best.push(aims);
-            }
+            keep_among_the_best(&mut best, Aims::at_the_close(&home));
             continue;
         }
         let step = step_in(&home);
@@ -113,6 +106,16 @@ fn best_ends(
         }
     }
     best
+}
+
+fn keep_among_the_best(best: &mut Vec<Aims>, end: Aims) {
+    let most = best.first().map_or(0, Aims::met);
+    if end.met() > most {
+        best.clear();
+    }
+    if end.met() >= most {
+        best.push(end);
+    }
 }
 
 fn card_that_names_a_use(step: &NextStep) -> Option<&Prompt> {
