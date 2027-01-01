@@ -125,15 +125,18 @@ class SteppingStones(unittest.TestCase):
     def test_the_open_water_beside_the_stones_stays_deep(self):
         self.assertGreater(self.deep_beside_the_way(clear=5), 36 * FINE * 4)
 
-    def test_a_lone_deep_point_at_the_way_is_dry_and_one_elsewhere_is_not(self):
-        def deep_points_with_a_hole(ways):
+    def test_a_point_left_alone_by_a_dry_gap_is_dry_at_the_way_and_deep_elsewhere(self):
+        """As at the east bank: the lower ground ends here, so no two sides of the point have one height."""
+        def deep_points_with_two_holes(ways):
             laid = WaterRim([WATER], ways)
             laid.lay_ground(slab(0, 40, 0, 20, 5.1), PLAN)
-            laid.ground[laid.at(np.array([40]), np.array([21]))] = 4.6
+            row, column = laid.at(40, 20)
+            laid.ground[row + 1:] = laid.ground[row, column - 1] = 5.5
+            laid.ground[row, column] = laid.ground[row + 1, column + 1] = 4.6
             return int(laid.is_deep().sum())
 
-        self.assertEqual(deep_points_with_a_hole(self.WAYS), 0)
-        self.assertEqual(deep_points_with_a_hole([]), 1)
+        self.assertEqual(deep_points_with_two_holes(self.WAYS), 0)
+        self.assertEqual(deep_points_with_two_holes([]), 2)
 
     def test_a_foot_finds_level_ground_from_the_door_to_the_last_stone(self):
         way = (1, 10), (4, 10), (20, 10), (30, 16), (36, 16)

@@ -221,26 +221,38 @@ class WaterRim:
         is_deep[wet] = self.level[wet] - self.ground[wet] > DEEP
         for way in self.ways:
             is_deep &= ~self.gaps_on(way, is_deep)
+            is_deep &= ~self.lone_points_on(way, is_deep)
         return is_deep
 
-    def gaps_on(self, way, is_deep):
-        """The deep points close to the middle of `way` that no body comes into: a single one between two dry
-        ones of one height, and one with dry ground all round."""
+    def deep_points_on(self, way, is_deep):
+        """The rows and the columns of the deep points close to the middle of `way`."""
         row, column = np.nonzero(is_deep)
         place = np.stack([(column + PROBE) / FINE + self.square.west, (row + PROBE) / FINE + self.square.north], 1)
         near = distance_to(way, place) <= WAY_REACH
-        row, column = row[near], column[near]
+        return row[near], column[near]
+
+    def gaps_on(self, way, is_deep):
+        """The single deep points between two dry ones of one height, close to the middle of `way`."""
+        row, column = self.deep_points_on(way, is_deep)
         is_gap = np.zeros(len(row), bool)
-        is_alone = np.ones(len(row), bool)
         for rows, columns in ACROSS:  # The grid is two units wider than the water on each side.
             one, other = (row + rows, column + columns), (row - rows, column - columns)
-            is_alone &= ~is_deep[one] & ~is_deep[other]
             is_dry = ~is_deep[one] & ~is_deep[other] & np.isfinite(self.ground[one]) & np.isfinite(self.ground[other])
             is_gap[is_dry] |= np.abs(self.ground[one][is_dry] - self.ground[other][is_dry]) <= LEVEL_STONES
         gaps = np.zeros(is_deep.shape, bool)
-        is_gap |= is_alone
         gaps[row[is_gap], column[is_gap]] = True
         return gaps
+
+    def lone_points_on(self, way, is_deep):
+        """The deep points with dry ones all round, close to the middle of `way`: too narrow for a body. Which
+        points are alone is known only once the gaps are dry."""
+        row, column = self.deep_points_on(way, is_deep)
+        is_alone = np.ones(len(row), bool)
+        for rows, columns in ACROSS:
+            is_alone &= ~is_deep[row + rows, column + columns] & ~is_deep[row - rows, column - columns]
+        alone = np.zeros(is_deep.shape, bool)
+        alone[row[is_alone], column[is_alone]] = True
+        return alone
 
     def footing(self):
         """Level faces from the door over all stones of each way that this city's water has."""
