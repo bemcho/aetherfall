@@ -54,6 +54,9 @@ const FLOOR_OVER_FEET_M: f32 = 1.;
 /// half of its own width and half of theirs.
 const STEP_BESIDE_M: f32 = 0.7;
 const COLUMN_BESIDE_M: f32 = 0.5;
+const COLUMN_M: f32 = 0.25;
+/// Nearer than this a surface fills the picture, and behind it one sees into the stone.
+const EYE_ROOM_M: f32 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
@@ -283,7 +286,8 @@ impl Sight {
             Piece::Foot => true,
             Piece::Terrace | Piece::Landing => {
                 self.is_low(FLOOR_M - LANDING_THICK_M, FLOOR_OVER_FEET_M)
-                    && (self.stands_on_the_terrace() || self.head.y.min(self.eye.y) > FLOOR_M)
+                    && (self.stands_on_the_terrace()
+                        || self.head.y.min(self.eye.y) > FLOOR_M + EYE_ROOM_M)
             }
             Piece::WayIn | Piece::FootDoor => {
                 !self.is_in_the_way_in() && !self.is_before_the_player(WAY_IN)
@@ -292,12 +296,14 @@ impl Sight {
                 let at = place(turn_of(step), STEP_MIDDLE_M);
                 let top_m = f32::from(step) * RISE_M;
                 self.is_low(top_m - STEP_THICK_M, HEAD_M)
+                    && !self.stands_in_the_step(step)
                     && !self.hides_who_is_out(at)
                     && !self.hides_the_player(at, STEP_BESIDE_M, top_m)
             }
             Piece::Column { ring } => {
                 let low_edge_m = f32::from(ring) * RING_M;
                 self.is_low(low_edge_m, HEAD_M)
+                    && !self.stands_in_the_column(low_edge_m, part.height_m)
                     && !self.hides_who_is_out(Vec2::ZERO)
                     && !self.hides_the_player(
                         Vec2::ZERO,
@@ -326,6 +332,27 @@ impl Sight {
     /// Whether it stands on the eye's side of the player.
     fn is_before_the_player(&self, at: Vec2) -> bool {
         (at - self.feet.xz()).dot((self.eye - self.feet).xz()) > 0.
+    }
+
+    /// A steep look up puts the eye as low as the steps beside the player.
+    fn stands_in_the_step(&self, step: u8) -> bool {
+        let from_axis_m = self.eye.xz().length();
+        let turn = (-self.eye.x).atan2(self.eye.z).to_degrees();
+        let past_its_edge = (turn - turn_of(step) + 180.).rem_euclid(360.) - 180.;
+        let room = (EYE_ROOM_M / from_axis_m.max(EYE_ROOM_M)).to_degrees();
+        let top_m = f32::from(step) * RISE_M;
+        from_axis_m < WALL_M + EYE_ROOM_M
+            && (-room..STEP_TURN + room).contains(&past_its_edge)
+            && self.is_at_the_height_of(top_m - STEP_THICK_M, top_m)
+    }
+
+    fn stands_in_the_column(&self, low_edge_m: f32, height_m: f32) -> bool {
+        self.eye.xz().length() < COLUMN_M + EYE_ROOM_M
+            && self.is_at_the_height_of(low_edge_m, low_edge_m + height_m)
+    }
+
+    fn is_at_the_height_of(&self, low_m: f32, top_m: f32) -> bool {
+        (low_m - EYE_ROOM_M..top_m + EYE_ROOM_M).contains(&self.eye.y)
     }
 
     fn is_in_the_way_in(&self) -> bool {
@@ -407,10 +434,14 @@ impl Sight {
     /// An eye 5 m behind, which looks up by `up` degrees. `back` is the turn of the way to it. The floor
     /// under the feet stops it.
     pub(super) fn from_behind(feet: Vec3, eyes_m: f32, back: f32, up: f32) -> Self {
+        Self::from_so_far_behind(5., feet, eyes_m, back, up)
+    }
+
+    fn from_so_far_behind(arm_m: f32, feet: Vec3, eyes_m: f32, back: f32, up: f32) -> Self {
         let head = feet + Vec3::Y * eyes_m;
         let (sin, cos) = up.to_radians().sin_cos();
-        let level = place(back, 5. * cos);
-        let way = Vec3::new(level.x, 0.15 - 5. * sin, level.y);
+        let level = place(back, arm_m * cos);
+        let way = Vec3::new(level.x, 0.15 - arm_m * sin, level.y);
         let free = if way.y < 0. {
             ((eyes_m - 0.12) / -way.y).min(1.)
         } else {
@@ -704,7 +735,7 @@ pub(super) mod tests {
             Piece::Column { ring } => {
                 let low_edge_m = f32::from(ring) * RING_M;
                 let top_m = low_edge_m + self::height_m(piece);
-                from_axis_m < 0.25 && (low_edge_m..top_m).contains(&height_m)
+                from_axis_m < COLUMN_M && (low_edge_m..top_m).contains(&height_m)
             }
             Piece::Landing | Piece::Terrace => {
                 let is_over_it = if piece == Piece::Landing {
@@ -716,6 +747,41 @@ pub(super) mod tests {
             }
             _ => unreachable!("only what one walks on, and the column"),
         }
+    }
+
+    /// Its turn, distance from the axis and height.
+    fn round_the_axis(at: Vec3) -> [f32; 3] {
+        let turn = (-at.x).atan2(at.z).to_degrees().rem_euclid(360.);
+        [turn, at.xz().length(), at.y]
+    }
+
+    /// Fails if a steep look up fills the picture with the inside of a step or of the column.
+    #[test]
+    fn what_the_eye_stands_in_is_not_drawn() {
+        let steps = (1..=60).map(Piece::Step);
+        let rings = (0..=30).map(|ring| Piece::Column { ring });
+        let pieces: Vec<_> = steps.chain(rings).collect();
+        let mut found = 0;
+        for step in 1..=60_u8 {
+            let feet = on_the_step(step, STEP_MIDDLE_M);
+            for (back, up) in
+                (0..36_u8).flat_map(|back| [-60., 0., 30., 50., 70.].map(|up| (back, up)))
+            {
+                for arm_m in [0.8, 1.6, 3.] {
+                    let back = f32::from(back) * 10.;
+                    let sight = Sight::from_so_far_behind(arm_m, feet, STANDING_M, back, up);
+                    let eye = round_the_axis(sight.eye);
+                    for &piece in pieces.iter().filter(|&&piece| is_in(piece, eye)) {
+                        found += 1;
+                        assert!(
+                            !sight.shows(&part(piece)),
+                            "{piece:?} from {step}, {arm_m} m behind, back {back}, {up} up"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(found > 0, "no eye stood in anything");
     }
 
     /// Fails if the eye sees stone in the place of somebody on the stair, wherever it looks from.
@@ -738,9 +804,7 @@ pub(super) mod tests {
                         .filter(|&&piece| sight.shows(&part(piece)))
                         .collect();
                     for share in 0..=50_u8 {
-                        let at = sight.head.lerp(sight.eye, f32::from(share) / 50.);
-                        let turn = (-at.x).atan2(at.z).to_degrees().rem_euclid(360.);
-                        let at = [turn, at.xz().length(), at.y];
+                        let at = round_the_axis(sight.head.lerp(sight.eye, f32::from(share) / 50.));
                         let between = shown.iter().find(|&&&piece| is_in(piece, at));
                         assert_eq!(between, None, "step {step}, back {back}, {up} up, {eyes_m}");
                     }
@@ -757,8 +821,9 @@ pub(super) mod tests {
                 for up in [-60., -20., 0., 30., 45.] {
                     let sight = on_step(step, STANDING_M, f32::from(back) * 10., up);
                     for near in step - 1..=(step + 1).min(60) {
+                        let holds_the_eye = near > step && sight.stands_in_the_step(near);
                         assert!(
-                            sight.shows(&part(Piece::Step(near))),
+                            sight.shows(&part(Piece::Step(near))) || holds_the_eye,
                             "{near} seen from {step}, back {back}0, {up} up"
                         );
                     }
