@@ -1,15 +1,29 @@
-// The sounds of a payment and of people at work. To change one, change its name here: the files
-// lie in assets/audio, and assets/audio/SOURCES.md says where each comes from.
+// The sounds of a payment and of people at work, as the owner chose them by ear (02/01/2027). To
+// change one, change its name here: the files lie in assets/audio, and assets/audio/SOURCES.md says
+// where each comes from. No recording is heard twice in a row.
 // Lengths are real metres, times real seconds, hours those of the city's sun.
 (
-    pay: (clip: "pay/pay-both-2.ogg", volume_db: 0),
+    // One of them for each payment.
+    pay: (
+        clips: [
+            "pay/pay-coins-1.ogg", "pay/pay-coins-2.ogg", "pay/pay-coins-3.ogg",
+            "pay/pay-register-1.ogg", "pay/pay-register-2.ogg", "pay/pay-register-3.ogg",
+        ],
+        volume_db: 0,
+    ),
     work: (
-        clips: ["work/hammer-1.ogg", "work/chisel-1.ogg", "work/saw-1.ogg"],
+        clips: [
+            "work/hammer-1.ogg", "work/hammer-2.ogg", "work/hammer-3.ogg",
+            "work/chisel-1.ogg", "work/chisel-2.ogg", "work/chisel-3.ogg",
+            "work/saw-1.ogg", "work/saw-2.ogg", "work/saw-3.ogg",
+        ],
         volume_db: 0,
         // How many of them are heard at one place at the same time.
         at_once: 2,
         // Between two sounds at one place: no less, no more.
         pause_s: (2, 7),
+        // The workers call rarely: between two calls in the whole city, no less, no more.
+        voices: (clips: ["work/voices-1.ogg", "work/voices-2.ogg"], pause_s: (60, 180)),
         // The workers rest before and after.
         hours: (7, 19),
         // Full at an eighth of this distance from the eye, silent beyond it.

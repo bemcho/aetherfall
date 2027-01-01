@@ -1,10 +1,13 @@
-//! One sound for what the player pays. It follows the day book, never a button, so a refused
+//! One sound for what the player pays, and another one each time. It follows the day book, never a button, so a refused
 //! payment is silent and a new kind of payment is heard by itself.
+use std::time::Duration;
+
 use af_home::day_book::{DayBook, Fact, Line};
 use bevy::prelude::*;
 use gt_settings::{BaseVolume, VolumeChannel};
+use gt_synth::XorShift64;
 
-use super::{PayAndWork, path_of, volume_of};
+use super::{PayAndWork, another, path_of, volume_of};
 use crate::{
     AppState,
     home::{HomeScene, HomeSystems, driver::HomeGame},
@@ -14,17 +17,41 @@ use crate::{
 #[derive(Component)]
 struct PaySound;
 
+/// All of them stay loaded: a payment is heard at once.
 #[derive(Resource)]
-struct PayClip(Handle<AudioSource>);
+struct PayClips(Vec<Handle<AudioSource>>);
+
+/// Draws the sound of each payment, never the one before. The order differs from start to start and
+/// is no business of the simulation.
+#[derive(Default)]
+struct Turns {
+    random: Option<XorShift64>,
+    last: Option<String>,
+}
+
+impl Turns {
+    fn next(&mut self, clips: &[String], now: Duration) -> Option<String> {
+        let random = self
+            .random
+            .get_or_insert_with(|| XorShift64::new(now.as_nanos() as u64));
+        let clip = another(clips, self.last.as_slice(), random)?.clone();
+        self.last.replace(clip.clone());
+        Some(clip)
+    }
+}
 
 /// How many costs of this Month have been heard or were there when it opened; `None` until then.
 #[derive(Resource, Default)]
 pub(in crate::home) struct CostsHeard(Option<usize>);
 
 pub(super) fn add(app: &mut App) {
-    let path = path_of(&app.world().resource::<PayAndWork>().pay.clip);
-    let clip = app.world().resource::<AssetServer>().load(path);
-    app.insert_resource(PayClip(clip))
+    let clips = &app.world().resource::<PayAndWork>().pay.clips;
+    let server = app.world().resource::<AssetServer>();
+    let clips = clips
+        .iter()
+        .map(|clip| server.load(path_of(clip)))
+        .collect();
+    app.insert_resource(PayClips(clips))
         .init_resource::<CostsHeard>()
         .add_systems(
             Update,
@@ -38,8 +65,10 @@ pub(super) fn add(app: &mut App) {
 fn hear_the_payment(
     mut commands: Commands,
     game: Res<HomeGame>,
-    clip: Res<PayClip>,
+    time: Res<Time<Real>>,
+    server: Res<AssetServer>,
     sounds: Res<PayAndWork>,
+    mut turns: Local<Turns>,
     mut heard: ResMut<CostsHeard>,
 ) {
     let costs = costs_in(game.sim.day_book());
@@ -47,15 +76,18 @@ fn hear_the_payment(
     if before.is_none_or(|before| costs <= before) {
         return;
     }
+    let Some(clip) = turns.next(&sounds.pay.clips, time.elapsed()) else {
+        return;
+    };
+    info!("Home sound: paid, {clip}");
     commands.spawn((
         PaySound,
         HomeScene,
-        AudioPlayer(clip.0.clone()),
+        AudioPlayer::<AudioSource>(server.load(path_of(&clip))),
         PlaybackSettings::DESPAWN,
         VolumeChannel(UI.into()),
         BaseVolume(volume_of(sounds.pay.volume_db)),
     ));
-    info!("Home sound: paid");
 }
 
 fn costs_in(book: &DayBook) -> usize {
@@ -136,6 +168,26 @@ mod tests {
         let world = app.world_mut();
         let mut query = world.query_filtered::<&VolumeChannel, With<PaySound>>();
         assert_eq!(query.single(world).unwrap().0, UI);
+    }
+
+    #[test]
+    fn no_sound_of_a_payment_comes_twice_in_a_row_and_coins_and_register_both_often() {
+        const PAYMENTS: usize = 600;
+        let clips = PayAndWork::shipped().pay.clips;
+        for start in [0, 1, 86_400_123] {
+            let mut turns = Turns::default();
+            let now = Duration::from_micros(start);
+            let heard: Vec<String> = (0..PAYMENTS)
+                .map(|_| turns.next(&clips, now).unwrap())
+                .collect();
+            assert!(heard.windows(2).all(|pair| pair[0] != pair[1]));
+            for clip in &clips {
+                let times = heard.iter().filter(|other| *other == clip).count();
+                assert!(times > PAYMENTS / 10, "{clip}: {times} of {PAYMENTS}");
+            }
+            let coins = heard.iter().filter(|clip| clip.contains("coins")).count();
+            assert!((PAYMENTS * 2 / 5..PAYMENTS * 3 / 5).contains(&coins));
+        }
     }
 
     #[test]

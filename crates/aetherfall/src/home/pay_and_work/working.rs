@@ -6,7 +6,7 @@ use gt_settings::{BaseVolume, SettingsOpen, VolumeChannel};
 use gt_sound::gain;
 use gt_synth::XorShift64;
 
-use super::{PayAndWork, WorkSounds, path_of, volume_of};
+use super::{PayAndWork, WorkSounds, another, path_of, volume_of};
 use crate::{
     AppState,
     ambience::AMBIENCE,
@@ -43,23 +43,24 @@ fn works(ledger: &Ledger, data: &HomeData, table: &TableLayout) -> Vec<Work> {
 #[derive(Component)]
 struct AtWork {
     at: Vec3,
-    clip: usize,
+    clip: String,
     level: f32,
 }
 
-#[derive(Resource)]
-struct WorkClips(Vec<Handle<AudioSource>>);
-
-/// When the next sound may begin at a place, and how many played there at the last look.
+/// When the next sound may begin at a place, how many played there at the last look, and which began
+/// there last.
 struct Place {
     at: Vec3,
     next_s: f64,
     playing: usize,
+    last: Option<String>,
 }
 
 struct Crews {
     random: XorShift64,
     places: Vec<Place>,
+    /// When somebody in the city may call again; `None` until the first work.
+    next_voice_s: Option<f64>,
 }
 
 impl Default for Crews {
@@ -67,41 +68,63 @@ impl Default for Crews {
         Self {
             random: XorShift64::new(0x51e7_a11e),
             places: vec![],
+            next_voice_s: None,
         }
     }
 }
 
 impl Crews {
-    /// Forgets where the work rests or is done: taken up again, it is heard at once.
-    fn keep_only(&mut self, at_work: &[Vec3]) {
-        self.places.retain(|place| at_work.contains(&place.at));
+    /// Where the work rests or is done it is heard at once when it is taken up again.
+    fn rest_except(&mut self, at_work: &[Vec3]) {
+        for place in &mut self.places {
+            if !at_work.contains(&place.at) {
+                place.next_s = 0.;
+                place.playing = 0;
+            }
+        }
     }
 
-    /// The sound that begins at `at` now, if one does. A pause follows each that begins or ends.
+    /// The sound that begins at `at` now, if one does, where `here` sounds play and `heard` in the
+    /// whole city. A pause follows each that begins or ends.
     fn next_sound(
         &mut self,
         at: Vec3,
-        playing: &[usize],
+        here: usize,
+        heard: &[String],
         now_s: f64,
         sounds: &WorkSounds,
-    ) -> Option<usize> {
-        let pause_s =
-            sounds.pause_s.0 + self.random.next_f32() * (sounds.pause_s.1 - sounds.pause_s.0);
-        let free: Vec<usize> = (0..sounds.clips.len())
-            .filter(|clip| !playing.contains(clip))
-            .collect();
-        let drawn = (self.random.next_f32() * free.len() as f32) as usize;
+    ) -> Option<String> {
+        let next_s = self.after_a_pause(now_s, sounds.pause_s);
         let place = self.place(at);
-        if playing.len() < place.playing {
-            place.next_s = now_s + f64::from(pause_s);
+        if here < place.playing {
+            place.next_s = next_s;
         }
-        place.playing = playing.len();
-        if playing.len() >= sounds.at_once || now_s < place.next_s {
+        place.playing = here;
+        if here >= sounds.at_once || now_s < place.next_s {
             return None;
         }
-        place.next_s = now_s + f64::from(pause_s);
+        let barred: Vec<String> = heard.iter().chain(&place.last).cloned().collect();
+        let clip = self.draw(&barred, now_s, sounds)?;
+        let place = self.place(at);
+        place.next_s = next_s;
         place.playing += 1;
-        free.get(drawn.min(free.len().saturating_sub(1))).copied()
+        place.last = Some(clip.clone());
+        Some(clip)
+    }
+
+    /// A call when one is due, or else a tool.
+    fn draw(&mut self, barred: &[String], now_s: f64, sounds: &WorkSounds) -> Option<String> {
+        let voices = &sounds.voices;
+        let next_voice_s = self.after_a_pause(now_s, voices.pause_s);
+        if now_s < *self.next_voice_s.get_or_insert(next_voice_s) {
+            return another(&sounds.clips, barred, &mut self.random).cloned();
+        }
+        self.next_voice_s = Some(next_voice_s);
+        another(&voices.clips, barred, &mut self.random).cloned()
+    }
+
+    fn after_a_pause(&mut self, now_s: f64, (least, most): (f32, f32)) -> f64 {
+        now_s + f64::from(self.random.range(least, most))
     }
 
     fn place(&mut self, at: Vec3) -> &mut Place {
@@ -111,6 +134,7 @@ impl Crews {
                 at,
                 next_s: 0.,
                 playing: 0,
+                last: None,
             });
             self.places.len() - 1
         });
@@ -128,13 +152,7 @@ fn in_working_hours(hour: f32, (begin, end): (f32, f32)) -> bool {
 }
 
 pub(super) fn add(app: &mut App) {
-    let clips = &app.world().resource::<PayAndWork>().work.clips;
-    let server = app.world().resource::<AssetServer>();
-    let clips = clips
-        .iter()
-        .map(|clip| server.load(path_of(clip)))
-        .collect();
-    app.insert_resource(WorkClips(clips)).add_systems(
+    app.add_systems(
         Update,
         mix.after(HeardView)
             .run_if(in_state(AppState::Home))
@@ -170,15 +188,15 @@ impl Site<'_> {
     }
 }
 
-type Voices<'w, 's> = Query<'w, 's, (Entity, &'static mut AtWork, &'static mut BaseVolume)>;
+type AtWorks<'w, 's> = Query<'w, 's, (Entity, &'static mut AtWork, &'static mut BaseVolume)>;
 
 fn mix(
     mut commands: Commands,
     time: Res<Time<Real>>,
     site: Site,
-    clips: Res<WorkClips>,
+    server: Res<AssetServer>,
     mut crews: Local<Crews>,
-    mut voices: Voices,
+    mut voices: AtWorks,
 ) {
     let Some(hearer) = site.listening.hearer() else {
         for (voice, ..) in &voices {
@@ -189,7 +207,7 @@ fn mix(
     let sounds = &site.sounds.work;
     let reach = site.scale.metres(sounds.reach_m);
     let places = site.places(&hearer, reach);
-    crews.keep_only(&places);
+    crews.rest_except(&places);
     let step = time.delta_secs() / FADE_S;
     fade(&mut commands, &mut voices, &places, step);
     for (_, voice, mut volume) in &mut voices {
@@ -197,18 +215,21 @@ fn mix(
         volume.set_if_neq(BaseVolume(volume_of(sounds.volume_db) * voice.level * near));
     }
     let now_s = time.elapsed_secs_f64();
+    let mut heard: Vec<String> = voices.iter().map(|(_, v, _)| v.clip.clone()).collect();
     for at in places {
-        let here = voices.iter().filter(|(_, voice, _)| voice.at == at);
-        let playing: Vec<usize> = here.map(|(_, voice, _)| voice.clip).collect();
-        if let Some(clip) = crews.next_sound(at, &playing, now_s, sounds) {
-            info!("Home sound: {} at work", sounds.clips[clip]);
-            commands.spawn(voice_of(clip, clips.0[clip].clone(), at, &hearer, reach));
+        let here = voices.iter().filter(|(_, voice, _)| voice.at == at).count();
+        if let Some(clip) = crews.next_sound(at, here, &heard, now_s, sounds) {
+            info!("Home sound: {clip} at work");
+            // Read only now, and let go when it ends: together the recordings take megabytes.
+            let recording = server.load(path_of(&clip));
+            heard.push(clip.clone());
+            commands.spawn(voice_of(clip, recording, at, &hearer, reach));
         }
     }
 }
 
 /// Brings the sounds of `places` up and lets all others go.
-fn fade(commands: &mut Commands, voices: &mut Voices, places: &[Vec3], step: f32) {
+fn fade(commands: &mut Commands, voices: &mut AtWorks, places: &[Vec3], step: f32) {
     for (entity, mut voice, _) in voices {
         let change = if places.contains(&voice.at) {
             step
@@ -224,7 +245,7 @@ fn fade(commands: &mut Commands, voices: &mut Voices, places: &[Vec3], step: f32
 
 /// A sound that begins silent: `mix` brings it up.
 fn voice_of(
-    clip: usize,
+    clip: String,
     recording: Handle<AudioSource>,
     at: Vec3,
     hearer: &Hearer,
@@ -259,7 +280,10 @@ mod tests {
     use crate::home::home_app_mounting;
 
     const PLOT: PlotId = PlotId(0);
-    const ENDED_S: f64 = 100.;
+    const ENDED_S: f64 = 50.;
+    const LOOKS: usize = 2000;
+    /// More than the longest pause between two sounds at a place.
+    const LOOK_S: f64 = 20.;
 
     fn hearer_at(eye: Vec3) -> Hearer {
         Hearer {
@@ -396,13 +420,88 @@ mod tests {
         let sounds = PayAndWork::shipped().work;
         let (least, most) = (f64::from(sounds.pause_s.0), f64::from(sounds.pause_s.1));
         let mut crews = Crews::default();
-        let mut next =
-            |playing: &[usize], now_s| crews.next_sound(Vec3::ZERO, playing, now_s, &sounds);
-        let first = next(&[], 0.).expect("work begins at once");
-        assert_eq!(next(&[first], 0.1), None);
+        let mut next = |here, now_s| crews.next_sound(Vec3::ZERO, here, &[], now_s, &sounds);
+        assert!(next(0, 0.).is_some(), "work begins at once");
+        assert_eq!(next(1, 0.1), None);
         // It ends much later, and no other began meanwhile.
-        assert_eq!(next(&[], ENDED_S), None);
-        assert_eq!(next(&[], ENDED_S + least - 0.1), None);
-        assert!(next(&[], ENDED_S + most).is_some());
+        assert_eq!(next(0, ENDED_S), None);
+        assert_eq!(next(0, ENDED_S + least - 0.1), None);
+        assert!(next(0, ENDED_S + most).is_some());
+    }
+
+    /// What begins at each of `places` in `looks` looks, each later than any pause between two
+    /// sounds; one plays at the place before, and all the others of the same look.
+    fn begun(places: &[Vec3], looks: usize) -> Vec<Vec<String>> {
+        let sounds = PayAndWork::shipped().work;
+        let mut crews = Crews::default();
+        let one_look = |look: usize| {
+            let now_s = look as f64 * LOOK_S;
+            let mut heard = vec![];
+            for &at in places {
+                crews.next_sound(at, 0, &heard, now_s - LOOK_S / 2., &sounds);
+                let clip = crews.next_sound(at, 0, &heard, now_s, &sounds);
+                heard.extend(clip);
+            }
+            heard
+        };
+        (1..=looks).map(one_look).collect()
+    }
+
+    fn is_a_voice(clip: &str) -> bool {
+        PayAndWork::shipped()
+            .work
+            .voices
+            .clips
+            .iter()
+            .any(|voice| voice == clip)
+    }
+
+    #[test]
+    fn no_recording_comes_twice_in_a_row_at_a_place_and_all_of_them_come() {
+        let heard = begun(&[Vec3::ZERO], LOOKS).concat();
+        assert!(heard.windows(2).all(|pair| pair[0] != pair[1]));
+        let work = PayAndWork::shipped().work;
+        for clip in work.clips.iter().chain(&work.voices.clips) {
+            assert!(heard.contains(clip), "{clip} never came");
+        }
+    }
+
+    #[test]
+    fn places_side_by_side_never_begin_the_same_recording_together() {
+        for together in begun(&[Vec3::ZERO, Vec3::X, Vec3::Y], LOOKS) {
+            for (index, clip) in together.iter().enumerate() {
+                assert!(!together[..index].contains(clip), "{together:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_workers_call_rarely_however_many_places_there_are() {
+        let least_s = f64::from(PayAndWork::shipped().work.voices.pause_s.0);
+        for places in [&[Vec3::ZERO][..], &[Vec3::ZERO, Vec3::X, Vec3::Y]] {
+            let heard = begun(places, LOOKS);
+            let calls: Vec<usize> = (0..heard.len())
+                .filter(|&look| heard[look].iter().any(|clip| is_a_voice(clip)))
+                .collect();
+            assert!(calls[0] > 0, "nobody calls at the start");
+            for pair in calls.windows(2) {
+                assert!((pair[1] - pair[0]) as f64 * LOOK_S >= least_s);
+            }
+            let most = heard.len() as f64 * LOOK_S / least_s;
+            assert!(calls.len() > 10 && (calls.len() as f64) < most);
+        }
+    }
+
+    #[test]
+    fn work_taken_up_again_is_heard_at_once_and_with_another_recording() {
+        let sounds = PayAndWork::shipped().work;
+        let mut crews = Crews::default();
+        let mut before = crews.next_sound(Vec3::ZERO, 0, &[], 0., &sounds);
+        for step in 1..LOOKS {
+            crews.rest_except(&[]);
+            let now = crews.next_sound(Vec3::ZERO, 0, &[], step as f64 * 0.1, &sounds);
+            assert!(now.is_some() && now != before, "{now:?} after {before:?}");
+            before = now;
+        }
     }
 }
