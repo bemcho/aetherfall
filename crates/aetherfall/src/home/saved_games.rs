@@ -2335,6 +2335,7 @@ mod tests {
         keep_a_month(&scratch, 1);
         stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
         open_the_month_on(&mut app, "Day 5 of 45");
+        tap(&mut app, KeyCode::KeyM);
 
         load_a_finished_month(&mut app);
 

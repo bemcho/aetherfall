@@ -4,6 +4,7 @@ use af_home::time::dusk_of;
 use bevy::{
     input::{ButtonState, mouse::MouseScrollUnit},
     ui::UiScale,
+    ui_widgets::ScrollAreaPlugin,
 };
 
 use super::*;
@@ -43,6 +44,8 @@ const FOUR_NOTICES: [&str; 4] = [
 
 fn home_with_notices(scratch: &Scratch, newest_first: &[&str]) -> (App, Entity) {
     let (mut app, screen) = table(scratch);
+    // As in the game, where it takes the wheel over every other list.
+    app.add_plugins(ScrollAreaPlugin);
     stand(&mut app, staged_at(dusk_of(10) + 1));
     let mut notices = HomeAlerts::default();
     for &words in newest_first.iter().rev() {
@@ -131,7 +134,10 @@ fn is_whole(app: &App, notice: Entity) -> bool {
         return false;
     }
     let clip = app.world().get::<CalculatedClip>(notice);
-    let is_seen = |y: f32| clip.is_none_or(|clip| clip.contains_point(vec2(at.center().x, y)));
+    let is_seen = |y: f32| {
+        let point = on_the_window(app, vec2(at.center().x, y));
+        clip.is_none_or(|clip| clip.contains_point(point))
+    };
     let inner = at.inflate(-EDGE_TOLERANCE_PX);
     let seen = [inner.min.y, at.center().y, inner.max.y].map(is_seen);
     assert!(
