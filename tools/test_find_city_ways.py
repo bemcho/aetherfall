@@ -17,6 +17,8 @@ from bake_walk_tiles import file_name, packed
 import find_city_ways as ways
 from walk_water import RUN, WATER_HEADER, WATER_MAGIC
 
+CROWD_SOURCE = Path(__file__).resolve().parents[1] / "crates/aetherfall/src/home/crowd/city.rs"
+
 ORIGIN = (-100, -50)
 
 
@@ -55,6 +57,18 @@ def plant(species="bush", elevation=0.0, scale=(1.0, 1.0)):
 
 def model(height, base=0.0, radius=2.0):
     return {"detail": {"base": base, "height": height, "radius": radius}}
+
+
+class NumbersOfTheGameTests(unittest.TestCase):
+    def test_the_tool_has_the_numbers_of_the_games_walk_map(self):
+        source = CROWD_SOURCE.read_text(encoding="utf-8")
+        for name, words in (
+            ("MAX_STEP_CM", f"const MAX_STEP_CM: u32 = {ways.MAX_STEP_CM};"),
+            ("NORTH_WEST", f"const CITY_NORTH_WEST: Cell = {list(ways.NORTH_WEST)};"),
+            ("WAY_CELLS", f"const HALF_WIDTH_M: f32 = {ways.WAY_CELLS:.1f};"),
+        ):
+            with self.subTest(name):
+                self.assertIn(words, source)
 
 
 class GroundTests(unittest.TestCase):

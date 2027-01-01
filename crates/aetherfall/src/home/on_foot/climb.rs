@@ -6,6 +6,8 @@ use gt_collision::{BodySize, Over, OverLimits, Support};
 use serde::Deserialize;
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod below_chest;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod grip;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod high_steps;
@@ -22,7 +24,7 @@ use super::{
     jump::Jump,
     roll::MELT_S,
     stone::{ClimbCheck, Footing, Stone},
-    walker::WalkRules,
+    walker::{Posture, WalkRules},
 };
 
 #[derive(Clone, Copy, Deserialize)]
@@ -43,6 +45,8 @@ pub(super) struct ClimbRules {
     run_ahead_s: f32,
     lowest_m: f32,
     height_share: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) chest_share: f32,
     thickest_m: f32,
     aside_m: f32,
     rise_m_s: f32,
@@ -98,6 +102,23 @@ pub(super) struct Climb {
     landed_s: Option<f32>,
 }
 
+/// What a picture of a climb comes to.
+pub(super) struct Progress {
+    /// Where the feet are now, or wait.
+    pub(super) feet: Vec3,
+    /// What the climb is given up for.
+    pub(super) gives_up_for: Option<Posture>,
+}
+
+impl Progress {
+    fn on(feet: Vec3) -> Self {
+        Self {
+            feet,
+            gives_up_for: None,
+        }
+    }
+}
+
 impl Climb {
     /// Ask only on a fresh jump press. At a post try the rail on either side,
     /// but never steer sideways to find a climb on an open road.
@@ -111,8 +132,7 @@ impl Climb {
         let stone = solid.climbing_stone()?;
         let scale = rules.scale;
         let climb = rules.climb;
-        let reach = scale.metres(climb.reach_m.max(speed_m_s * climb.run_ahead_s));
-        let ahead = direction * reach;
+        let ahead = direction * reach_ahead(speed_m_s, rules);
         let body = rules.body();
         let stand = rules.limits();
         if !stone.step(from, ahead, body, stand).blocked {
@@ -283,17 +303,27 @@ impl Climb {
     }
 
     fn remaining_clear(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let check = if self.waiting_s >= rules.climb.crowd_wait_s {
+            ClimbCheck::AfterCrowdWait
+        } else {
+            ClimbCheck::Crossing
+        };
+        self.way_on_is_clear(feet, solid, rules, check)
+    }
+
+    fn way_on_is_clear(
+        &self,
+        feet: Vec3,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        check: ClimbCheck,
+    ) -> bool {
         if self.phase() >= 1. {
             // The fall is vertical. The air sweep uses the held floor
             // directly, including while a replacement is pending.
             return true;
         }
         let body = rules.body();
-        let check = if self.waiting_s >= rules.climb.crowd_wait_s {
-            ClimbCheck::AfterCrowdWait
-        } else {
-            ClimbCheck::Crossing
-        };
         let mut from = feet;
         if self.elapsed_s < self.approach_s {
             if !solid.free_for_climb(feet, self.takeoff, body, check) {
@@ -301,9 +331,20 @@ impl Climb {
             }
             from = self.takeoff;
         }
+        self.swing_is_clear(from, solid, rules, check)
+    }
+
+    /// From there over the top, past the landing and down to it.
+    fn swing_is_clear(
+        &self,
+        from: Vec3,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        check: ClimbCheck,
+    ) -> bool {
         // The back of the wider check starts at the back of the capsule.
         // Rechecking the original takeoff would let a passer-by pull us back.
-        let inset = self.crossing_body(rules).radius_m - body.radius_m;
+        let inset = self.crossing_body(rules).radius_m - rules.body().radius_m;
         // A short foot-led step ends at the far check. Near its end the
         // shoulder inset can otherwise point *past* the checked exit and
         // ask for an unloaded tile the actual path will never enter.
@@ -446,6 +487,15 @@ impl Climb {
         ((self.elapsed_s - self.approach_s) / self.rise_s).clamp(0., 1.)
     }
 
+    /// The walk to the obstacle, before anything lifts the body.
+    fn boots_are_on_the_ground(&self) -> bool {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.grip.is_some() {
+            return self.walks_to_the_hold();
+        }
+        self.phase() < FIRST_HAND
+    }
+
     pub(super) fn is_high_step(&self) -> bool {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         {
@@ -478,9 +528,12 @@ impl Climb {
     /// picture can pass. Never take the capsule diagonally through stone.
     fn on_the_way(&self, rules: &WalkRules) -> Vec3 {
         if self.elapsed_s < self.approach_s {
-            return self
-                .from
-                .lerp(self.takeoff, self.elapsed_s / self.approach_s);
+            let t = self.elapsed_s / self.approach_s;
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            if let Some(grip) = &self.grip {
+                return grip.settling_at(self.start, t);
+            }
+            return self.from.lerp(self.takeoff, t);
         }
         let u = self.phase();
         let high = self.exit.y + rules.scale.metres(CLEAR_M);
@@ -495,41 +548,61 @@ impl Climb {
         }
     }
 
-    /// Advance the clock only with actual movement. If both ways are closed
-    /// hold this exact pose and try again next picture. None means a checked
-    /// retreat to the start, which is never taken from the far side.
+    /// Advance the clock only with actual movement. If both ways are closed the
+    /// climb ends standing or falling: at once by stone, after `crowd_wait_s` by
+    /// people and gates. Until then, and for longer in a pull out of a hang and a
+    /// fitted vault that has lifted the body, it holds this exact pose. A checked
+    /// retreat to the start is never taken from the far side.
     pub(super) fn advance(
         &mut self,
         feet: Vec3,
         solid: &impl Footing,
         rules: &WalkRules,
         seconds: f32,
-    ) -> Option<Vec3> {
+    ) -> Progress {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if self.hanging() {
-            return Some(self.hold(feet, solid, rules, seconds));
+            return Progress::on(self.hold(feet, solid, rules, seconds));
         }
         if let Some(s) = &mut self.landed_s {
             *s += seconds;
-            return Some(feet);
+            return Progress::on(feet);
         }
         let mut next = *self;
-        if self.remaining_clear(feet, solid, rules)
-            && let Some(here) = next.move_on(feet, solid, rules, seconds)
-        {
+        let clear = self.remaining_clear(feet, solid, rules);
+        if clear && let Some(here) = next.move_on(feet, solid, rules, seconds) {
             // Once committed after the wait, finish the stride without
             // making the same bystander stop each subsequent picture.
             if self.waiting_s < rules.climb.crowd_wait_s {
                 next.waiting_s = 0.;
             }
             *self = next;
-            return Some(here);
+            return Progress::on(here);
         }
         if self.can_return(feet, solid, rules) {
-            return None;
+            return Progress {
+                feet: self.from,
+                gives_up_for: Some(Posture::Standing),
+            };
+        }
+        // People and gates get a while to clear the way. Stone never does.
+        if clear || self.waiting_s >= rules.climb.crowd_wait_s {
+            if self.boots_are_on_the_ground() {
+                return Progress {
+                    feet,
+                    gives_up_for: Some(Posture::Standing),
+                };
+            }
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            if let Some(fall) = self.falls_without_a_hang(feet, rules) {
+                return Progress {
+                    feet,
+                    gives_up_for: Some(Posture::InTheAir(fall)),
+                };
+            }
         }
         self.waiting_s = (self.waiting_s + seconds).min(rules.climb.crowd_wait_s);
-        Some(feet)
+        Progress::on(feet)
     }
 
     /// Carry the time left at the crest into a real fall. Only the contact
@@ -544,9 +617,23 @@ impl Climb {
         let end_s = self.approach_s + self.rise_s;
         let before = self.elapsed_s;
         self.elapsed_s += seconds;
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        self.close_the_hands();
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.walks_to_the_hold() {
+            return self.walk_on(solid, rules);
+        }
         if self.elapsed_s < end_s {
             let here = self.on_the_way(rules);
-            return solid.is_clear(here, rules.body()).then_some(here);
+            // The press swept the legs on the ground this much higher, so that the
+            // edge of a higher slab does not refuse them.
+            let lift_m = if self.boots_are_on_the_ground() {
+                CLEAR_M
+            } else {
+                0.
+            };
+            let asked = here + Vec3::Y * rules.scale.metres(lift_m);
+            return solid.is_clear(asked, rules.body()).then_some(here);
         }
         let left = self.elapsed_s - before.max(end_s);
         if !self.drops(rules) {
@@ -733,6 +820,14 @@ impl ClimbPose {
     pub(super) fn leaves(self) -> f32 {
         (1. - self.up - self.air - self.land).max(0.)
     }
+}
+
+/// A runner looks farther ahead for something to climb.
+fn reach_ahead(speed_m_s: f32, rules: &WalkRules) -> f32 {
+    let climb = rules.climb;
+    rules
+        .scale
+        .metres(climb.reach_m.max(speed_m_s * climb.run_ahead_s))
 }
 
 fn smooth(t: f32) -> f32 {

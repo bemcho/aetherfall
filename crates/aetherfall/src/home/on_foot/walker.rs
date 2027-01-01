@@ -405,9 +405,15 @@ impl Walker {
                 } else {
                     direction
                 };
-                if let Some(climb) =
-                    Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules)
-                {
+                let over =
+                    Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules);
+                // Only a fresh press may look any further than that.
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                let over = over.or_else(|| {
+                    (steering.jumps && self.balance.ready)
+                        .then(|| Climb::straight_over(self, forward, solid, rules))?
+                });
+                if let Some(climb) = over {
                     self.posture = Posture::Climbing(climb);
                     self.facing = yaw_of(climb.forward.xz());
                     return;
@@ -590,14 +596,15 @@ impl Walker {
         if seconds == 0. {
             return Vec2::ZERO;
         }
-        let Some(feet) = climb.advance(self.feet, solid, rules, seconds) else {
-            // The way back and the original standing place were checked
-            // against the people and stone of this very picture.
-            self.feet = climb.from;
-            self.posture = Posture::Standing;
+        let progress = climb.advance(self.feet, solid, rules, seconds);
+        let feet = progress.feet;
+        if let Some(posture) = progress.gives_up_for {
+            // The place was checked against the people and stone of this very picture.
+            self.feet = feet;
+            self.posture = posture;
             self.velocity_m_s = Vec2::ZERO;
             return Vec2::ZERO;
-        };
+        }
         let delta = feet - self.feet;
         self.feet = feet;
         self.walked_m += rules.scale.real(delta.xz().length());

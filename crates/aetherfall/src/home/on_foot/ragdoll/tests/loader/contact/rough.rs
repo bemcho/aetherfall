@@ -13,7 +13,9 @@ use crate::home::on_foot::{
 use bevy::tasks::block_on;
 use std::{mem::discriminant, time::Instant};
 
+mod low_obstacles;
 mod side_flights;
+mod straight_over;
 
 const ROOT: f32 = 1600.;
 const FRAME_S: f32 = 1. / 60.;
@@ -62,7 +64,7 @@ const SILL: Vec3 = Vec3::new(-98.14, ROOT + 19.5, -170.3);
 #[test]
 #[ignore = "opens the installed R21 rock and both fitted skins"]
 fn independent_reach_takes_the_rounded_rock_without_cutting_through_it() {
-    check_pulls((ROCK, INTO_THE_ROCK), 1.);
+    check_pulls((ROCK, INTO_THE_ROCK), Hands::Hang, 1.);
 }
 
 #[test]
@@ -217,19 +219,19 @@ fn flat_takeoffs_keep_the_exact_fitted_jump_on_both_figures() {
 #[test]
 #[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
 fn the_way_over_the_railing_stays_out_of_the_stone() {
-    check_pulls((RAIL, INTO_THE_RAIL), 0.9);
+    check_pulls((RAIL, INTO_THE_RAIL), Hands::Hang, 0.9);
 }
 
 #[test]
 #[ignore = "opens the installed R21 upper court and both fitted skins"]
 fn climb_finish_stays_on_the_upper_court_rail() {
-    check_pulls((COURT, EAST), 1.04);
+    check_pulls((COURT, EAST), Hands::PullAtOnce, 1.04);
 }
 
 #[test]
 #[ignore = "opens the installed door 016 and both fitted skins"]
 fn independent_reach_from_the_rail_to_the_raised_door() {
-    check_pulls((SILL, EAST), 1.85);
+    check_pulls((SILL, EAST), Hands::Hang, 1.85);
 }
 
 /// The skin check uses only the permanent stone. In play the door starts
@@ -388,17 +390,24 @@ fn stair_pavilion_walk_from_the_stair_and_back() {
     }
 }
 
-fn check_pulls(place: (Vec3, f32), rise_m: f32) {
+fn check_pulls(place: (Vec3, f32), hands: Hands, rise_m: f32) {
     let failures: Vec<String> = [Source::Tidewarden, Source::Missing]
         .into_iter()
         .flat_map(|source| [20_u16, 60, 144].map(|rate| (source, rate)))
         .filter_map(|(source, rate)| {
-            pull_up_at(source, rate, place, rise_m)
+            pull_up_at(source, rate, place, hands, rise_m)
                 .err()
                 .map(|why| format!("{source:?} at {rate} Hz: {why}"))
         })
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// What the hands do with a lip: a low one they only pass.
+#[derive(Clone, Copy, PartialEq)]
+enum Hands {
+    Hang,
+    PullAtOnce,
 }
 
 /// Jumps at `focus` facing `yaw`, pulls up and checks that the walker comes
@@ -407,6 +416,7 @@ fn pull_up_at(
     source: Source,
     rate: u16,
     (focus, yaw): (Vec3, f32),
+    hands: Hands,
     rise_m: f32,
 ) -> Result<(), String> {
     let rules = WalkRules::trial();
@@ -522,10 +532,14 @@ fn pull_up_at(
         "PULL {source:?} {rate} Hz held {held} pictures, rose {rose:.3} m, posture {:?}, deepest {deepest:.4} m",
         w.posture
     );
-    if held <= at(0.4) {
+    let held_right = match hands {
+        Hands::Hang => held > at(0.4),
+        Hands::PullAtOnce => held == 0,
+    };
+    if !held_right {
         let notes = take_refusals();
         return Err(format!(
-            "the hands held only {held} pictures: {:?}",
+            "the hands held {held} pictures: {:?}",
             &notes[..notes.len().min(12)]
         ));
     }
@@ -606,6 +620,7 @@ impl SkinProbe {
     /// Check the top and the approaching face first. When the point is
     /// inside, cast from the skin to both sides to find a nearer exit.
     fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
+        const BACK_M: f32 = 0.02;
         let ground = self.space.origin.y;
         let m = |v| v * self.space.unit;
         // A closed panel can continue above the vertical probe. Check
@@ -637,9 +652,18 @@ impl SkinProbe {
             // With no face ahead, only count a boot below the nearby ground.
             // A coping over empty air can be the highest top on the first ray.
             let low = ground + m(0.3);
-            stone
-                .floor(p.with_y(low), 0., low - below)
-                .map_or(0., |(floor, _)| (floor - p.y) / self.space.unit)
+            let under = |p: Vec3| {
+                stone
+                    .floor(p.with_y(low), 0., low - below)
+                    .map_or(0., |(floor, _)| (floor - p.y) / self.space.unit)
+            };
+            // Just before a kerb floor() finds the kerb's top. Somebody who is
+            // clear a little way back is no deeper than that way.
+            if under(p - self.ahead * m(BACK_M)) > 0. {
+                under(p)
+            } else {
+                under(p).min(BACK_M)
+            }
         } else {
             return 0.;
         };
@@ -676,6 +700,17 @@ fn the_rail_coping_is_not_the_floor_under_a_boot() {
         (depth(-0.05) - 0.05).abs() < 0.0001,
         "boot sunk 5 cm into the paving"
     );
+    // The paving ends a centimetre before a low kerb. A toe over that crack is
+    // not under the kerb's top.
+    let mut kerb = climb::obstacle(0.2, 1., 0.);
+    for corner in kerb.iter_mut().flatten() {
+        if corner.y == 0. && corner.z > -0.795 {
+            corner.z += 0.01;
+        }
+    }
+    let kerb = climb::stone(&kerb);
+    let over_the_crack = Vec3::new(0., 0.05, -0.786);
+    assert!(probe.depth_in_stone(&kerb, over_the_crack) <= 0.02);
     // A real face still counts, even when the point is far below the top.
     let inside = probe.depth_in_stone(&stone, Vec3::new(0., 0.12, -0.84));
     assert!((0.049..0.053).contains(&inside), "{inside}");
