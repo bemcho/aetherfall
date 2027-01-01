@@ -1,13 +1,15 @@
 //! A search for orders that serve the player better than the hint. Months are played with varied
 //! orders. On some of their dawns and dusks each order that is open is given in a copy, which then
 //! obeys the hint to the close. Where the best of them meets more Aims than a copy that obeys the
-//! hint from the start, that is a case.
+//! hint from the start, that is a case. `left_out` holds the hint against doing without it.
 //!
 //! The hint has a rule against two kinds of case, and of those none may be left. It is no perfect
 //! player: of each other kind there may be as many as `CEILINGS` counts.
 //!
 //! The hint names no answer to a card, so all copies of a Month answer their cards by the same rule.
 //! To stop a job is no open order (`OpenOrder`), and is not tried; the Months themselves do stop jobs.
+
+mod left_out;
 
 use super::{
     NextStep, Work, WorkEnd,
@@ -36,6 +38,7 @@ use af_sim::{
     ids::Faction,
     outcome::EndReason,
 };
+use left_out::{Cost, StepsLeftOut};
 use std::{cmp::Ordering, collections::BTreeMap, fmt, ops::Range, sync::LazyLock};
 
 /// So many Months are searched with the other tests, and so many by `--ignored`.
@@ -55,6 +58,14 @@ const CEILINGS: [(Kind, usize); 6] = [
     (Kind::Nets, 0),
     (Kind::LateByForecast, 18),
     (Kind::Shelf, 308),
+];
+
+/// The steps in `FEW_MONTHS` that lose an Aim which the Month without them meets.
+const COSTLY_STEPS: [(Cost, usize); 4] = [
+    (Cost::Unwarned, 0),
+    (Cost::Warned, 0),
+    (Cost::TradeUnwarned, 0),
+    (Cost::TradeWarned, 0),
 ];
 
 /// The same row of numbers for the same seed.
@@ -228,9 +239,18 @@ fn open_orders(sim: &HomeSim) -> Vec<HomeAction> {
 }
 
 /// The Aims at the close of a Month that obeys every hint from now on.
-fn aims_of_obeying(mut sim: HomeSim, answers: &Answers) -> Aims {
+fn aims_of_obeying(sim: HomeSim, answers: &Answers) -> Aims {
+    aims_of_taking(sim, answers, next_step)
+}
+
+/// The Aims at the close of a Month that from now on takes the steps that `step_in` names.
+fn aims_of_taking(
+    mut sim: HomeSim,
+    answers: &Answers,
+    step_in: impl Fn(&HomeSim) -> NextStep,
+) -> Aims {
     while !sim.ledger().closed {
-        let step = next_step(&sim);
+        let step = step_in(&sim);
         match obey(&sim, &step, |sim, card| answers.settle(sim, card)) {
             Some(action) => give(&mut sim, action),
             None => run_to_the_next_moment(&mut sim),
@@ -422,6 +442,7 @@ struct Found {
     states: usize,
     orders: usize,
     cases: Vec<Case>,
+    left_out: StepsLeftOut,
     /// The Aims of each Month that obeys the hint from its first day.
     obedient: Vec<Aims>,
 }
@@ -459,6 +480,7 @@ impl Found {
         self.states += 1;
         self.orders += orders.len();
         let obeyed = aims_of_obeying(copy_of(sim), &month.answers);
+        self.left_out.look_at(sim, month, &obeyed);
         for group in in_groups(orders).into_values() {
             self.cases.extend(better_order(sim, month, group, &obeyed));
         }
@@ -524,6 +546,7 @@ impl Found {
         for case in &self.cases {
             println!("{case}");
         }
+        self.left_out.tell();
     }
 
     fn tell_what_obeying_reaches(&self) {
@@ -626,6 +649,12 @@ fn the_other_kinds_of_case_are_as_many_as_their_ceilings() {
     let complaints = CEILINGS.map(|(kind, ceiling)| IN_FEW_MONTHS.complaint(kind, ceiling));
     let complaints: Vec<_> = complaints.into_iter().flatten().collect();
     assert!(complaints.is_empty(), "{}", complaints.join("\n"));
+}
+
+#[test]
+fn the_steps_that_lose_an_aim_are_as_many_as_known() {
+    let counts = Cost::ALL.map(|cost| (cost, IN_FEW_MONTHS.left_out.count(cost)));
+    assert_eq!(counts, COSTLY_STEPS);
 }
 
 #[test]

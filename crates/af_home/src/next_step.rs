@@ -334,10 +334,14 @@ fn reason_for(data: &HomeData, job: &JobChoice) -> Option<WorkReason> {
     }
 }
 
-/// The buttons stand only once the lamp is out. A use that loses an Aim is not offered.
 fn use_worth_building(sim: &HomeSim) -> Option<NextStep> {
+    uses_worth_building(sim).next()
+}
+
+/// The buttons stand only once the lamp is out. A use that loses an Aim is not offered.
+fn uses_worth_building(sim: &HomeSim) -> impl Iterator<Item = NextStep> {
     let now = state_of(sim);
-    sim.buttons().into_iter().find_map(|button| {
+    sim.buttons().into_iter().filter_map(move |button| {
         let built = home_after_building(sim, &button)?;
         if loses_an_aim(&now, &built, sim.data()) {
             return None;
