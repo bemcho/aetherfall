@@ -80,6 +80,8 @@ pub(super) struct Grip {
     age: f32,
     pulling: bool,
     wait_for_w: bool,
+    /// A far fall behind an edge that the player did not ask for.
+    only_w_pulls: bool,
 }
 
 impl Grip {
@@ -363,7 +365,7 @@ impl Climb {
                 && let Some(grab) = grab.held_or_gone_over(wanted_way, rules)
                 && grab.can_go_over(w, solid, rules)
             {
-                return Some(grab);
+                return Some(grab.asks_before_a_far_fall(w, rules));
             }
         }
         None
@@ -693,6 +695,7 @@ impl Climb {
                 age: 0.,
                 pulling: false,
                 wait_for_w: w.balance.forward_held,
+                only_w_pulls: false,
             }),
             from: takeoff,
             takeoff: at,
@@ -793,6 +796,15 @@ impl Climb {
         }
     }
 
+    /// The Space or W still held from the jump is no answer to a far fall beside.
+    fn asks_before_a_far_fall(mut self, w: &Walker, rules: &WalkRules) -> Self {
+        let only_w_pulls = !self.may_fall_behind_it(w, rules);
+        if let Some(grip) = &mut self.grip {
+            grip.only_w_pulls = only_w_pulls;
+        }
+        self
+    }
+
     pub(in super::super) fn request_pull(
         &mut self,
         forward: bool,
@@ -806,7 +818,8 @@ impl Climb {
         if !forward {
             grip.wait_for_w = false;
         }
-        if (auto_pull || (forward && !grip.wait_for_w))
+        let fresh_w = forward && !grip.wait_for_w;
+        if (fresh_w || (auto_pull && !grip.only_w_pulls))
             && grip.age >= CATCH_S
             && self.can_leave_the_hang(solid, rules)
         {

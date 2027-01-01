@@ -216,7 +216,7 @@ impl Climb {
     }
 
     /// A far fall is for the edge that the player faces or names. Nobody is thrown down one beside.
-    fn may_fall_behind_it(&self, w: &Walker, rules: &WalkRules) -> bool {
+    pub(in super::super) fn may_fall_behind_it(&self, w: &Walker, rules: &WalkRules) -> bool {
         require(!self.falls_far(rules) || is_named(w, self.forward), || {
             Refusal::FarFallAside {
                 drop_m: rules.scale.real(self.from.y - self.landing.y),
