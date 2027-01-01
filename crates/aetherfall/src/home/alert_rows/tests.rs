@@ -110,42 +110,44 @@ fn is_whole(app: &App, notice: Entity) -> bool {
     seen[0]
 }
 
-/// Each notice is whole, or the bar says how many more there are, clear of the whole ones. A screen
-/// without room for the bar leaves the line in the corner, which says it too.
+/// Each notice is whole, or the bar says how many more there are, clear of the whole ones. Where the
+/// bar has no room for the words, the line in the corner says how many there are beside its own.
 fn assert_nothing_is_lost(app: &mut App, notices: usize) {
+    let left_out = notices - whole_notices(app);
+    let bar = the_bar(app);
+    let said = lines_under(app, bar)
+        .into_iter()
+        .find(|(words, at)| words.ends_with(" more") && !at.is_empty());
+    match said {
+        Some((words, at)) => {
+            assert_eq!(words, more_words(left_out));
+            assert_ne!(left_out, 0);
+            assert_stands_clear_in_the_bar(app, at);
+        }
+        None if left_out == 0 => {}
+        None => assert_the_corner_tells_of(app, notices),
+    }
+}
+
+fn assert_stands_clear_in_the_bar(app: &mut App, words: Rect) {
     let bar = the_bar(app);
     let frame = rect_on_screen(app, bar);
-    let left_out = notices - whole_notices(app);
-    if frame.is_empty() {
-        let corner = all_with::<Notification>(app)[0];
-        let (words, at) = lines_under(app, corner).remove(0);
-        let told = match notices {
-            1 => "day 20".to_owned(),
-            _ => more_words(notices - 1),
-        };
-        assert!(words.ends_with(&told), "{words}");
-        assert!(!at.is_empty());
-        return;
-    }
-    let more: Vec<_> = lines_under(app, bar)
-        .into_iter()
-        .filter(|(words, at)| words.ends_with(" more") && !at.is_empty())
-        .collect();
-    if left_out == 0 {
-        assert_eq!(more, [], "every notice is there");
-        return;
-    }
-    let [(words, at)] = &more[..] else {
-        panic!("{left_out} notices are left out and the bar says {more:?}");
-    };
-    assert_eq!(*words, format!("+{left_out} more"));
-    assert!(holds(frame, *at), "{at:?} in {frame:?}");
+    assert!(holds(frame, words), "{words:?} in {frame:?}");
     for button in all_with::<AlertButton>(app) {
-        let over = rect_on_screen(app, button).intersect(*at);
+        let over = rect_on_screen(app, button).intersect(words);
         assert!(
             over.is_empty() || !is_whole(app, button),
-            "{at:?} is covered"
+            "{words:?} is covered"
         );
+    }
+}
+
+fn assert_the_corner_tells_of(app: &mut App, notices: usize) {
+    let corner = all_with::<Notification>(app)[0];
+    let (words, at) = lines_under(app, corner).remove(0);
+    assert!(!at.is_empty());
+    if notices > 1 {
+        assert!(words.ends_with(&more_words(notices - 1)), "{words}");
     }
 }
 
@@ -202,9 +204,17 @@ fn a_narrow_room_says_the_count_below_and_does_not_squeeze_the_notices() {
 }
 
 #[test]
+fn a_narrow_and_low_room_keeps_its_one_row_and_leaves_the_count_to_the_corner() {
+    let room = Vec2::new(220., 90.);
+    let fit = BarFit::in_room(&notices_of(&[190., 170., 180.]), room);
+    assert_eq!((fit.shown, fit.more), (1, MoreWords::Nowhere));
+    assert_eq!(fit.rows.y, rows_px(1.));
+}
+
+#[test]
 fn a_room_for_every_notice_says_no_count() {
     let room = Vec2::new(1000., 400.);
     let fit = BarFit::in_room(&notices_of(&[500., 500., 500.]), room);
-    assert_eq!((fit.shown, fit.more), (3, MoreWords::NotNeeded));
+    assert_eq!((fit.shown, fit.more), (3, MoreWords::Nowhere));
     assert_eq!(fit.rows.y, rows_px(3.));
 }

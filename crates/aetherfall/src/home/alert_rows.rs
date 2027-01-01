@@ -38,8 +38,10 @@ pub(super) struct MoreNotices;
 /// Where the bar says how many notices are left out.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 enum MoreWords {
+    /// Every notice is there, or the bar is too small for it: the line in the corner of the screen
+    /// says it too.
     #[default]
-    NotNeeded,
+    Nowhere,
     Beside,
     Below,
 }
@@ -47,7 +49,7 @@ enum MoreWords {
 impl MoreWords {
     fn room(self) -> Vec2 {
         match self {
-            Self::NotNeeded => Vec2::ZERO,
+            Self::Nowhere => Vec2::ZERO,
             Self::Beside => Vec2::new(ACTION_GAP_PX + MORE_WIDTH_PX, 0.),
             Self::Below => Vec2::new(0., ACTION_GAP_PX + MORE_HEIGHT_PX),
         }
@@ -67,17 +69,17 @@ impl BarFit {
     /// `notices` are their sizes, in order. One that has not been laid out yet has none.
     pub(super) fn in_room(notices: &[Vec2], room: Vec2) -> Self {
         let inside = room - Vec2::splat(BAR_FRAME_PX);
-        let whole = Self::saying(MoreWords::NotNeeded, notices, inside);
-        if whole.shown == notices.len() {
-            return whole;
+        let unsaid = Self::saying(MoreWords::Nowhere, notices, inside);
+        if unsaid.shown == notices.len() {
+            return unsaid;
         }
         let beside_width = (inside - MoreWords::Beside.room()).x - ROUNDING_PX;
-        let would_squeeze = notices.iter().any(|notice| notice.x > beside_width);
-        let is_high = inside.y >= ACTION_HEIGHT_PX + MoreWords::Below.room().y;
-        let more = if would_squeeze && is_high {
-            MoreWords::Below
-        } else {
-            MoreWords::Beside
+        let fits_beside = notices.iter().all(|notice| notice.x <= beside_width);
+        let fits_below = inside.y >= ACTION_HEIGHT_PX + MoreWords::Below.room().y;
+        let more = match (fits_beside, fits_below) {
+            (true, _) => MoreWords::Beside,
+            (false, true) => MoreWords::Below,
+            (false, false) => return unsaid,
         };
         Self::saying(more, notices, inside)
     }
@@ -100,7 +102,7 @@ impl BarFit {
 
     pub(super) fn direction(&self) -> FlexDirection {
         match self.more {
-            MoreWords::NotNeeded | MoreWords::Beside => FlexDirection::Row,
+            MoreWords::Nowhere | MoreWords::Beside => FlexDirection::Row,
             MoreWords::Below => FlexDirection::Column,
         }
     }
@@ -244,7 +246,7 @@ fn fit_the_rows(
     }
     for mut node in &mut words {
         node.display = match fit.more {
-            MoreWords::NotNeeded => Display::None,
+            MoreWords::Nowhere => Display::None,
             MoreWords::Beside | MoreWords::Below => Display::Flex,
         };
     }
@@ -258,8 +260,12 @@ fn say_how_many_more(
         .iter()
         .filter(|(node, centre, clip)| !is_seen_whole(node, centre, *clip))
         .count();
+    let said = match left_out {
+        0 => String::new(),
+        _ => more_words(left_out),
+    };
     for mut text in &mut words {
-        text.set_if_neq(Text(more_words(left_out)));
+        text.set_if_neq(Text(said.clone()));
     }
 }
 
