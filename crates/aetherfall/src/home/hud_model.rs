@@ -680,6 +680,12 @@ impl Alerts {
         Some(self.list.remove(index))
     }
 
+    /// Remove every alert that `is_over`.
+    pub(super) fn take_all(&mut self, is_over: impl Fn(&Alert) -> bool) {
+        self.cursor = 0;
+        self.list.retain(|alert| !is_over(alert));
+    }
+
     /// Every alert on the bar, newest first; an empty bar is no alerts at all.
     pub fn list(&self) -> &[Alert] {
         &self.list

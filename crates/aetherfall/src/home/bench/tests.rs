@@ -61,7 +61,7 @@ fn the_window_of_a_later_month_names_its_date() {
     run_to_close(&mut first);
     act_accepted(&mut first, HomeAction::CloseMonth);
     let second = month_after(&first);
-    assert_eq!(shown_for(&second).date, "Year 340, Month 2, day 16");
+    assert_eq!(shown_for(&second).date, "Day 1 of 45");
 }
 
 #[test]

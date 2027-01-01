@@ -32,7 +32,8 @@ const ICON_LINE_PX: f32 = 2.0;
 const TRAY_LEFT_PX: f32 = 220.0;
 const TRAY_MAX_WIDTH_PX: f32 = 636.0;
 
-/// The player opened this window, so it shows in full whatever they did with it before.
+/// The player opened this window, so it shows in full and in front, whatever they did with it
+/// before.
 #[derive(Event)]
 pub(crate) struct OpenInFull(pub Draggable);
 
@@ -454,6 +455,7 @@ fn bring_back_in_full(
 ) {
     let window = opened.event().0;
     places.unpin(window);
+    places.bring_to_front(window);
     match put_away.0.remove(window.0) {
         Some(PutAway::Minimized { .. }) => info!("Home window {} restored", window.0),
         Some(PutAway::Hidden) => info!("Home window {} shown", window.0),
