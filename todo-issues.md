@@ -1780,3 +1780,13 @@ Of 338,368 reached floors 13 stand in r17 only and 5 in r18 only. No named place
 A cure would measure the edge in units, and judge the slope over a foot's width. The game's own body judges the
 slope by triangle too (`gt_collision`, `sweep.rs`), so a cure of the check alone would part it from the game.
 Before that, count the floors within a degree of the limit.
+
+## Three tool tests run nothing when started as scripts, and say so nowhere
+
+`tools/test_walk_flags.py`, `tools/test_walk_splash.py` and
+`tools/test_walk_table_pilot.py` have no `unittest.main()`. Started as
+`python3 tools/test_walk_flags.py` they run no test and exit 0, which reads as
+green. The gate runs them through `unittest discover`, so it is not affected.
+Found 01/01/2027 in `task/home-three-displays`. Suggested fix: add the usual
+last two lines to the three files, and a small test that every
+`tools/test_*.py` has them.
