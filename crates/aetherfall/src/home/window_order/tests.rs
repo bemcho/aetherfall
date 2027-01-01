@@ -62,6 +62,13 @@ fn open_the_bench_card(app: &mut App) {
     settle(app);
 }
 
+/// As a click on its board does.
+fn open_the_tree_wall(app: &mut App) {
+    app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+    app.world_mut().trigger(OpenInFull(TREE_WALL_WINDOW));
+    settle(app);
+}
+
 fn press(app: &mut App, key: KeyCode) {
     tap(app, key);
     settle(app);
@@ -220,9 +227,7 @@ fn enter_gives_no_order_on_a_card_under_the_month_and_works_once_it_is_closed() 
 fn enter_gives_no_order_on_a_card_under_the_tree_wall_and_works_once_it_is_closed() {
     let scratch = Scratch::new("order-enter-tree-wall");
     let (mut app, _) = at_an_open_bench_card(&scratch);
-    app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
-    app.world_mut().trigger(OpenInFull(TREE_WALL_WINDOW));
-    settle(&mut app);
+    open_the_tree_wall(&mut app);
     assert!(stands_before(&mut app, TREE_WALL_WINDOW.0, BENCH_CARD));
 
     assert!(!enter_assigns_the_benches(&mut app));
@@ -233,12 +238,27 @@ fn enter_gives_no_order_on_a_card_under_the_tree_wall_and_works_once_it_is_close
 }
 
 #[test]
+fn the_arrows_choose_no_day_in_the_month_under_the_tree_wall() {
+    let scratch = Scratch::new("order-arrows-tree-wall");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, with_an_idle_bench());
+    press(&mut app, KeyCode::KeyM);
+    open_the_tree_wall(&mut app);
+    let day_before = told_day(&app);
+
+    press(&mut app, KeyCode::ArrowRight);
+    assert_eq!(told_day(&app), day_before);
+
+    press(&mut app, KeyCode::Escape);
+    press(&mut app, KeyCode::ArrowRight);
+    assert_ne!(told_day(&app), day_before);
+}
+
+#[test]
 fn escape_closes_the_tree_wall_before_the_card_under_it() {
     let scratch = Scratch::new("order-escape-tree-wall");
     let (mut app, _) = at_an_open_bench_card(&scratch);
-    app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
-    app.world_mut().trigger(OpenInFull(TREE_WALL_WINDOW));
-    settle(&mut app);
+    open_the_tree_wall(&mut app);
 
     press(&mut app, KeyCode::Escape);
     assert!(!is_open(&mut app, TREE_WALL_WINDOW.0) && is_open(&mut app, BENCH_CARD));

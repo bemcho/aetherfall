@@ -40,7 +40,7 @@ use super::{
 };
 use crate::{
     Action, AppState,
-    camera::a_card_picks_with_the_arrows,
+    camera::the_month_picks_with_the_arrows,
     pause::pause_closed,
     ui_theme::{ACTION_HEIGHT_PX, CAPTION_PX, SURFACE_BORDER_PX, UiFont, UiTheme},
     widgets::{self, Draggable, PANEL_MARGIN_PX, WindowHeader, icon_button, ui_rect},
@@ -129,7 +129,7 @@ fn month_in_view(month: MonthInView) -> bool {
 }
 
 #[derive(Component)]
-struct MonthWindow;
+pub(crate) struct MonthWindow;
 
 #[derive(Component)]
 struct MonthDate;
@@ -158,8 +158,7 @@ pub(super) fn add_month_window(app: &mut App) {
                 toggle_on_the_key.run_if(keys_on_world()),
                 choose_with_the_arrows
                     .run_if(keys_on_world())
-                    .run_if(not(a_card_picks_with_the_arrows))
-                    .run_if(month_in_view),
+                    .run_if(the_month_picks_with_the_arrows),
             )
                 .in_set(HomeSystems::Input)
                 .run_if(resource_exists::<HomeGame>)

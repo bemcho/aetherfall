@@ -122,7 +122,7 @@ mod input;
 mod kite;
 mod library;
 mod month_window;
-pub(crate) use month_window::MonthInView;
+pub(crate) use month_window::{MonthInView, MonthWindow};
 pub(crate) use window_order::WindowOrder;
 mod month_words;
 pub(crate) mod nature;

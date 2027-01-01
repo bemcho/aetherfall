@@ -328,15 +328,21 @@ fn close_on_leaving_home(mut open: ResMut<TreeWallOpen>, mut drag: ResMut<TreeDr
 fn mount_panel(
     open: Res<TreeWallOpen>,
     panels: Query<Entity, With<TreeWallPanel>>,
+    ghosts: Query<Entity, With<TreeGhost>>,
+    mut drag: ResMut<TreeDrag>,
     game: Res<HomeGame>,
-    look: Res<HomeLook>,
-    theme: Res<UiTheme>,
+    (look, theme): (Res<HomeLook>, Res<UiTheme>),
     mut commands: Commands,
 ) {
     if !open.0 {
         for panel in &panels {
             commands.entity(panel).despawn();
         }
+        // Nothing is left that would hear the release of a dragged card.
+        for ghost in &ghosts {
+            commands.entity(ghost).despawn();
+        }
+        drag.cancel();
     } else if panels.is_empty() {
         let wall = WallLook {
             theme: &theme,
@@ -1949,6 +1955,27 @@ mod tests {
         drag_end(&mut app, window, card, hall);
         let storm_salt = assign_job(BENCH_1, research(STORM_SALT));
         assert_eq!(outbox(&app), [storm_salt]);
+    }
+
+    /// As Escape does with the button still down.
+    #[test]
+    fn a_wall_that_closes_during_a_drag_ends_the_drag() {
+        let scratch = Scratch::new("tree-wall-close-in-drag");
+        let (mut app, window) = wall_app(&scratch);
+        let long_count = card_entity(&mut app, LONG_COUNT);
+        drag_start(&mut app, window, long_count);
+        assert_eq!(ghosts(&mut app), 1);
+
+        app.world_mut().resource_mut::<TreeWallOpen>().0 = false;
+        app.update();
+        assert_eq!(ghosts(&mut app), 0);
+        assert!(drag_is_idle(&app));
+
+        app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+        app.update();
+        let storm_salt = card_entity(&mut app, STORM_SALT);
+        drag_start(&mut app, window, storm_salt);
+        assert_eq!(ghosts(&mut app), 1, "the next card can be dragged");
     }
 
     #[test]
