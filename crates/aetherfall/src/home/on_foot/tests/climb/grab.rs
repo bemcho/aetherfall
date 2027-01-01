@@ -125,7 +125,7 @@ fn holding_jump_only_repeats_a_climb_at_a_real_obstacle() {
     panic!("held keys did not carry over to the obstacle: {w:?}");
 }
 
-pub(super) fn next(w: &mut Walker, on: &Stone, keys: Steering, dt: f32) {
+pub(super) fn next(w: &mut Walker, on: &impl Footing, keys: Steering, dt: f32) {
     let rules = WalkRules::in_metres();
     w.follow_keys(keys, 0., on, &rules);
     let delta = w.pace(keys, 0., ANY_VELOCITY, &rules, dt);

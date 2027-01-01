@@ -215,8 +215,8 @@ impl fmt::Display for ResidentRulesError {
             ),
             Self::Benches => write!(
                 f,
-                "benches must have lengths over 0, arrives_m no less than stands_m, shares in \
-                 thousandths, and pieces from more than 0 up to most_pieces"
+                "benches must have lengths and stands_waiting_s over 0, arrives_m no less than \
+                 stands_m, shares in thousandths, and pieces over 0, the fewest first"
             ),
             Self::Share(share_pm) => write!(f, "a visible share of {share_pm} is over {WHOLE_PM}"),
             Self::Size { file } => {
@@ -932,7 +932,8 @@ mod tests {
         assert!(refused("visits_pm: 100", "visits_pm: 1000").contains("benches"));
         assert!(refused("seat_m: 0.60", "seat_m: 0.0").contains("benches"));
         assert!(refused("stands_m: 0.10", "stands_m: 0.30").contains("benches"));
-        assert!(refused("most_pieces: 40", "most_pieces: 29").contains("benches"));
+        assert!(refused("pieces: (10, 30)", "pieces: (30, 10)").contains("benches"));
+        assert!(refused("stands_waiting_s: 15.0", "stands_waiting_s: 0.0").contains("benches"));
         assert!(refused("cycle_m: 1.305", "cycle_m: 0.0").contains("f01"));
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
         assert!(refused("reach_m: 0.3002", "reach_m: 0.0").contains("f01"));

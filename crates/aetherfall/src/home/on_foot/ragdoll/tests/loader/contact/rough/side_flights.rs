@@ -6,7 +6,7 @@ use crate::home::on_foot::walker::yaw_of;
 mod by_the_lanterns;
 
 /// One sloping stretch of the railing, along the top of its kerb, in city units over the root.
-struct Rail {
+pub(super) struct Rail {
     name: &'static str,
     low: Vec3,
     high: Vec3,
@@ -24,7 +24,7 @@ const fn rail(name: &'static str, low: [f32; 3], high: [f32; 3], steps: Vec2) ->
 }
 
 #[rustfmt::skip]
-const RAILS: [Rail; 34] = [
+pub(super) const RAILS: [Rail; 34] = [
     rail("1-1", [-106., 17.96, 66.3], [-90., 22.91, 66.3], Vec2::Y),
     rail("3-1", [-70., 31.48, 66.3], [-54., 36.43, 66.3], Vec2::Y),
     rail("4-0", [-106., 17.96, 71.5], [-90., 22.91, 71.5], Vec2::NEG_Y),
@@ -63,7 +63,7 @@ const RAILS: [Rail; 34] = [
 
 /// From the middle of the railing to the middle of who walks beside it. The body and half a post
 /// are 1.12 wide together.
-const BESIDE: f32 = 1.25;
+pub(super) const BESIDE: f32 = 1.25;
 
 /// The same where a run begins.
 const RUN_UP: f32 = 3.5;
@@ -75,47 +75,33 @@ const FROM_THE_END: f32 = 1.3;
 /// A railing, and how far up it something happens with Space from standing and with Space at a run.
 type Shares<'a> = (&'static str, &'a [f32], &'a [f32]);
 
-/// Where the hands do not take the surveyor over: how far up the railing, with Space from standing
-/// and with Space at a run. Nobody gets over five railings. A wall stands 0.1 real metres behind 3-1
-/// and 10-1 and 0.75 real metres behind east 64-3. Between east 62-4 and 63-3 lies a slot 1.1 real
+/// Where the surveyor does not get over: how far up the railing, with Space from standing and with
+/// Space at a run. They jump on the spot there and never hang. Nobody gets behind five railings. A wall
+/// stands 0.1 real metres behind 3-1 and 10-1 and 0.75 real metres behind east 64-3, and three quarters
+/// up 3-1 the surveyor ends on top of the railing. Between east 62-4 and 63-3 lies a slot 1.1 real
 /// metres wide and up to 5.8 real metres deep.
 #[rustfmt::skip]
-const HELD_BACK: [Shares<'static>; 26] = [
-    ("1-1", &[0.25, 0.5], &[0.25, 0.5]),
-    ("3-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("4-0", &[], &[0.5]),
-    ("5-0", &[], &[0.75]),
-    ("6-1", &[], &[0.75]),
-    ("8-1", &[], &[0.5]),
+const HELD_BACK: [Shares<'static>; 15] = [
+    ("1-1", &[0.5], &[0.25, 0.5]),
+    ("3-1", &[0.25, 0.5], &[0.25, 0.5, 0.75]),
     ("10-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("24-1", &[], &[0.25]),
-    ("26-1", &[0.25, 0.5], &[0.25, 0.5]),
-    ("31-0", &[0.25], &[0.5]),
-    ("35-1", &[0.25], &[0.25]),
-    ("37-1", &[], &[0.25]),
-    ("39-1", &[0.5], &[0.5, 0.75]),
+    ("26-1", &[], &[0.5]),
+    ("31-0", &[0.25], &[]),
+    ("35-1", &[], &[0.25]),
+    ("39-1", &[], &[0.5, 0.75]),
     ("41-0", &[], &[0.5, 0.75]),
-    ("42-0", &[], &[0.5]),
-    ("43-0", &[], &[0.25]),
-    ("44-1", &[], &[0.25]),
     ("46-1", &[0.25], &[0.25]),
-    ("east 62-0", &[0.25], &[0.75]),
+    ("east 62-0", &[0.25], &[]),
     ("east 62-4", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("east 63-0", &[0.75], &[0.5, 0.75]),
+    ("east 63-0", &[], &[0.75]),
     ("east 63-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("east 63-6", &[], &[0.5]),
-    ("east 64-0", &[0.25], &[0.5, 0.75]),
+    ("east 64-0", &[0.25], &[0.5]),
     ("east 64-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("east 64-9", &[], &[0.25]),
 ];
-
-/// Where the surveyor catches the hand rail and keeps hanging from it. In an earlier run of this test
-/// they hung there at a run too. Why is not known.
-const HANGS: [Shares<'static>; 1] = [("31-0", &[0.25], &[])];
 
 impl Rail {
     /// A place `share` of the way up, `beside` city units from the railing, over the steps.
-    fn place(&self, share: f32, beside: f32) -> Vec3 {
+    pub(super) fn place(&self, share: f32, beside: f32) -> Vec3 {
         self.low.lerp(self.high, share) + self.steps.extend(0.).xzy() * beside + Vec3::Y * ROOT
     }
 
@@ -132,17 +118,22 @@ impl Rail {
 }
 
 /// The surveyor in the installed city.
-struct OnTheStairs {
-    surveyor: Walker,
-    rules: WalkRules,
+pub(super) struct OnTheStairs {
+    pub(super) surveyor: Walker,
+    pub(super) rules: WalkRules,
     stone: Stone,
 }
 
 impl OnTheStairs {
-    fn open() -> Self {
+    pub(super) fn open() -> Self {
         let (app, _file) = loaded(Source::Tidewarden);
         let surveyor = app.world().resource::<OnFoot>().walker;
         assert!(surveyor.has_climb && surveyor.balance.ready);
+        Self::with(surveyor)
+    }
+
+    /// The same surveyor in a city of their own.
+    pub(super) fn with(surveyor: Walker) -> Self {
         Self {
             surveyor,
             rules: WalkRules::trial(),
@@ -151,7 +142,7 @@ impl OnTheStairs {
     }
 
     /// The stone with every cell near `feet` read, as the game has it before anybody walks there.
-    fn stone_at(&mut self, feet: Vec3) -> &Stone {
+    pub(super) fn stone_at(&mut self, feet: Vec3) -> &Stone {
         let Stone::City(ground) = &mut self.stone else {
             unreachable!("the city's own ground")
         };
@@ -160,7 +151,7 @@ impl OnTheStairs {
     }
 
     /// The surveyor on the ground at `place`, facing `heading`.
-    fn standing_at(&mut self, place: Vec3, heading: Vec2) -> Walker {
+    pub(super) fn standing_at(&mut self, place: Vec3, heading: Vec2) -> Walker {
         let rules = self.rules;
         Walker {
             feet: feet_under(self.stone_at(place), place, &rules),
@@ -170,7 +161,7 @@ impl OnTheStairs {
     }
 
     /// One frame of `dt` seconds with these keys, the camera looking along `yaw`.
-    fn step(&mut self, walker: &mut Walker, keys: Steering, yaw: f32, dt: f32) {
+    pub(super) fn step(&mut self, walker: &mut Walker, keys: Steering, yaw: f32, dt: f32) {
         let rules = self.rules;
         let stone = self.stone_at(walker.feet);
         walker.follow_keys(keys, yaw, stone, &rules);
@@ -246,26 +237,17 @@ impl std::fmt::Display for Crossing {
     }
 }
 
-/// How far up a railing the surveyor does not get over it, and where they still hang from it.
-#[derive(Default)]
-struct Tries {
-    held: Vec<f32>,
-    hanging: Vec<f32>,
-}
-
 #[test]
 #[ignore = "opens the installed walking cells and the surveyor"]
 fn space_takes_the_surveyor_over_the_side_railings_but_where_named() {
     let mut stairs = OnTheStairs::open();
-    let (mut held, mut hanging) = (Vec::new(), Vec::new());
+    let mut held = Vec::new();
     for rail in &RAILS {
-        let standing = tries_over(&mut stairs, rail, Keys::Space, BESIDE);
-        let running = tries_over(&mut stairs, rail, Keys::SpaceAtARun, RUN_UP);
-        held.push((rail.name, standing.held, running.held));
-        hanging.push((rail.name, standing.hanging, running.hanging));
+        let standing = held_back(&mut stairs, rail, Keys::Space, BESIDE);
+        let running = held_back(&mut stairs, rail, Keys::SpaceAtARun, RUN_UP);
+        held.push((rail.name, standing, running));
     }
     assert_eq!(where_any(&held), HELD_BACK);
-    assert_eq!(where_any(&hanging), HANGS);
 }
 
 /// The railings of `found` where it happened at all.
@@ -277,25 +259,27 @@ fn where_any<'a>(found: &'a [(&'static str, Vec<f32>, Vec<f32>)]) -> Vec<Shares<
         .collect()
 }
 
-/// These keys from `beside` city units before the railing, at three places along it.
-fn tries_over(stairs: &mut OnTheStairs, rail: &Rail, keys: Keys, beside: f32) -> Tries {
-    let mut tries = Tries::default();
+/// These keys from `beside` city units before the railing, at three places along it. How far up it
+/// they do not lead over.
+fn held_back(stairs: &mut OnTheStairs, rail: &Rail, keys: Keys, beside: f32) -> Vec<f32> {
+    let mut held = Vec::new();
     for share in [0.25, 0.5, 0.75] {
         take_refusals();
         let start = stairs.standing_at(rail.place(share, beside), -rail.steps);
         let crossing = cross(stairs, start, keys, rail);
         println!("OVER {} {share} {keys:?}: {crossing}", rail.name);
-        match crossing.posture {
-            Posture::Standing => {}
-            Posture::Climbing(_) => tries.hanging.push(share),
-            other => panic!("{} {share} {keys:?} ends {other:?}", rail.name),
-        }
+        assert_eq!(
+            crossing.posture,
+            Posture::Standing,
+            "{} {share} {keys:?}",
+            rail.name
+        );
         if crossing.behind_m < 0. {
             println!("     refused: {:?}", counted(take_refusals()));
-            tries.held.push(share);
+            held.push(share);
         }
     }
-    tries
+    held
 }
 
 /// These keys, then W while the hands hold, until the walker stands or lies again, for at most 9 s.

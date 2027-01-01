@@ -102,11 +102,19 @@ pub(in super::super) enum Refusal {
         feet_m: [f32; 2],
     },
     NoFaceAbove,
+    // Straight over what ends below the chest.
+    NoFaceBelowTheChest,
+    ReachesTheChest {
+        top_m: f32,
+    },
+    FarFallAside {
+        drop_m: f32,
+    },
     JumpAlreadyReaches {
         gap_m: f32,
         height_m: f32,
     },
-    NotFacingIt {
+    NotTowardsIt {
         dot: f32,
     },
     NoRoomToRise,

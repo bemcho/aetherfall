@@ -5,6 +5,7 @@
 //! them.
 
 mod narrow_tests;
+mod waiting_bench_tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -464,6 +465,12 @@ fn areas_on(table: &TableLayout) -> Vec<Area> {
     city_areas(table, &room).unwrap_or_else(|error| panic!("{error}"))
 }
 
+/// The people of every shipped area in the installed city, if there is one.
+fn shipped_life() -> Option<StreetLife> {
+    let (table, residents) = (installed_table()?, ResidentRules::shipped());
+    Some(StreetLife::on(&table, areas_on(&table), &residents).expect("people"))
+}
+
 /// The installed city's table and the ways of the square.
 fn installed_ways() -> Option<(TableLayout, Streets)> {
     let table = installed_table()?;
@@ -538,7 +545,8 @@ fn people_sit_on_the_benches_of_a_flat_map_and_keep_their_rules() {
     let (grid, origin) = square_map(|_| false);
     let residents = with_visits(100);
     let lanes = proven_lanes(&grid, origin, &ways_of(&square_runs(), HALF_WIDTH_M)).unwrap();
-    let streets = with_places(&grid, origin, lanes, &residents.berth, &Benches::shipped()).unwrap();
+    let streets =
+        with_places(&grid, origin, lanes, &residents.berth, &Benches::to_visit()).unwrap();
     let life = StreetLife::on(&table, vec![Area::whole(streets)], &residents)
         .expect("room for every party");
     let walk = Walk::of(life, &grid);
@@ -614,7 +622,7 @@ fn the_benches_of_the_installed_city_leave_the_parties_places_enough() {
         before.len(),
         gone_from(&before, &after),
     ));
-    assert_eq!(benches.len(), Benches::shipped().all.len());
+    assert_eq!(benches.len(), Benches::to_visit().all.len());
     let life = StreetLife::on(
         &table,
         vec![Area::whole(streets)],
@@ -625,6 +633,22 @@ fn the_benches_of_the_installed_city_leave_the_parties_places_enough() {
     let parties: BTreeSet<usize> = walkers.map(|walker| life.party_of(walker.id)).collect();
     let for_parties = after.iter().filter(|place| place.size == BerthSize::Party);
     assert!(for_parties.count() >= parties.len());
+}
+
+#[test]
+fn the_installed_city_has_a_way_to_every_shipped_bench() {
+    let Some(table) = installed_table() else {
+        return;
+    };
+    let areas = areas_on(&table);
+    let ways = areas.iter().filter_map(|area| area.streets.as_ref());
+    let stops = ways.flat_map(|streets| &streets.stops);
+    let ready = stops.filter(|stop| stop.is_before_a_bench()).count();
+    assert_eq!(
+        ready,
+        Benches::shipped().all.len(),
+        "the log names each bench that is left out"
+    );
 }
 
 #[test]
@@ -734,10 +758,10 @@ fn off_ways_m(ways: &[Vec<Point>], at: Point) -> f32 {
     off_each_m.fold(f32::INFINITY, f32::min)
 }
 
-/// Whoever sits is farther from the lanes than an area reaches, so the ways to the benches count. They
-/// may count for the square alone.
+/// Whoever sits is farther from the lanes than an area reaches, so the ways to the benches count. Those
+/// to a bench may count for its own area alone.
 #[test]
-fn the_ways_to_the_benches_belong_to_the_square_and_to_no_other_area() {
+fn the_ways_to_a_bench_belong_to_its_area_and_to_no_other() {
     let Some(table) = installed_table() else {
         return;
     };
@@ -745,25 +769,19 @@ fn the_ways_to_the_benches_belong_to_the_square_and_to_no_other_area() {
         .into_iter()
         .filter_map(|area| Some((area.name, area.streets?)))
         .collect();
-    let square = &areas::shipped()[0].name;
-    let [_, benches] = places_of(&streets[square]);
-    assert_eq!(benches.len(), Benches::shipped().all.len());
-    let mut others = 0;
-    for (name, streets) in &streets {
-        let ways = ways_people_take(streets);
-        if name == square {
-            assert!(ways.len() > streets.lanes.len());
-        } else {
-            assert_eq!(ways.len(), streets.lanes.len(), "{name} has benches");
-            others += 1;
-        }
-        for bench in &benches {
-            let off_m = off_ways_m(&ways, bench.at);
-            let is_in_the_area = off_m <= areas::REACHES_M;
-            assert_eq!(is_in_the_area, name == square, "{name}: {off_m} m");
+    let mut benches = 0;
+    for (name, streets_there) in &streets {
+        let [_, own] = places_of(streets_there);
+        benches += own.len();
+        for bench in own {
+            for (other, streets) in &streets {
+                let off_m = off_ways_m(&ways_people_take(streets), bench.at);
+                let is_in_the_area = off_m <= areas::REACHES_M;
+                assert_eq!(is_in_the_area, other == name, "{name}, {other}: {off_m} m");
+            }
         }
     }
-    assert!(others > 0);
+    assert_eq!(benches, Benches::shipped().all.len());
 }
 
 #[test]
