@@ -30,6 +30,13 @@ const JOIN: f32 = 0.54;
 const SILL_BLEND: f32 = 0.12;
 const HAND_PHASE: f32 = 0.28;
 
+/// The ways on which a walker looks for an edge in reach, the one they face first. Never behind them.
+pub(super) fn ways_around(facing: f32) -> impl Iterator<Item = Vec2> {
+    [0., FRAC_PI_4, -FRAC_PI_4, FRAC_PI_2, -FRAC_PI_2]
+        .into_iter()
+        .map(move |angle| Vec2::from_angle(angle).rotate(direction_of(facing)))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct ArmReach {
     pub shoulder_m: f32,
@@ -341,21 +348,20 @@ impl Climb {
             return None;
         }
         let stone = solid.climbing_stone()?;
-        let facing = direction_of(w.facing);
+        let wanted_way = jump.wanted_way(w.balance.heading);
         // Prefer the edge in front. A jump beside a wall may turn to a
         // reachable side grip, but never drag a player back to a wall behind.
-        for angle in [0., FRAC_PI_4, -FRAC_PI_4, FRAC_PI_2, -FRAC_PI_2] {
-            let ahead = Vec2::from_angle(angle).rotate(facing);
+        for ahead in ways_around(w.facing) {
             if w.velocity_m_s.dot(ahead) < -0.5 {
                 continue;
             }
             let Some(forward) = Self::face_ahead(w, stone, ahead.extend(0.).xzy(), rules) else {
                 continue;
             };
-            if Self::is_for_the_jump(w, jump.from, stone, forward, rules)
+            if Self::is_for_the_jump(w, wanted_way, jump.from, stone, forward, rules)
                 && let Some(grab) = Self::at_face(w, jump.from, stone, forward, rules)
-                && let Some(grab) = grab.held_or_gone_over(facing, rules)
-                && grab.can_go_over(solid, rules)
+                && let Some(grab) = grab.held_or_gone_over(wanted_way, rules)
+                && grab.can_go_over(w, solid, rules)
             {
                 return Some(grab);
             }
@@ -426,7 +432,7 @@ impl Climb {
         }
         let body = rules.body();
         if hold.forward.dot(forward) <= 0. {
-            return refuse(|| Refusal::NotFacingIt {
+            return refuse(|| Refusal::NotTowardsIt {
                 dot: hold.forward.dot(forward),
             });
         }
@@ -489,7 +495,12 @@ impl Climb {
     }
 
     /// The way straight into the stone in `direction`.
-    fn face_ahead(w: &Walker, stone: &Stone, direction: Vec3, rules: &WalkRules) -> Option<Vec3> {
+    pub(super) fn face_ahead(
+        w: &Walker,
+        stone: &Stone,
+        direction: Vec3,
+        rules: &WalkRules,
+    ) -> Option<Vec3> {
         let (high, range) = Self::hands_reach(w, rules)?;
         // Use the two central columns to resolve an oblique face. A gap
         // between the hands can leave either column in air.

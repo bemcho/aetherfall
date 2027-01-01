@@ -26,15 +26,21 @@ enum Keys {
     WalkIn,
     SpaceWhileWalking,
     SpaceAtARun,
+    SpaceAfterWalkingIn,
 }
 
 impl Keys {
+    /// So long W leads into the obstacle, and so long after the start of it Space follows.
+    const WALKS_IN: u32 = 36;
+    const STANDS_BY: u32 = 66;
+
     fn at(self, frame: u32) -> Steering {
         let (walks, jumps) = match self {
             Self::Space => (false, frame == 0),
             Self::WalkIn => (true, false),
             Self::SpaceWhileWalking => (true, frame == 30),
             Self::SpaceAtARun => (true, frame == 12),
+            Self::SpaceAfterWalkingIn => (frame < Self::WALKS_IN, frame == Self::STANDS_BY),
         };
         Steering {
             forward: f32::from(walks),
@@ -617,9 +623,21 @@ impl SkinProbe {
         }
     }
 
+    /// How deep `p` is in the stone. A sole that touches a tread below a handrail reads as deep as
+    /// the tread is wide. What is clear a hair higher is no deeper than that hair.
+    fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
+        const HAIR_M: f32 = 0.002;
+        let depth = self.depth_at(stone, p);
+        if depth <= HAIR_M {
+            return depth;
+        }
+        let higher = p + Vec3::Y * HAIR_M * self.space.unit;
+        depth.min(self.depth_at(stone, higher) + HAIR_M)
+    }
+
     /// Check the top and the approaching face first. When the point is
     /// inside, cast from the skin to both sides to find a nearer exit.
-    fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
+    fn depth_at(&self, stone: &Stone, p: Vec3) -> f32 {
         const BACK_M: f32 = 0.02;
         let ground = self.space.origin.y;
         let m = |v| v * self.space.unit;
@@ -714,6 +732,21 @@ fn the_rail_coping_is_not_the_floor_under_a_boot() {
     // A real face still counts, even when the point is far below the top.
     let inside = probe.depth_in_stone(&stone, Vec3::new(0., 0.12, -0.84));
     assert!((0.049..0.053).contains(&inside), "{inside}");
+}
+
+#[test]
+fn a_boot_on_the_tread_below_a_handrail_is_not_in_the_stone() {
+    let flight = climb::below_chest::low_obstacles()
+        .into_iter()
+        .find(|low| low.name.contains("rises 0.31"))
+        .expect("the handrail of a flight");
+    let rules = WalkRules::in_metres();
+    let probe = SkinProbe::new(&flight.stone, Vec3::ZERO, Vec3::NEG_Z, &rules);
+    let depth = |x, y| probe.depth_in_stone(&flight.stone, Vec3::new(x, y, -0.855));
+    let touches = depth(0.2524, 0.1555);
+    assert!(touches < 0.003, "on the tread at 0.155 m: {touches}");
+    let sunk = depth(0.4, 0.105);
+    assert!((sunk - 0.05).abs() < 0.001, "5 cm in that tread: {sunk}");
 }
 
 #[test]
