@@ -141,7 +141,7 @@ impl Climb {
         let way = WayToTheHold::new(w.feet, over.start, rules);
         let turn = turn_between(w.facing, yaw_of(over.forward.xz()));
         let turns_s = turn.abs() / TURN_RATE;
-        let over = over.walked_from(way, way.end(stone, rules)?, turns_s, rules);
+        let over = over.walked_from(way, way.end(stone, rules)?, turns_s);
         over.can_go_over(w, solid, rules).then_some(over)
     }
 
@@ -250,13 +250,7 @@ impl Climb {
     }
 
     /// The hands reach out once the walker has turned to the obstacle, or they would reach past it.
-    fn walked_from(
-        mut self,
-        way: WayToTheHold,
-        start: Vec3,
-        turns_s: f32,
-        rules: &WalkRules,
-    ) -> Self {
+    fn walked_from(mut self, way: WayToTheHold, start: Vec3, turns_s: f32) -> Self {
         self.from = way.from;
         self.start = start;
         self.takeoff = start;
