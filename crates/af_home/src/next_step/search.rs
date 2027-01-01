@@ -53,7 +53,7 @@ const CEILINGS: [(Kind, usize); 6] = [
     (Kind::Finding, 30),
     (Kind::Readying, 12),
     (Kind::Nets, 0),
-    (Kind::LateByForecast, 15),
+    (Kind::LateByForecast, 18),
     (Kind::Shelf, 308),
 ];
 
