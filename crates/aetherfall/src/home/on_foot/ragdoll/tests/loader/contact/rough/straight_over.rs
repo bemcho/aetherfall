@@ -81,7 +81,7 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
             .expect("a skin with points")
     };
     let press = usize::from(rate) / 4;
-    let mut hung = false;
+    let (mut hung, mut climbed) = (false, false);
     let mut worst: Vec<(f32, usize, Vec<Mat4>)> = Vec::new();
     for tick in 0..press + usize::from(rate) * 4 {
         let keys = Steering {
@@ -95,9 +95,12 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
         if tick < press {
             continue;
         }
-        // Who stands has the soles of somebody who walks there.
-        if tick > press && walk.walker.posture == Posture::Standing {
-            break;
+        // A free fall after the climb and the standing after it are no part of it.
+        match walk.walker.posture {
+            Posture::Climbing(_) => climbed = true,
+            Posture::Standing if tick > press => break,
+            _ if climbed => continue,
+            _ => {}
         }
         let palette = sampled.palette(world);
         let depth_m = deepest_of(world, &sampled, palette.clone()).0;
