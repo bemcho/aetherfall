@@ -2406,7 +2406,11 @@ mod tests {
             -level_way(forward(), 0., 1.4, 0.05)
         );
         keys.press(KeyCode::KeyW);
-        assert_eq!(steering(&keys), Steering::default());
+        let nowhere = Steering {
+            holds_w: true,
+            ..default()
+        };
+        assert_eq!(steering(&keys), nowhere);
     }
 
     #[test]
