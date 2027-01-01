@@ -727,6 +727,23 @@ pub(super) mod tests {
         }
     }
 
+    /// Fails if the tower is open behind somebody who climbs past over the foot door, as if they stood in it.
+    #[test]
+    fn the_wall_stands_behind_whoever_climbs_past_over_the_foot_door() {
+        for step in [16, 17] {
+            let feet = on_the_step(step, 0.85);
+            let sight = Sight::from_behind(feet, STANDING_M, 180., -15.);
+            for strip in [11, 0, 1] {
+                let wall = Piece::Wall { strip, ring: 8 };
+                assert!(sight.shows(&part(wall)), "{wall:?}, step {step}");
+            }
+            for side in [PANELS - 1, 0, 1] {
+                let panel = Piece::Panel(Panel { storey: 0, side });
+                assert!(sight.shows(&part(panel)), "{panel:?}, step {step}");
+            }
+        }
+    }
+
     /// The piers beside the door stand on the ground, so they stay as they were.
     #[test]
     fn the_wall_beside_the_foot_door_stands_while_the_player_is_in_it() {
