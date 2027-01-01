@@ -654,6 +654,24 @@ fn space_at_the_refused_edge_over_the_deepest_fall_is_a_hop_on_the_spot() {
     assert!(tried.ends_m.abs() < ROUNDED_M, "{row}");
 }
 
+/// The slab before the Weigh House, 2.2 units south of the box where its rooms answer: east, height
+/// over the root and south of the feet, and where its edge is.
+const BESIDE_THE_ROOMS: (Vec3, Vec2) = (Vec3::new(22.5, 57., -0.6), Vec2::X);
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn the_edge_beside_the_house_with_rooms_is_gone_over() {
+    let mut city = OnTheStairs::open();
+    let edge = railing_at(&mut city, BESIDE_THE_ROOMS);
+    for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
+        let coming = Coming::with(keys);
+        let tried = press(&mut city, &edge, coming).expect("room to stand there");
+        let row = row(&edge, coming, &tried);
+        println!("LOW;{row}");
+        assert_eq!(tried.came_to, Outcome::Over, "{row}");
+    }
+}
+
 /// Prints a line for each low obstacle of the city and each way to come at it.
 #[test]
 #[ignore = "walks through the whole installed city with the surveyor"]
