@@ -529,6 +529,8 @@ pub(super) mod tests {
     pub(in super::super) const CROUCHED_M: f32 = 1.28;
     /// So far up, in degrees, the walk's eye can look from 5 m behind.
     const FARTHEST_UP: f32 = 47.6;
+    /// How far a reaching jump lifts the feet (`data/home/walk_trial.ron`).
+    const HIGHEST_JUMP_M: f32 = 0.84;
 
     fn part(piece: Piece) -> Part {
         Part {
@@ -794,16 +796,18 @@ pub(super) mod tests {
     /// Fails if a part of the door's wall stands or goes without the rest while the player is in the door.
     #[test]
     fn the_wall_round_the_foot_door_stands_or_goes_as_one() {
-        for z in (0..22_u8).map(|z| 0.85 + 0.05 * f32::from(z)) {
+        for feet in (0..22_u8).flat_map(|z| {
+            let z = 0.85 + 0.05 * f32::from(z);
+            [0., HIGHEST_JUMP_M].map(|up| Vec3::new(0., up, z))
+        }) {
             for back in (0..360_u16).step_by(5) {
-                let feet = Vec3::new(0., 0., z);
                 let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), -15.);
                 let is_drawn = sight.shows(&part(Piece::WayIn));
                 let panels = [PANELS - 1, 0, 1].map(|side| Piece::Panel(Panel { storey: 0, side }));
                 let over_it = [11, 0, 1].map(|strip| Piece::Wall { strip, ring: 6 });
                 for piece in panels.into_iter().chain(over_it) {
                     let has_piece = sight.shows(&part(piece));
-                    assert_eq!(has_piece, is_drawn, "{piece:?}, {z} m out, back {back}");
+                    assert_eq!(has_piece, is_drawn, "{piece:?}, feet {feet}, back {back}");
                 }
             }
         }
