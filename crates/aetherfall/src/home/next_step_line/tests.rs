@@ -570,6 +570,7 @@ fn a_hint_of_two_lines_leaves_the_open_month_as_it_is() {
     always_answer(&mut app, let_time_run);
     app.world_mut().trigger(OpenTheMonth);
     settle(&mut app);
+    assert!(!stands_in_two_lines(&mut app));
     let one_line = hint_rect(&mut app);
     let month = (window_rect(&mut app, MONTH_WINDOW), day_cells(&mut app));
 
@@ -580,7 +581,7 @@ fn a_hint_of_two_lines_leaves_the_open_month_as_it_is() {
         "{one_line:?}\n{two_lines:?} {words:?}\nThe Month at {:?}",
         month.0
     );
-    assert!(two_lines.height() > 1.5 * one_line.height(), "{words:?}");
+    assert!(stands_in_two_lines(&mut app), "{words:?}");
     let month_now = (window_rect(&mut app, MONTH_WINDOW), day_cells(&mut app));
     assert_eq!(month_now, month);
     assert!(two_lines.max.y <= month.0.min.y, "{two_lines:?} {month:?}");
@@ -589,6 +590,16 @@ fn a_hint_of_two_lines_leaves_the_open_month_as_it_is() {
 fn hint_rect(app: &mut App) -> Rect {
     let (entity, _) = line(app).expect("a hint");
     rect_on_screen(app, entity)
+}
+
+/// Whether the last words stand under the first.
+fn stands_in_two_lines(app: &mut App) -> bool {
+    let (entity, _) = line(app).expect("a hint");
+    let words = app.world().get::<Children>(entity).unwrap();
+    let [first, .., last] = words[..] else {
+        panic!("a label, a thing to do and a reason");
+    };
+    rect_on_screen(app, last).min.y > rect_on_screen(app, first).center().y
 }
 
 /// They are others once the picture is drawn again.
