@@ -1,7 +1,13 @@
 //! The walk on the cells of a made-up city, through the whole app.
 
 use std::{
+    future::poll_fn,
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -466,6 +472,8 @@ fn the_mark_waits_for_all_cells_whose_stone_could_hide_the_street() {
     updates(&mut hidden.app, 20);
 
     assert!(!mark_is_shown(&mut hidden.app));
+    click(&mut hidden.app);
+    until(&mut hidden.app, |app| says(app, NO_START_HERE));
 }
 
 #[test]
@@ -557,6 +565,110 @@ fn leaving_takes_the_citys_stone_and_the_next_walk_reads_it_again() {
         assert!(!app.world().contains_resource::<Stone>(), "{walk}");
         assert!(app.world().get_entity(figure).is_err(), "{walk}");
         assert_eq!(house_models(app), 0, "{walk}");
+    }
+}
+
+#[test]
+fn a_click_right_after_g_starts_the_walk_once_the_stone_is_there() {
+    let mut town = town("click-at-once", paving);
+    let at = town.at;
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    let gate = hold_the_loading_back(app);
+
+    click(app);
+    // Nobody waits with the pointer on the place.
+    move_the_pointer_away(app);
+    updates(app, 5);
+    assert!(!app.world().contains_resource::<OnFoot>());
+    gate.store(true, Ordering::Release);
+    until(app, |app| app.world().contains_resource::<OnFoot>());
+
+    assert!(feet(app).xz().distance(at.xz()) < 0.5, "{}", feet(app));
+}
+
+#[test]
+fn a_right_click_forgets_a_click_that_waits() {
+    let mut town = town("click-taken-back", paving);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    let _shut = hold_the_loading_back(app);
+    click(app);
+    mouse(app, MouseButton::Right, Pressed);
+    app.update();
+    mouse(app, MouseButton::Right, Released);
+
+    tap(app, KeyCode::KeyG);
+    until(app, mark_is_shown);
+    updates(app, 20);
+
+    assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+/// The city's stone as it is right after G, and until the gate that is returned opens.
+fn hold_the_loading_back(app: &mut App) -> Arc<AtomicBool> {
+    let world = app.world_mut();
+    world.remove_resource::<Stone>();
+    let root = world.resource::<HomeLook>().table.root_height_m();
+    let loading = stone::load(world.get_resource::<StoneFiles>(), root);
+    let gate = Arc::new(AtomicBool::new(false));
+    let opened = gate.clone();
+    let behind_the_gate = AsyncComputeTaskPool::get().spawn(async move {
+        poll_fn(|context| {
+            if opened.load(Ordering::Acquire) {
+                return Poll::Ready(());
+            }
+            context.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await;
+        loading.await
+    });
+    world.resource_mut::<Trial>().loading = Some(behind_the_gate);
+    gate
+}
+
+#[test]
+fn a_click_that_waits_is_forgotten_when_home_is_left() {
+    let mut town = town("click-leave-home", paving);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    let _shut = hold_the_loading_back(app);
+    click(app);
+
+    tap(app, KeyCode::F9);
+    tap(app, KeyCode::F9);
+    tap(app, KeyCode::KeyG);
+    until(app, |app| app.world().contains_resource::<Stone>());
+    updates(app, 20);
+
+    assert!(app.world().resource::<Trial>().mark.is_some());
+    assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+#[test]
+fn a_click_that_waits_is_forgotten_under_a_window_and_the_player_is_told() {
+    let mut town = town("click-under-a-window", paving);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    let gate = hold_the_loading_back(app);
+    click(app);
+
+    let window = app.world_mut().spawn(Dialog::default()).id();
+    app.update();
+    assert!(says(app, CLICK_AGAIN));
+    app.world_mut().despawn(window);
+    gate.store(true, Ordering::Release);
+    until(app, mark_is_shown);
+
+    assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+fn move_the_pointer_away(app: &mut App) {
+    let world = app.world_mut();
+    let mut windows = world.query::<&mut Window>();
+    for mut window in windows.iter_mut(world) {
+        window.set_cursor_position(Some(Vec2::new(2., 2.)));
     }
 }
 

@@ -338,6 +338,16 @@ impl Ground {
         })
     }
 
+    /// Whether `is_held_at` says its last word of `places`: what it misses there, if anything, is
+    /// never read.
+    pub(super) fn is_settled_at(&self, places: &[Vec3]) -> bool {
+        self.tiles_at(places).take(TILES_IN_SIGHT).all(|tile| {
+            !self.sources.contains_key(&tile)
+                || self.failed.contains(&tile)
+                || self.is_held_with(tile, &self.shown_houses)
+        })
+    }
+
     /// Whether whoever came down at `feet` is in water too deep to walk in, or will be: from an edge
     /// that holds the feet over lower floor the next step leads down.
     pub(super) fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
