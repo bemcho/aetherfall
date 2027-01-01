@@ -348,7 +348,7 @@ impl Climb {
             return None;
         }
         let stone = solid.climbing_stone()?;
-        let wanted_way = w.wanted_way(w.balance.heading);
+        let wanted_way = jump.wanted_way(w.balance.heading);
         // Prefer the edge in front. A jump beside a wall may turn to a
         // reachable side grip, but never drag a player back to a wall behind.
         for ahead in ways_around(w.facing) {
@@ -361,7 +361,7 @@ impl Climb {
             if Self::is_for_the_jump(w, wanted_way, jump.from, stone, forward, rules)
                 && let Some(grab) = Self::at_face(w, jump.from, stone, forward, rules)
                 && let Some(grab) = grab.held_or_gone_over(wanted_way, rules)
-                && grab.can_go_over(solid, rules)
+                && grab.can_go_over(w, solid, rules)
             {
                 return Some(grab);
             }

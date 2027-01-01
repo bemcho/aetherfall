@@ -346,7 +346,9 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try>
             in_the_air.extend(take_refusals().into_iter().filter(|why| {
                 matches!(
                     why,
-                    ClimbRefusal::NotTowardsIt { .. } | ClimbRefusal::NoPull { .. }
+                    ClimbRefusal::NotTowardsIt { .. }
+                        | ClimbRefusal::NoPull { .. }
+                        | ClimbRefusal::FarFallAside { .. }
                 )
             }));
         }

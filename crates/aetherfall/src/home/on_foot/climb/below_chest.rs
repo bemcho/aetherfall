@@ -2,7 +2,7 @@
 //! clip of the ordinary climb has no hold, the hands take the lip from where
 //! the walker stands, or from the jump, and the same pull carries the body on
 //! without a hang in between.
-use super::super::walker::{TURN_RATE, Walker, turn_between, yaw_of};
+use super::super::walker::{TURN_RATE, Walker, direction_of, turn_between, yaw_of};
 use super::{
     grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S, ways_around},
     holds::nearest_face,
@@ -21,6 +21,13 @@ fn is_wanted(wanted_way: Option<Vec2>, forward: Vec3) -> bool {
         let dot = forward.xz().dot(way);
         require(dot >= TOWARDS_IT, || Refusal::NotTowardsIt { dot })
     })
+}
+
+/// Whether the walker faces what lies across `forward`, or a held key leads to it.
+fn is_named(w: &Walker, forward: Vec3) -> bool {
+    [direction_of(w.facing), w.balance.heading]
+        .into_iter()
+        .any(|way| forward.xz().dot(way) >= TOWARDS_IT)
 }
 
 /// How high the chest is of somebody who stands on `ground`.
@@ -131,7 +138,7 @@ impl Climb {
         let turn = turn_between(w.facing, yaw_of(over.forward.xz()));
         let turns_s = turn.abs() / TURN_RATE;
         let over = over.walked_from(way, way.end(stone, rules)?, turns_s, rules);
-        over.can_go_over(solid, rules).then_some(over)
+        over.can_go_over(w, solid, rules).then_some(over)
     }
 
     /// Over the low obstacle in arm's reach that is nearest to the facing, for somebody who stands
@@ -192,13 +199,25 @@ impl Climb {
     /// way. The pictures ask for the swing from ever higher up: slanted from the
     /// ground at first and level at last. What shuts it after that ends the
     /// climb, see `falls_without_a_hang`.
-    pub(super) fn can_go_over(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
+    pub(super) fn can_go_over(&self, w: &Walker, solid: &impl Footing, rules: &WalkRules) -> bool {
         let Some(grip) = self.grip else {
             return false;
         };
-        self.can_pull(solid, rules)
-            && (self.hanging()
-                || self.swings_past_the_landing(grip.begins(), solid, rules, ClimbCheck::Launch))
+        if self.hanging() {
+            return self.can_pull(solid, rules);
+        }
+        self.may_fall_behind_it(w, rules)
+            && self.can_pull(solid, rules)
+            && self.swings_past_the_landing(grip.begins(), solid, rules, ClimbCheck::Launch)
+    }
+
+    /// A far fall is for the edge that the player faces or names. Nobody is thrown down one beside.
+    fn may_fall_behind_it(&self, w: &Walker, rules: &WalkRules) -> bool {
+        require(!self.falls_far(rules) || is_named(w, self.forward), || {
+            Refusal::FarFallAside {
+                drop_m: rules.scale.real(self.from.y - self.landing.y),
+            }
+        })
     }
 
     /// Hands that hold can wait, a pull that has begun cannot. So it only begins

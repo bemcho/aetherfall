@@ -107,6 +107,9 @@ pub(in super::super) enum Refusal {
     ReachesTheChest {
         top_m: f32,
     },
+    FarFallAside {
+        drop_m: f32,
+    },
     JumpAlreadyReaches {
         gap_m: f32,
         height_m: f32,

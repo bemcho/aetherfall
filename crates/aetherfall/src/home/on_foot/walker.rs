@@ -253,6 +253,15 @@ fn turned(from: f32, to: f32, most: f32) -> f32 {
     from + turn_between(from, to).clamp(-most, most)
 }
 
+/// Where the player wants to go: as the keys lead, or without one as the walker goes. Nothing for
+/// somebody who stands.
+pub(super) fn wanted_way(heading: Vec2, velocity_m_s: Vec2) -> Option<Vec2> {
+    if heading != Vec2::ZERO {
+        return Some(heading);
+    }
+    (velocity_m_s.length() > STANDS_M_S).then(|| velocity_m_s.normalize())
+}
+
 /// The level direction that the keys mean, of length 1, or nothing.
 pub(super) fn heading(steering: Steering, view_yaw: f32) -> Vec2 {
     let local = Vec2::new(steering.right, -steering.forward).normalize_or_zero();
@@ -406,7 +415,7 @@ impl Walker {
         if (steering.jumps || continuing) && self.posture == Posture::Standing {
             if self.has_climb && steering.rolls.is_none() {
                 let direction = heading(steering, view_yaw);
-                let wanted_way = self.wanted_way(direction);
+                let wanted_way = wanted_way(direction, self.velocity_m_s);
                 let forward = wanted_way.unwrap_or_else(|| direction_of(self.facing));
                 let over =
                     Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules);
@@ -469,15 +478,6 @@ impl Walker {
             self.facing = yaw_of(climb.forward.xz());
         }
         self.posture = Posture::Climbing(climb);
-    }
-
-    /// Where the player wants to go: as the keys lead, or without one as the walker goes. Nothing
-    /// for somebody who stands.
-    pub(super) fn wanted_way(&self, heading: Vec2) -> Option<Vec2> {
-        if heading != Vec2::ZERO {
-            return Some(heading);
-        }
-        (self.velocity_m_s.length() > STANDS_M_S).then(|| self.velocity_m_s.normalize())
     }
 
     /// Down at once, to lie only where the whole length fits. Up again as far as there is room.
