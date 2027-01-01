@@ -22,7 +22,7 @@ use super::{
         BOARD_MEASURES, BoardCause, BoardValue, HomeHud, HudState, fly, sync_board, sync_text,
         update_hud_state, write_text,
     },
-    hud_model::{Alert, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
+    hud_model::{Alert, AlertKind, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
     layout::Place,
     text::{HomeText, faction_name, measure_name},
 };
@@ -153,8 +153,10 @@ pub(crate) fn add(app: &mut App) {
         .add_systems(
             Update,
             (
-                collect_alerts.run_if(resource_exists::<HomeGame>),
-                sync_alerts_bar.after(collect_alerts),
+                (collect_alerts, take_the_notices_of_benches_at_work)
+                    .chain()
+                    .run_if(resource_exists::<HomeGame>),
+                sync_alerts_bar.after(take_the_notices_of_benches_at_work),
                 sync_selection_panel
                     .after(update_hud_state)
                     .before(sync_board),
@@ -251,6 +253,23 @@ fn take_the_answered(alerts: &mut Alerts, prompt: Prompt, sim: &HomeSim, look: &
         .rposition(|alert| raised_on(alert.day).is_some_and(|raised| raised.text == alert.text));
     if let Some(index) = answered {
         alerts.take(index);
+    }
+}
+
+/// "Bench 1 is free" holds until the Bench has a job, whoever gave it. As the fixed nets end, both
+/// Benches are called free while a last round may still run: the Bench card does not call that one
+/// free, and neither does the bar.
+fn take_the_notices_of_benches_at_work(game: Res<HomeGame>, mut alerts: ResMut<HomeAlerts>) {
+    let benches = &game.sim.ledger().benches;
+    let is_over = |alert: &Alert| match (alert.kind, alert.place) {
+        (AlertKind::BenchFree, Some(Place::BenchHall(bench))) => {
+            benches[usize::from(bench.0)].project.is_some()
+        }
+        _ => false,
+    };
+    // Asked first: a list that is written to is drawn again.
+    if alerts.0.list().iter().any(is_over) {
+        alerts.0.take_all(is_over);
     }
 }
 
