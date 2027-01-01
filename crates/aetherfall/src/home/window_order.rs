@@ -36,7 +36,7 @@ impl WindowOrder<'_, '_> {
     }
 
     /// Whether a window that stands before `card` lies over any part of it.
-    pub(super) fn lies_under_a_window(&self, card: Entity) -> bool {
+    pub(crate) fn lies_under_a_window(&self, card: Entity) -> bool {
         let Ok((node, place)) = self.frames.get(card) else {
             return false;
         };
