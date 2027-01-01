@@ -26,6 +26,7 @@ use super::{
     cards::BenchPanelCard,
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
     layout::Place,
+    month_words::date_words,
     scene::proved_findings,
     text,
     ui_toggle::RockCityView,
@@ -399,7 +400,7 @@ fn spawn(
                 body.spawn(header_row()).with_children(|details| {
                     details.spawn(widgets::styled_text(
                         theme,
-                        text::date_line(sim, sim.ledger().day),
+                        date_words(sim, &look.text),
                         TextStyle::Figure,
                     ));
                     label(

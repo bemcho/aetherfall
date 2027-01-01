@@ -40,6 +40,7 @@ use super::{
     },
     finished_months::{self, KeptMonth},
     hud_alerts::HomeAlerts,
+    month_words::date_words,
     save_slot::{SaveError, saved_line},
     text::{HomeText, phase_name},
     travel::Weighing,
@@ -698,7 +699,8 @@ impl SavedGames<'_> {
         }
     }
 
-    /// "Month 1, day 19, Dawn, 12 minutes ago", of the Month that `open` makes of the save.
+    /// "Month 1: Day 19 of 45, Dawn, 12 minutes ago", of the Month that `open` makes of the save. The
+    /// Month has the number that its finished save is named by.
     fn contents(
         &self,
         stored: Option<&StoredSave>,
@@ -707,11 +709,10 @@ impl SavedGames<'_> {
         let stored = stored.ok_or(Refusal::Unreadable)?;
         let sim = open(stored.file.clone())?;
         let text = &self.look.text;
-        let date = sim.date_of(sim.day());
         let month = text
             .line("saves.month")
-            .replace("{month}", &date.month.to_string())
-            .replace("{day}", &date.day.to_string())
+            .replace("{month}", &sim.month().to_string())
+            .replace("{date}", &date_words(&sim, text))
             .replace("{phase}", phase_name(text, sim.phase()))
             .replace("{age}", &age_line(stored.written, SystemTime::now(), text));
         Ok(if stored.file.made_with_other_rules(sim.data()) {

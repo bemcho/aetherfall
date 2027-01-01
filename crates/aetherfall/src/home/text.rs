@@ -496,7 +496,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("saves.slot", &["n"]),
     ("saves.autosave", &[]),
     ("saves.empty", &[]),
-    ("saves.month", &["month", "day", "phase", "age"]),
+    ("saves.month", &["month", "date", "phase", "age"]),
     ("saves.earlier_rules", &["month"]),
     ("saves.age.now", &[]),
     ("saves.age.minute", &[]),
@@ -918,8 +918,8 @@ pub(super) fn check_placeholders(text: &str, placeholders: &[&str]) -> Result<()
     }
 }
 
-/// The date of `day` of the Month `sim` plays. Every date a window names comes from here, so none
-/// can name another Month's.
+/// The city's own date on `day` of the Month that `sim` plays, as the clock and the Tally lines name
+/// it. The windows count the days of the Month: `month_words::words_of_day`.
 pub fn date_line(sim: &HomeSim, day: Day) -> String {
     let date = sim.date_of(day);
     format!("Year {}, Month {}, day {}", date.year, date.month, date.day)

@@ -43,6 +43,7 @@ use crate::{
             ShelfItem, SourceLink,
         },
         month_window::{CloseTheMonth, DayCell},
+        month_words::{date_words, words_of_day},
         news_panel::{NewsButton, NewsClose, NewsOpen, NewsSwitchButton},
         next_step_line::NextStepLine,
         on_foot::{WALK_KEY, WalkButton},
@@ -51,7 +52,7 @@ use crate::{
         scene::{
             LampPlate, PlaceLabel, PropLabel, SilhouetteLabel, TallyName, TallyWallLine, VaultCard,
         },
-        text::{Pick, faction_name},
+        text::{HomeText, Pick, faction_name},
         time_buttons::{ClockHold, ClockHolds, TimeButton},
         travel::ResultCard,
         tree_wall::{CloseTreeWall, FieldColumn, HallTarget, QuestionTile, TagButton, TreeCard},
@@ -575,12 +576,13 @@ fn why_not(answer: Result<(), HomeRefusal>) -> Tip {
 fn describe_time_buttons(
     mut pen: Pen,
     game: Res<HomeGame>,
+    look: Res<HomeLook>,
     holds: ClockHolds,
     buttons: Query<(Entity, &TimeButton)>,
 ) {
     let hold = holds.hold(&game);
     for (node, &button) in &buttons {
-        let words = time_words(&pen, &game, button, hold);
+        let words = time_words(&pen, &game, &look.text, button, hold);
         pen.put(node, words);
     }
 }
@@ -597,11 +599,17 @@ fn describe_walk_button(mut pen: Pen, bare: Query<Entity, (With<WalkButton>, Wit
 }
 
 /// What a time button does, and then why it is grey, or else its key.
-fn time_words(pen: &Pen, game: &HomeGame, button: TimeButton, hold: Option<ClockHold>) -> Tooltip {
+fn time_words(
+    pen: &Pen,
+    game: &HomeGame,
+    text: &HomeText,
+    button: TimeButton,
+    hold: Option<ClockHold>,
+) -> Tooltip {
     let about = pen.about(time_about(button, game.speed == HomeSpeed::Paused));
     if button == TimeButton::Triple && !game.sim.fast_allowed() {
-        let day = game.sim.data().clock.fast_from_day;
-        return about.with_detail(pen.filled(Tip::TimeLocked, &[("day", &day)]));
+        let from = words_of_day(game.sim.data().clock.fast_from_day, &game.sim, text);
+        return about.with_detail(pen.filled(Tip::TimeLocked, &[("date", &from)]));
     }
     if let Some(hold) = hold {
         return match held_tip(hold) {
@@ -642,12 +650,17 @@ fn held_tip(hold: ClockHold) -> Option<Tip> {
     }
 }
 
-fn describe_date(mut pen: Pen, game: Res<HomeGame>, dates: Query<Entity, With<DateText>>) {
-    let days = game.sim.data().clock.month_days;
+fn describe_date(
+    mut pen: Pen,
+    game: Res<HomeGame>,
+    look: Res<HomeLook>,
+    dates: Query<Entity, With<DateText>>,
+) {
+    let today = date_words(&game.sim, &look.text);
     for date in &dates {
         let words = pen
             .about(Tip::DateAbout)
-            .with_detail(pen.filled(Tip::DateMonth, &[("days", &days)]));
+            .with_detail(pen.filled(Tip::DateMonth, &[("date", &today)]));
         pen.put(date, words);
     }
 }

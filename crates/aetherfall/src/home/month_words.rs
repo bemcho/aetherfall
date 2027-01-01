@@ -62,14 +62,17 @@ impl Change {
     }
 }
 
-/// "Day 27 of 45", by the days of the played Month, as the Docket and the list count them. The
-/// clock has the city's own date, whose months are shorter.
+/// Today as [`words_of_day`] names it. A Month at its close stands at the dawn after its last day.
 pub(super) fn date_words(sim: &HomeSim, t: &HomeText) -> String {
-    let month_days = sim.data().clock.month_days;
-    let today = sim.day().min(month_days);
+    words_of_day(sim.day().min(sim.data().clock.month_days), sim, t)
+}
+
+/// "Day 27 of 45", by the days of the played Month, as the Docket and the list count them. Only the
+/// clock and the Tally lines have the city's own date, whose months are shorter.
+pub(super) fn words_of_day(day: Day, sim: &HomeSim, t: &HomeText) -> String {
     t.line("month.date")
-        .replace("{d}", &today.to_string())
-        .replace("{days}", &month_days.to_string())
+        .replace("{d}", &day.to_string())
+        .replace("{days}", &sim.data().clock.month_days.to_string())
 }
 
 /// The sentence at the foot of a list that holds no more than today, or that begins late: the save
