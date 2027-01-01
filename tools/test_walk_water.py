@@ -135,14 +135,14 @@ class SteppingStones(unittest.TestCase):
         self.assertEqual(deep_points_with_a_hole(self.WAYS), 0)
         self.assertEqual(deep_points_with_a_hole([]), 1)
 
-    def test_a_foot_finds_level_ground_from_the_first_stone_to_the_last(self):
+    def test_a_foot_finds_level_ground_from_the_door_to_the_last_stone(self):
         way = (1, 10), (4, 10), (20, 10), (30, 16), (36, 16)
         footing = WaterRim([WATER], [way]).footing()
-        for middle in np.concatenate([np.linspace(way[1], way[2], 50), np.linspace(way[2], way[3], 50)]):
+        for middle in np.concatenate([np.linspace(start, end, 50) for start, end in zip(way[:3], way[1:4])]):
             inside, height = heights_at(footing, np.repeat(middle[None], len(footing), 0))
             self.assertTrue(inside.any(), middle)
             np.testing.assert_allclose(height[inside], FOOTING_HEIGHT, atol=1e-5)
-        beside = np.array([[12, 10 + FOOTING_REACH + 0.1], [2, 10], [34, 16]])
+        beside = np.array([[12, 10 + FOOTING_REACH + 0.1], [34, 16]])
         for place in beside:
             self.assertFalse(heights_at(footing, np.repeat(place[None], len(footing), 0))[0].any(), place)
 

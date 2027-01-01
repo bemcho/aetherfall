@@ -243,18 +243,18 @@ class WaterRim:
         return gaps
 
     def footing(self):
-        """Level faces from the first stone to the last of each way that this city's water has."""
+        """Level faces from the door over all stones of each way that this city's water has."""
         found = [np.zeros((0, 3, 3), "<f4")]
         for way in self.ways:
-            stones = np.array(way[1:-1], float)
+            door, *stones = np.array(way[:-1], float)
             if self.has_water_at(stones):
-                found += [level_strip(start, end) for start, end in zip(stones[:-1], stones[1:])]
+                found += [level_strip(start, end) for start, end in zip([door, *stones], stones)]
         return np.concatenate(found)
 
     def has_water_at(self, places):
         if not self.square:
             return False
-        column, row = np.floor((places - self.square[:2]) * FINE).astype(int).T
+        column, row = np.floor((np.array(places) - self.square[:2]) * FINE).astype(int).T
         rows, columns = self.level.shape
         is_inside = (row >= 0) & (row < rows) & (column >= 0) & (column < columns)
         return bool(is_inside.all() and np.isfinite(self.level[row, column]).all())
