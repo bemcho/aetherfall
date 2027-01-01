@@ -9,11 +9,14 @@ use af_home::{
     summary::Aim,
 };
 
-/// The purse Aim with an empty purse and nothing to come.
-const FAR_OUT_OF_REACH: PurseAim = PurseAim::OutOfReach { lacks: aether(800) };
+/// The widest in Inter of all that a purse can lack of its Aim, which is 1 to 800 Aether.
+const FAR_OUT_OF_REACH: PurseAim = PurseAim::OutOfReach { lacks: aether(444) };
 
 /// Two lines are 35 px high with their border, and a third adds 15.
 const MOST_OF_TWO_LINES_PX: f32 = 40.;
+
+/// Beside the reason in the line, so that it does not fit by a hair only.
+const LEAST_ROOM_TO_SPARE_PX: f32 = 4.;
 
 fn uses(data: &HomeData) -> impl Iterator<Item = &Use> {
     let topics = data.jobs.research.topics.iter();
@@ -35,13 +38,28 @@ fn every_job(data: &HomeData) -> Vec<JobChoice> {
         .collect()
 }
 
+/// Every job on each Bench whose hall does it.
+fn every_job_on_its_benches(data: &HomeData) -> Vec<(BenchId, JobChoice)> {
+    let jobs = every_job(data);
+    let benches = (0..).map(BenchId).take(data.jobs.hall_jobs.len());
+    benches
+        .flat_map(|bench| {
+            let of_the_hall = jobs
+                .iter()
+                .filter(move |job| data.jobs.hall_does(bench, job.kind()));
+            of_the_hall.map(move |job| (bench, job.clone()))
+        })
+        .collect()
+}
+
 fn every_work(data: &HomeData, end: WorkEnd) -> Vec<Work> {
-    let begun = every_job(data).into_iter().map(|job| Work {
+    let jobs = every_job_on_its_benches(data).into_iter();
+    let begun = jobs.map(|(bench, job)| Work {
         price: match job {
             JobChoice::Research { .. } | JobChoice::AskQuestion { .. } => aether(200),
             JobChoice::MendingNets | JobChoice::ReadyUse { .. } => 0,
         },
-        bench: BenchId(1),
+        bench,
         job,
         start: WorkStart::Begin,
         end,
@@ -161,19 +179,32 @@ fn every_hint(data: &HomeData) -> Vec<NextStep> {
         .collect()
 }
 
+/// How much wider the reason could be before it takes a line more.
+fn room_beside_the_reason(app: &mut App) -> f32 {
+    let (entity, _) = line(app).expect("a hint");
+    let world = app.world();
+    let inner = world.get::<ComputedNode>(entity).unwrap().content_box();
+    let reason = *world.get::<Children>(entity).unwrap().last().unwrap();
+    inner.width() - rect_on_screen(app, reason).width()
+}
+
 #[test]
 fn no_hint_takes_more_than_two_lines() {
     let scratch = Scratch::new("hint-every-kind");
     let (mut app, _) = table(&scratch);
     paused_in(&mut app, staged_save("board_day8"));
     let hints = every_hint(game(&app).sim.data());
-    let mut too_high = vec![];
+    let mut too_long = vec![];
+    let mut least_room = f32::INFINITY;
     for hint in hints {
         always_answer(&mut app, hint);
         let (words, height) = (line(&mut app).unwrap().1, hint_rect(&mut app).height());
-        if height > MOST_OF_TWO_LINES_PX {
-            too_high.push(format!("{height} {words:?}"));
+        let room = room_beside_the_reason(&mut app);
+        least_room = least_room.min(room);
+        if height > MOST_OF_TWO_LINES_PX || room < LEAST_ROOM_TO_SPARE_PX {
+            too_long.push(format!("{height} high, {room} to spare: {words:?}"));
         }
     }
-    assert!(too_high.is_empty(), "{}", too_high.join("\n"));
+    println!("the longest reason leaves {least_room} px");
+    assert!(too_long.is_empty(), "{}", too_long.join("\n"));
 }

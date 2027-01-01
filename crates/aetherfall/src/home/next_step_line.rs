@@ -53,7 +53,7 @@ const TOP_PX: f32 = BELOW_TOP_ROW_PX + GAP_PX;
 const COMPACT_TOP_PX: f32 = BELOW_READOUT_PX;
 /// As much as a window 720 wide has between its margins. A longer hint takes a second line.
 const MAX_WIDTH_PX: f32 = 704.0;
-const PADDING: UiRect = UiRect::axes(Val::Px(11.0), Val::ZERO);
+const PADDING: UiRect = UiRect::axes(Val::Px(8.0), Val::ZERO);
 /// One line of words has room over and under it. A second one takes that room, and so still ends
 /// over the window "The Month".
 const MIN_HEIGHT_PX: f32 = 27.0;
