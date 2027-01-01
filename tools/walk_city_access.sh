@@ -27,7 +27,7 @@ ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall
     --home --continue --home-save "$out/month.ron"
 
 log="$out/game.log"
-for text in 'Agent playtest quit shortcut: F12' 'Home ready' 'City doors: 75 paired entrances ready' \
+for text in 'Agent playtest quit shortcut: F12' 'Home ready' 'City doors: 77 paired entrances ready' \
     'The way under the city: the lift is in service' 'Walk figure: walk-trial://Tidewarden-Bevy.glb,' \
     'Walk figure: ClimbUp ready' 'Walk figure: active ragdoll ready'; do
     grep -Fq "$text" "$log" || { echo "Missing city access evidence for $text" >&2; exit 1; }

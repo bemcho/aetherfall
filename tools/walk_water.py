@@ -1,10 +1,11 @@
 """An unseen upright rim round all water that is too deep to walk through, for bake_walk_tiles.py.
 
-Coordinates are the city's: east, up, south, 3 to a real metre. Water is as deep as it lies over
-the ground below it. Ground that rises over the water counts as dry, and so does all that hangs over
-it too low for a body to wade below: a low deck, a rail. The rim goes round such a piece and never
-across it. It stands at most half a unit on the deep side of the true line: less than a body's radius,
-so no body's middle comes into deep water.
+Coordinates are the city's: east, up, south, 3 to a real metre. Water is as deep as it lies over the
+ground below it. Ground that rises over the water counts as dry, and so does all that hangs over it too
+low for a body to wade below: a low deck, a rail. So do the narrow gaps between the stones of
+STEPPING_STONES, and there an unseen footing carries the foot from stone to stone. The rim goes round
+such a piece and never across it. It stands at most half a unit on the deep side of the true line: less
+than a body's radius, so no body's middle comes into deep water.
 
 Level water that lies under other water, a pool under a slanting fall too, is refused: the rim has one
 height there. Where deep water meets deep water of another height there is no rim between them, so a
@@ -49,6 +50,22 @@ LEVEL = 0.9
 PROBE = 0.5137
 ALMOST_UPRIGHT = 0.02
 AT_ONCE = 10_000
+# The ways over the stones in the two ponds, from each lantern tower's door to the bank: east, south.
+STEPPING_STONES = (
+    ((-36, 254.8), (-35.6, 257.3), (-34.5, 258.8), (-33.2, 260.2), (-31.7, 261.5), (-30.2, 262.6),
+     (-28.5, 263.6), (-26.8, 264.5), (-25.1, 265.4), (-23.4, 266.1), (-22.5, 266.5)),
+    ((41, 253.8), (41.1, 256.4), (41.1, 258.4), (40.8, 260.4), (40.1, 262.2), (39.0, 263.9),
+     (37.7, 265.3), (36.1, 266.6), (34.4, 267.6), (32.6, 268.5), (30.7, 269.2), (29.8, 269.5)),
+)
+# How far beside the middle of such a way a gap is still one between its stones.
+WAY_REACH = 2.2
+# The unseen footing: just under the stones' tops, and as far to each side of the middle as a body comes.
+FOOTING_HEIGHT = -0.10
+FOOTING_REACH = 0.35 * UNITS_PER_M
+# Both sides of a gap stand within this of one height.
+LEVEL_STONES = 0.10 * UNITS_PER_M
+# The two neighbours across a point of the grid, the first as (rows, columns) from it.
+ACROSS = ((0, 1), (1, 0), (1, 1), (1, -1))
 FLOW = "water/flow.glb"
 WATER_MAGIC = b"AFWATER1"
 # magic, sum of the city's register, sum of its flowing water, points in a unit, place of a point
@@ -160,7 +177,8 @@ def fine_surfaces(faces, square, steepest):
 class WaterRim:
     """Lay in all water, then the ground below it, then take the rim's faces."""
 
-    def __init__(self, water):
+    def __init__(self, water, ways=STEPPING_STONES):
+        self.ways = ways
         water = list(water)
         if not water:
             self.square = None
@@ -201,7 +219,57 @@ class WaterRim:
         wet = np.isfinite(self.level)
         is_deep = np.zeros(self.level.shape, bool)
         is_deep[wet] = self.level[wet] - self.ground[wet] > DEEP
+        for way in self.ways:
+            is_deep &= ~self.gaps_on(way, is_deep)
+            is_deep &= ~self.lone_points_on(way, is_deep)
         return is_deep
+
+    def deep_points_on(self, way, is_deep):
+        """The rows and the columns of the deep points close to the middle of `way`."""
+        row, column = np.nonzero(is_deep)
+        place = np.stack([(column + PROBE) / FINE + self.square.west, (row + PROBE) / FINE + self.square.north], 1)
+        near = distance_to(way, place) <= WAY_REACH
+        return row[near], column[near]
+
+    def gaps_on(self, way, is_deep):
+        """The single deep points between two dry ones of one height, close to the middle of `way`."""
+        row, column = self.deep_points_on(way, is_deep)
+        is_gap = np.zeros(len(row), bool)
+        for rows, columns in ACROSS:  # The grid is two units wider than the water on each side.
+            one, other = (row + rows, column + columns), (row - rows, column - columns)
+            is_dry = ~is_deep[one] & ~is_deep[other] & np.isfinite(self.ground[one]) & np.isfinite(self.ground[other])
+            is_gap[is_dry] |= np.abs(self.ground[one][is_dry] - self.ground[other][is_dry]) <= LEVEL_STONES
+        gaps = np.zeros(is_deep.shape, bool)
+        gaps[row[is_gap], column[is_gap]] = True
+        return gaps
+
+    def lone_points_on(self, way, is_deep):
+        """The deep points with dry ones all round, close to the middle of `way`: too narrow for a body. Which
+        points are alone is known only once the gaps are dry."""
+        row, column = self.deep_points_on(way, is_deep)
+        is_alone = np.ones(len(row), bool)
+        for rows, columns in ACROSS:
+            is_alone &= ~is_deep[row + rows, column + columns] & ~is_deep[row - rows, column - columns]
+        alone = np.zeros(is_deep.shape, bool)
+        alone[row[is_alone], column[is_alone]] = True
+        return alone
+
+    def footing(self):
+        """Level faces from the door over all stones of each way that this city's water has."""
+        found = [np.zeros((0, 3, 3), "<f4")]
+        for way in self.ways:
+            door, *stones = np.array(way[:-1], float)
+            if self.has_water_at(stones):
+                found += [level_strip(start, end) for start, end in zip([door, *stones], stones)]
+        return np.concatenate(found)
+
+    def has_water_at(self, places):
+        if not self.square:
+            return False
+        column, row = np.floor((np.array(places) - self.square[:2]) * FINE).astype(int).T
+        rows, columns = self.level.shape
+        is_inside = (row >= 0) & (row < rows) & (column >= 0) & (column < columns)
+        return bool(is_inside.all() and np.isfinite(self.level[row, column]).all())
 
     def deep_water(self, register, flow):
         """The bytes of the file, for the city with these two sums. Nobody comes down where no ground is."""
@@ -237,6 +305,26 @@ class WaterRim:
         (low_a, high_a), (low_b, high_b) = ((end + up * foot, end + up * top) for end in ends)
         return np.concatenate([np.stack([low_a, low_b, high_b], 1),
                                np.stack([low_a, high_b, high_a], 1)]).astype("<f4")
+
+
+def level_strip(start, end):
+    """Two faces along the straight line between two places, FOOTING_REACH wide to each side."""
+    ahead = end - start
+    aside = np.array([-ahead[1], ahead[0]]) * FOOTING_REACH / np.linalg.norm(ahead)
+    a, b, c, d = ((east, FOOTING_HEIGHT, south)
+                  for east, south in (start + aside, end + aside, end - aside, start - aside))
+    return np.array([[a, b, c], [a, c, d]], "<f4")
+
+
+def distance_to(line, places):
+    """How far each place is from a line of several straight pieces."""
+    line = np.array(line, float)
+    nearest = np.full(len(places), np.inf)
+    for start, end in zip(line[:-1], line[1:]):
+        ahead = end - start
+        share = np.clip((places - start) @ ahead / (ahead @ ahead), 0, 1)
+        nearest = np.minimum(nearest, np.linalg.norm(places - start - share[:, None] * ahead, axis=1))
+    return nearest
 
 
 def overlap(one, other):
