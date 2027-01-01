@@ -142,31 +142,16 @@ pub(super) fn most_points_for_short_aims(
     data: &HomeData,
     discovery: &str,
 ) -> i32 {
-    let lacks = lacks_for_aims(state, data);
+    let lacks = measures_with_an_aim(data).map(|(_, measure, target)| {
+        let lack = target - measure_at_the_close(state, data, measure);
+        (measure, lack.max(0))
+    });
     let points_of = |option: TenderOption| -> i32 {
         let points = lacks.map(|(measure, lack)| gain_of(&option, measure).clamp(0, lack));
         points.iter().sum()
     };
     let options = tender::options_of(data, discovery).into_iter();
     options.map(points_of).max().unwrap_or(0)
-}
-
-/// Whether a use of `discovery`, built at a Say, brings Hearth or Guard to an Aim it is short of.
-pub(super) fn can_win_a_short_aim(state: &HomeState, data: &HomeData, discovery: &str) -> bool {
-    let lacks = lacks_for_aims(state, data);
-    let mut options = tender::options_of(data, discovery).into_iter();
-    options.any(|option| {
-        let mut lacks = lacks.iter();
-        lacks.any(|(measure, lack)| *lack > 0 && gain_of(&option, *measure) >= *lack)
-    })
-}
-
-/// The points that Hearth and Guard each lack for their Aim at the Month's end; 0 where it is met.
-fn lacks_for_aims(state: &HomeState, data: &HomeData) -> [(Measure, i32); 2] {
-    measures_with_an_aim(data).map(|(_, measure, target)| {
-        let lack = target - measure_at_the_close(state, data, measure);
-        (measure, lack.max(0))
-    })
 }
 
 fn gain_of(option: &TenderOption, measure: Measure) -> i32 {

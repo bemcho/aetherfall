@@ -2,7 +2,6 @@
 //! does it. The first rule that fits wins; where none fits, it names what is still open.
 
 mod forecast;
-mod known_loss;
 mod open_order;
 
 pub use forecast::{HarmedAim, PurseAim, ShortAim};
@@ -25,7 +24,6 @@ use af_sim::fixed::{Aether60, aether};
 use forecast::{
     harmed_aims, loses_an_aim, most_points_for_short_aims, purse_aim, short_aim_helped,
 };
-use known_loss::loses_an_aim_for_nothing;
 use open_order::open_order;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -179,10 +177,8 @@ fn settled_on(card: &Prompt, sim: &HomeSim) -> Option<Day> {
 }
 
 fn work_worth_doing(sim: &HomeSim, open: &[Work]) -> Option<NextStep> {
-    let worth_it = |work: &&Work| !loses_an_aim_for_nothing(sim, work);
-    let open: Vec<_> = open.iter().filter(worth_it).cloned().collect();
-    let first = work_for_a_free_bench(&open)?;
-    let work = question_shut_out_by(first, sim, &open)
+    let first = work_for_a_free_bench(open)?;
+    let work = question_shut_out_by(first, sim, open)
         .unwrap_or(first)
         .clone();
     Some(NextStep::PutToWork {
