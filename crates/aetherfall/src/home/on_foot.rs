@@ -538,6 +538,7 @@ fn keys_while_walking(bindings: &Bindings<Action>) -> String {
 
 const CLOSE_FIRST: &str = "Close the open card or window first, then walk.";
 const PREPARING: &str = "Preparing the walk…";
+const CLICK_AGAIN: &str = "Click the street again to start.";
 const NO_START_HERE: &str = "Nobody can start there. Click a clear street.";
 const NOT_WALKED_YET: &str = "This part of the city cannot be walked yet.";
 
@@ -618,6 +619,24 @@ impl Trial {
             commands.entity(mark).try_despawn();
         }
         commands.queue(stone::let_go_of_the_city);
+    }
+
+    /// Where the walk begins that the player asked for, once `sight` knows the stone on the ray of
+    /// their click. Until then, and where nobody can start, the notice tells them.
+    fn answer_the_click(
+        &mut self,
+        sight: impl FnOnce(Ray3d) -> Option<Option<Vec3>>,
+        notices: &mut Notice,
+    ) -> Option<Vec3> {
+        let Some(feet) = sight(self.asked?) else {
+            show_in_notice(notices, PREPARING);
+            return None;
+        };
+        self.asked = None;
+        if feet.is_none() {
+            show_in_notice(notices, NO_START_HERE);
+        }
+        feet
     }
 
     fn take_the_loaded_stone(&mut self, commands: &mut Commands, notices: &mut Notice) {
@@ -706,6 +725,10 @@ fn point(
     };
     *shown = Visibility::Hidden;
     if !access.open() {
+        // Whoever turned to something else shall not find themselves on foot after it.
+        if trial.asked.take().is_some() {
+            show_in_notice(&mut notices, CLICK_AGAIN);
+        }
         return;
     }
     let Ok((camera, eye, transform, orbit, mut controls)) = cameras.single_mut() else {
@@ -734,20 +757,25 @@ fn point(
         node.top = px(at.y - 11.);
         *shown = Visibility::Visible;
     }
-    let Some(asked) = trial.asked else {
-        return;
+    let sight = |ray| {
+        stone
+            .knows_the_sight(ray, &rules, table, map)
+            .then(|| stone.paving(ray, rules, table, map))
     };
-    if !stone.knows_the_sight(asked, &rules, table, map) {
-        show_in_notice(&mut notices, PREPARING);
-        return;
+    if let Some(feet) = trial.answer_the_click(sight, &mut notices) {
+        commands.entity(mark).despawn();
+        trial.mark = None;
+        let saved = SavedView {
+            orbit: orbit.0,
+            transform: *transform,
+            // The rig frees the cursor even when its motion systems are held.
+            grab_cursor: std::mem::take(&mut controls.grab_cursor),
+        };
+        begin_the_walk(&mut commands, feet, rules, saved);
     }
-    trial.asked = None;
-    let Some(feet) = stone.paving(asked, rules, table, map) else {
-        show_in_notice(&mut notices, NO_START_HERE);
-        return;
-    };
-    commands.entity(mark).despawn();
-    trial.mark = None;
+}
+
+fn begin_the_walk(commands: &mut Commands, feet: Vec3, rules: WalkRules, saved: SavedView) {
     let yaw = rules.start_yaw_deg.to_radians();
     let figure = commands
         .spawn((HomeScene, Transform::default(), Visibility::default()))
@@ -759,12 +787,7 @@ fn point(
             ..default()
         },
         rules,
-        saved: SavedView {
-            orbit: orbit.0,
-            transform: *transform,
-            // The rig frees the cursor even when its motion systems are held.
-            grab_cursor: std::mem::take(&mut controls.grab_cursor),
-        },
+        saved,
         figure,
         eye: eye::Eye::behind(yaw),
         steering: Steering::default(),
@@ -1073,10 +1096,8 @@ fn exit(
     walk: Option<Res<OnFoot>>,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    trial.mark = None;
-    trial.loading = None;
+    trial.disarm(&mut commands);
     trial.toggle = false;
-    commands.queue(stone::let_go_of_the_city);
     if let Some(person) = walk {
         if *state.get() == AppState::Match {
             commands.insert_resource(super::travel::HomeView(person.saved.orbit));

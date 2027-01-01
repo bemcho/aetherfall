@@ -472,6 +472,8 @@ fn the_mark_waits_for_all_cells_whose_stone_could_hide_the_street() {
     updates(&mut hidden.app, 20);
 
     assert!(!mark_is_shown(&mut hidden.app));
+    click(&mut hidden.app);
+    until(&mut hidden.app, |app| says(app, NO_START_HERE));
 }
 
 #[test]
@@ -624,6 +626,42 @@ fn hold_the_loading_back(app: &mut App) -> Arc<AtomicBool> {
     });
     world.resource_mut::<Trial>().loading = Some(behind_the_gate);
     gate
+}
+
+#[test]
+fn a_click_that_waits_is_forgotten_when_home_is_left() {
+    let mut town = town("click-leave-home", paving);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    let _shut = hold_the_loading_back(app);
+    click(app);
+
+    tap(app, KeyCode::F9);
+    tap(app, KeyCode::F9);
+    tap(app, KeyCode::KeyG);
+    until(app, |app| app.world().contains_resource::<Stone>());
+    updates(app, 20);
+
+    assert!(app.world().resource::<Trial>().mark.is_some());
+    assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+#[test]
+fn a_click_that_waits_is_forgotten_under_a_window_and_the_player_is_told() {
+    let mut town = town("click-under-a-window", paving);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    let gate = hold_the_loading_back(app);
+    click(app);
+
+    let window = app.world_mut().spawn(Dialog::default()).id();
+    app.update();
+    assert!(says(app, CLICK_AGAIN));
+    app.world_mut().despawn(window);
+    gate.store(true, Ordering::Release);
+    until(app, mark_is_shown);
+
+    assert!(!app.world().contains_resource::<OnFoot>());
 }
 
 fn move_the_pointer_away(app: &mut App) {

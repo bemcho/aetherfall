@@ -360,8 +360,8 @@ impl Stone {
         }
     }
 
-    /// Whether what `paving` says of `ray` is the last word: all the stone on its way is read, or it
-    /// meets no street.
+    /// Whether what `paving` says of `ray` is the last word: no more stone on its way will be read,
+    /// or it meets no street.
     pub(super) fn knows_the_sight(
         &self,
         ray: Ray3d,
@@ -371,7 +371,7 @@ impl Stone {
     ) -> bool {
         match self {
             Self::City(ground) => sight_of_the_street(ray, rules, table, map, ground)
-                .is_none_or(|places| ground.is_held_at(&places)),
+                .is_none_or(|places| ground.is_settled_at(&places)),
             Self::Square(_) => true,
         }
     }
