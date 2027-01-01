@@ -1708,21 +1708,32 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 
 ## Save and font tests can exceed 10 s under load
 
-- **What and how it shows:** `a_save_due_during_a_write_is_written_after_it` in
-  `crates/aetherfall/src/home/driver.rs` failed with "the save writer is still busy" (`WRITER_LIMIT`).
-  Its write goes through the one `IoTaskPool` that all tests of the program share, and to the disk.
-- **Found** on 25/12/2026 while pinning city r9, once in 2,447 `home::` tests (test job
-  `6b5d7651f6e449099fd20f2d64314d19`), with a computer short of memory and a slow disk beside it.
-- **Repeated on 29/12/2026** while checking city r18 at `1bd9f16e`. Gate
-  `a7f2c3e1055a4b9588c22f461eb4a0de` hit the same deadline in four save tests and
-  in `finish_server_load` in `crates/aetherfall/src/widgets.rs` while waiting for
-  Space Grotesk. All five passed together in 1.21 s in `febed6ad2c0d488b802dfaaab5e198ec`.
-  The same revision passed all 5,989 Rust tests in `69d502f1c5244ec0bb40d72e612cfe5f`
-  with much less disk pressure. Neither limit changed. Measure both the pool wait
-  and the time spent reading or writing during a cold run before selecting a fix.
-- **Not known:** whether the disk was slow or another test held the pool's threads.
-- **Suggested fix:** Give the writer's tests a pool of their own or a write that needs no disk, and
-  measure how long the write waits for a thread before raising the limit.
+- **What and how it shows:** save tests in `crates/aetherfall/src/home/driver.rs` fail with "the save
+  writer is still busy" (`WRITER_LIMIT`, 10 s), now and then, several at once, and pass when repeated.
+  Seen 25/12/2026 (`6b5d7651`), 29/12/2026 (gate `a7f2c3e1`, with `finish_server_load` in
+  `crates/aetherfall/src/widgets.rs`; gate `ef3c7f95`) and 01/01/2027 (gate `beebdae0`, five tests).
+- **Cause, measured on 01/01/2027: the disk.** A queued job has its `TMPDIR` in the job folder, on the real
+  disk (ext4), and a save syncs its file. All 5,207 library tests, with the times of every save:
+
+  | Run | Longest wait for a thread | Longest write | The pool held up for over 0.5 s |
+  |---|---|---|---|
+  | `e85a7864`, nothing beside it, 105 saves | 33 ms | 6 ms | never |
+  | `faeb7c6a`, 1 GiB files copied beside it, 64 saves | 7.2 s | 26.6 s | 3 times, 6.2 s at most |
+
+  While the pool was held up, all four of its threads stood in the disk's journal (`jbd2_log_wait_commit`,
+  `wait_transaction_locked`). So saves wait for a thread only because other writes wait for the disk.
+  `faeb7c6a` stayed green all the same; which tests its longest writes belonged to was not recorded. What loaded the disk in
+  `beebdae0` is not recorded. Two city copies of 8 GB had ended three minutes before.
+- **In the game,** by reading the code: a save is written beside the frames, and the quit waits for it and
+  writes the newest state itself. A busy disk can hold the window at the quit, and when a Month is saved
+  before another is opened, for as long as the disk takes. The file is replaced whole, so a game killed
+  while it waits keeps the save before. Not measured in the game.
+- **Not known:** the font test reads and syncs nothing. Its wait was not measured.
+- **Suggested fix:** let `Scratch` in `crates/aetherfall/src/lib.rs` make its folder in memory
+  (`/dev/shm` where there is one, else `temp_dir()`). A sync costs nothing there, and no test asks
+  whether a save outlives a power cut. First check the size of what the tests write. Leave the limit.
+- **The measurement** is on `task/save-writer-wait` (db82cea7, 37505aa6), never to be merged. Its lines are
+  summed up by `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/save-writer-waits.py JOB`.
 
 ## The F3 preview shows black roofs and names without plates for some seconds
 
