@@ -265,16 +265,21 @@ fn a_tower_stays_open_and_lit_until_nothing_of_it_stands_before_the_eye() {
         assert_eq!(looks[1], Look::Shut, "{case}");
         assert_eq!(is_lit(&mut world), [is_open, false], "{case}");
     }
+}
 
-    world.insert_resource(OnFoot::at(at(0., 0., 0.5), Vec2::ZERO));
+#[test]
+fn the_next_walk_begins_with_both_towers_shut_and_dark() {
+    let mut world = world();
+    let feet = in_the_world(WEST, root_m(&world), Vec3::new(0., 0., 0.5));
+    world.resource_mut::<LanternTowers>().0[WEST].is_there = true;
+    world.insert_resource(OnFoot::at(feet, Vec2::ZERO));
+    world.run_system_once(lamps::hang).unwrap();
     world.run_system_once(cut_open_for_the_player).unwrap();
+    assert!(world.resource::<LanternTowers>().reach_m().is_some());
+
     world.remove_resource::<OnFoot>();
     world.run_system_once(close_after_the_walk).unwrap();
-    assert_eq!(
-        world.resource::<LanternTowers>().reach_m(),
-        None,
-        "the next walk would begin with an open tower"
-    );
+    assert_eq!(world.resource::<LanternTowers>().reach_m(), None);
     world.run_system_once(look).unwrap();
     world.run_system_once(lamps::take_down).unwrap();
     assert_eq!(world.resource::<Looks>().0, [Look::Shut; 2]);
