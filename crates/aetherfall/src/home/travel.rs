@@ -341,6 +341,7 @@ mod tests {
         },
         hud::TimeLeftText,
         tests::{Scratch, launch_app_with, tap},
+        widgets::Draggable,
     };
 
     const STAGED_SAVES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/home/saves");
@@ -516,6 +517,22 @@ mod tests {
 
     fn saved(save: &Path) -> SaveFile {
         read_save(save).unwrap()
+    }
+
+    #[test]
+    fn in_the_battle_the_keys_of_the_month_and_of_the_hint_open_nothing() {
+        let scratch = Scratch::new("travel-month-keys");
+        let mut app = month_app(&scratch, "call_planet");
+        go_to_the_battle(&mut app);
+        let windows = count::<Draggable>(&mut app);
+
+        for home_key in [KeyCode::KeyM, KeyCode::KeyN] {
+            tap(&mut app, home_key);
+            frames(&mut app, 2);
+        }
+
+        assert_eq!(state(&app), AppState::Match);
+        assert_eq!(count::<Draggable>(&mut app), windows);
     }
 
     #[test]

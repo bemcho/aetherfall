@@ -35,8 +35,10 @@ use crate::{
 use super::{
     BELOW_TOP_ROW_PX, HomeMode, HomeScene, browser,
     escape::{ClosesOnEscape, despawn_on_escape},
+    month_window::MonthInView,
     news::{self, NewsRowView},
     news_fetch::{FetchEnd, FetchRequests, NewsFetch},
+    next_step_line::BelowTheHint,
     text::HomeText,
     tree_wall::{NewsSlot, TreeWallOpen},
     ui_toggle::{HeaderIsFull, HomeWindows, OpenInFull, WindowsInFull, home_ui_shown},
@@ -575,10 +577,11 @@ type NewsControls = Or<(With<NewsButton>, With<NewsSwitchButton>)>;
 
 fn hide_news_controls(
     wall: Option<Res<TreeWallOpen>>,
+    month: MonthInView,
     mut controls: Query<&mut Visibility, NewsControls>,
     mut slots: Query<&mut Node, With<NewsSlot>>,
 ) {
-    let hidden = wall.is_some_and(|open| open.0);
+    let hidden = wall.is_some_and(|open| open.0) || month.is_in_view();
     for mut visibility in &mut controls {
         visibility.set_if_neq(if hidden {
             Visibility::Hidden
@@ -601,6 +604,7 @@ fn spawn_slot(commands: &mut Commands, look: PanelLook, state: &NewsState, top: 
     commands
         .spawn((
             NewsSlot,
+            BelowTheHint(top.0),
             KeepLabelsOff,
             HomeScene,
             GlobalZIndex(NEWS_LAYER),

@@ -229,6 +229,14 @@
             ("off", "The glass glows, the ground stays dark."),
         ],
     ),
+    (
+        row: Game("next_step"),
+        about: "The line under the date in Home that says what to do next and why.",
+        choices: [
+            ("on", "One useful thing at a time. Click it to go there."),
+            ("off", "No line, and nothing is looked up for it."),
+        ],
+    ),
 
     (
         row: Game("climbing"),
@@ -323,6 +331,14 @@
     (
         row: Action("watch_stair"),
         about: "In Home, hold it to look from the Watch Stair. Let go to go back.",
+    ),
+    (
+        row: Action("home_month"),
+        about: "In Home, opens The Month: your purse day by day, and what each day brought. Press it again to close it.",
+    ),
+    (
+        row: Action("home_next_step"),
+        about: "In Home, goes to the place that the Next line under the date names. It gives no order.",
     ),
     (
         row: Action("foot_jump"),

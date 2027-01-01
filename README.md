@@ -278,6 +278,8 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
+| M, or left click on the Docket's title | Open The Month: your purse at the end of each day so far against its Aim, one sign a day for what happened and what is to come, and under it the days, newest first, with what you chose and what it changed. Left and Right, or a click on a day, go to that day. M, Escape or its X closes it. |
+| N, or left click on the **Next** line under the date | Go to the place where you can do what the line says. It gives no order. Settings, Game, Next step switches the line off. |
 | F8 | Open or close the Science Bench: what each Bench does and what comes next, with buttons to stop it, to find it a job, to see the Trial's leads, to choose a seal and to read a finding. On foot the walker stops and the pointer is free while you see it. Close it, minimize it or hide it with F1 to walk on. |
 | G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), hold Z to fall and release it to get up, the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
 

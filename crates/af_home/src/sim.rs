@@ -3,6 +3,7 @@ use crate::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt, answers},
     covenant::{self, UseButton},
     data::{CalendarDate, HomeData},
+    day_book::{Before, DayBook, DayBookMisfit, Moment},
     docket::{self, CovenantView, DocketDay},
     events,
     ids::BenchId,
@@ -29,6 +30,7 @@ use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
     num::NonZeroU16,
+    sync::Arc,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -102,7 +104,7 @@ pub(crate) fn starting_discoveries(data: &HomeData) -> BTreeMap<String, Discover
 }
 
 pub struct HomeSim {
-    data: HomeData,
+    data: Arc<HomeData>,
     setup: HomeSetup,
     state: HomeState,
     events: Vec<HomeEvent>,
@@ -110,6 +112,9 @@ pub struct HomeSim {
     /// The cards of `pack` that no earlier Month has proved: a question is asked of these.
     unproved_cards: Option<SlicePack>,
     schedule: Schedule,
+    /// Written here at each moment and read by no rule.
+    day_book: DayBook,
+    refused_day_book: Option<DayBookMisfit>,
 }
 impl HomeSim {
     /// The Month of `setup` at its first dawn. Draws the days of its events where `setup` holds none
@@ -169,7 +174,7 @@ impl HomeSim {
             trial_manners: Default::default(),
         };
         let state = HomeState { tick: 0, ledger };
-        Ok(Self::from_state(data, setup, state, pack, schedule))
+        Ok(Self::standing_at(data, setup, state, pack, schedule))
     }
 
     /// A sim resuming at the saved tick with no events; the app keeps the clock paused (H8).
@@ -177,6 +182,8 @@ impl HomeSim {
     /// Month, that names what does not exist, that holds a use or a card twice or whose events do
     /// not fit their days, and one made under other rules that the loaded rules do not fit (HA 3.16).
     /// It draws nothing, so it does not ask whether the loaded rules could draw the Month's events.
+    /// A day book that does not fit refuses no save: another begins today, and `refused_day_book`
+    /// says why.
     pub fn from_save(
         data: HomeData,
         save: SaveFile,
@@ -190,12 +197,22 @@ impl HomeSim {
         check_state(&save.state, &data).map_err(refused)?;
         check_no_card_is_proved_again(&save.state.ledger, &save.setup.carried).map_err(refused)?;
         check_events_are_of_the_month(&save.state.ledger, &schedule).map_err(refused)?;
+        let refused_day_book = save.day_book_misfit(&data);
         let state = if save.made_with_other_rules(&data) {
             fit_to_rules(save.state, &data).map_err(refused)?
         } else {
             save.state
         };
-        Ok(Self::from_state(data, save.setup, state, pack, schedule))
+        let mut day_book = match &refused_day_book {
+            Some(_) => DayBook::default(),
+            None => save.day_book,
+        };
+        day_book.turn_to_today(&state.ledger, &data);
+        Ok(Self {
+            day_book,
+            refused_day_book,
+            ..Self::standing_at(data, save.setup, state, pack, schedule)
+        })
     }
 
     /// The save file of this home as it stands now (HA 3.16).
@@ -206,11 +223,13 @@ impl HomeSim {
             data_hash: self.data.hash(),
             setup: self.setup.clone(),
             state: self.state.clone(),
+            day_book: self.day_book.clone(),
         }
     }
 
-    /// A sim standing at `state` on `pack`, with no events yet. `schedule` is `setup`'s own.
-    pub(crate) fn from_state(
+    /// A sim standing at `state` on `pack`, with no events yet and an empty day book. `schedule` is
+    /// `setup`'s own.
+    fn standing_at(
         data: HomeData,
         setup: HomeSetup,
         state: HomeState,
@@ -219,14 +238,28 @@ impl HomeSim {
     ) -> Self {
         let unproved_cards = pack.as_ref().map(|pack| setup.carried.unproved_cards(pack));
         Self {
-            data,
+            data: Arc::new(data),
             setup,
             state,
             events: vec![],
             pack,
             unproved_cards,
             schedule,
+            day_book: DayBook::default(),
+            refused_day_book: None,
         }
+    }
+
+    /// A sim standing at `state` on `pack`, with no events yet.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn from_state(
+        data: HomeData,
+        setup: HomeSetup,
+        state: HomeState,
+        pack: Option<SlicePack>,
+    ) -> Self {
+        let schedule = Schedule::of_month(&setup, &data).expect("a setup whose Month has days");
+        Self::standing_at(data, setup, state, pack, schedule)
     }
 
     /// What this Month hands on to the next; `None` until "Close the Month" is pressed (H8).
@@ -239,6 +272,12 @@ impl HomeSim {
         if self.clock_stopped() {
             return;
         }
+        let (before, told) = (Before::of(self.ledger()), self.events.len());
+        self.run_one_tick();
+        self.write_down(before, None, told);
+    }
+
+    fn run_one_tick(&mut self) {
         if tick_of_day(self.tick()) == 0 {
             self.begin_day();
         }
@@ -274,12 +313,27 @@ impl HomeSim {
 
     fn apply_commands(&mut self, commands: &[HomeCommand]) {
         for command in commands {
-            if command.tick == self.tick()
-                && let Err(reason) = self.apply(&command.action)
-            {
-                self.events.push(HomeEvent::Refused { reason });
+            if command.tick != self.tick() {
+                continue;
+            }
+            let (before, told) = (Before::of(self.ledger()), self.events.len());
+            match self.apply(&command.action) {
+                Ok(()) => self.write_down(before, Some(&command.action), told),
+                Err(reason) => self.events.push(HomeEvent::Refused { reason }),
             }
         }
+    }
+
+    /// Writes into the day book what the moment since `before` did: an accepted `command`, or a
+    /// tick of the clock. The moment raised the events after the first `told`.
+    fn write_down(&mut self, before: Before, command: Option<&HomeAction>, told: usize) {
+        self.day_book.record(&Moment {
+            before,
+            command,
+            events: &self.events[told..],
+            after: &self.state.ledger,
+            data: &self.data,
+        });
     }
 
     fn apply(&mut self, action: &HomeAction) -> Result<(), HomeRefusal> {
@@ -520,6 +574,10 @@ impl HomeSim {
     pub fn data(&self) -> &HomeData {
         &self.data
     }
+    /// The same rules, for one who needs them longer than this home lasts.
+    pub fn shared_data(&self) -> Arc<HomeData> {
+        self.data.clone()
+    }
     /// The card pack this home runs on; `None` when it was started without one.
     pub fn pack(&self) -> Option<&SlicePack> {
         self.pack.as_ref()
@@ -527,6 +585,14 @@ impl HomeSim {
     /// The cards of the pack that no earlier Month has proved, from which a question draws.
     pub fn unproved_cards(&self) -> Option<&SlicePack> {
         self.unproved_cards.as_ref()
+    }
+    /// What this Month has seen, a page a day.
+    pub fn day_book(&self) -> &DayBook {
+        &self.day_book
+    }
+    /// Why the day book of the save this home was loaded from was left behind, if it was.
+    pub fn refused_day_book(&self) -> Option<&DayBookMisfit> {
+        self.refused_day_book.as_ref()
     }
     pub fn setup(&self) -> &HomeSetup {
         &self.setup
