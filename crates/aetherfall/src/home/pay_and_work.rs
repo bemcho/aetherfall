@@ -83,6 +83,8 @@ pub(super) fn add(app: &mut App, flags: &Flags) {
 mod tests {
     use std::path::Path;
 
+    use af_home::data::HomeData;
+
     use super::*;
 
     #[test]
@@ -97,9 +99,10 @@ mod tests {
             let file = audio.join(path_of(clip));
             assert!(file.is_file(), "{}", file.display());
         }
-        // One more than are barred, so that there always is another one.
+        // More than can be barred, so that there always is another one.
         assert!(pay.clips.len() > 1 && work.voices.clips.len() > 1);
-        assert!(work.at_once >= 1 && work.clips.len() > work.at_once);
+        let places = usize::from(HomeData::builtin().unwrap().shelf.plots);
+        assert!(work.at_once >= 1 && work.clips.len() > work.at_once * places);
         for (least, most) in [work.pause_s, work.voices.pause_s] {
             assert!(least >= 0. && least <= most);
         }

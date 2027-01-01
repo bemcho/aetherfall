@@ -63,17 +63,15 @@ struct Crews {
     next_voice_s: Option<f64>,
 }
 
-impl Default for Crews {
-    fn default() -> Self {
+impl Crews {
+    fn new(seed: u64) -> Self {
         Self {
-            random: XorShift64::new(0x51e7_a11e),
+            random: XorShift64::new(seed),
             places: vec![],
             next_voice_s: None,
         }
     }
-}
 
-impl Crews {
     /// Where the work rests or is done it is heard at once when it is taken up again.
     fn rest_except(&mut self, at_work: &[Vec3]) {
         for place in &mut self.places {
@@ -195,7 +193,7 @@ fn mix(
     time: Res<Time<Real>>,
     site: Site,
     server: Res<AssetServer>,
-    mut crews: Local<Crews>,
+    mut crews: Local<Option<Crews>>,
     mut voices: AtWorks,
 ) {
     let Some(hearer) = site.listening.hearer() else {
@@ -207,6 +205,8 @@ fn mix(
     let sounds = &site.sounds.work;
     let reach = site.scale.metres(sounds.reach_m);
     let places = site.places(&hearer, reach);
+    // The moment of the first look differs from start to start.
+    let crews = crews.get_or_insert_with(|| Crews::new(time.elapsed().as_nanos() as u64));
     crews.rest_except(&places);
     let step = time.delta_secs() / FADE_S;
     fade(&mut commands, &mut voices, &places, step);
@@ -271,7 +271,7 @@ fn voice_of(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{collections::BTreeSet, time::Duration};
 
     use af_home::{command::HomeAction, ids::PlotId, testkit, time::dawn_of};
     use bevy::time::TimeUpdateStrategy;
@@ -281,6 +281,7 @@ mod tests {
 
     const PLOT: PlotId = PlotId(0);
     const ENDED_S: f64 = 50.;
+    const SEED: u64 = 0x51e7_a11e;
     const LOOKS: usize = 2000;
     /// More than the longest pause between two sounds at a place.
     const LOOK_S: f64 = 20.;
@@ -296,9 +297,15 @@ mod tests {
 
     /// A Month with a greenhouse begun on day 1, heard from right above its Plot.
     fn building_site() -> (App, Vec3) {
+        greenhouses_begun(&[PLOT])
+    }
+
+    fn greenhouses_begun(plots: &[PlotId]) -> (App, Vec3) {
         let mut sim = testkit::home();
         testkit::dismiss_start_card(&mut sim);
-        testkit::act(&mut sim, HomeAction::PlaceShelf { plot: PLOT });
+        for &plot in plots {
+            testkit::act(&mut sim, HomeAction::PlaceShelf { plot });
+        }
         let mut app = home_app_mounting(sim, |app| {
             app.init_asset::<AudioSource>()
                 .init_resource::<CityScale>()
@@ -370,6 +377,26 @@ mod tests {
     }
 
     #[test]
+    fn two_greenhouses_side_by_side_never_sound_the_same() {
+        let (mut app, _) = greenhouses_begun(&[PLOT, PlotId(1)]);
+        for _ in 0..50 {
+            // Longer than the pause after an end and the one before the second sound.
+            run_for(&mut app, 15);
+            let world = app.world_mut();
+            let mut query = world.query::<(Entity, &AtWork)>();
+            let sounds: Vec<_> = query
+                .iter(world)
+                .map(|(entity, sound)| (entity, sound.clip.clone()))
+                .collect();
+            let different: BTreeSet<_> = sounds.iter().map(|(_, clip)| clip).collect();
+            assert_eq!((sounds.len(), different.len()), (4, 4), "{different:?}");
+            for (entity, _) in sounds {
+                world.despawn(entity);
+            }
+        }
+    }
+
+    #[test]
     fn farther_away_is_quieter_and_out_of_reach_is_silent() {
         let (mut app, at) = building_site();
         run_for(&mut app, 2);
@@ -419,7 +446,7 @@ mod tests {
     fn a_pause_follows_each_sound_that_ends() {
         let sounds = PayAndWork::shipped().work;
         let (least, most) = (f64::from(sounds.pause_s.0), f64::from(sounds.pause_s.1));
-        let mut crews = Crews::default();
+        let mut crews = Crews::new(SEED);
         let mut next = |here, now_s| crews.next_sound(Vec3::ZERO, here, &[], now_s, &sounds);
         assert!(next(0, 0.).is_some(), "work begins at once");
         assert_eq!(next(1, 0.1), None);
@@ -433,15 +460,19 @@ mod tests {
     /// sounds; one plays at the place before, and all the others of the same look.
     fn begun(places: &[Vec3], looks: usize) -> Vec<Vec<String>> {
         let sounds = PayAndWork::shipped().work;
-        let mut crews = Crews::default();
+        let mut crews = Crews::new(SEED);
         let one_look = |look: usize| {
             let now_s = look as f64 * LOOK_S;
             let mut heard = vec![];
             for &at in places {
-                crews.next_sound(at, 0, &heard, now_s - LOOK_S / 2., &sounds);
+                if look > 1 {
+                    let ended_s = now_s - LOOK_S / 2.;
+                    assert_eq!(crews.next_sound(at, 0, &heard, ended_s, &sounds), None);
+                }
                 let clip = crews.next_sound(at, 0, &heard, now_s, &sounds);
                 heard.extend(clip);
             }
+            assert_eq!(heard.len(), places.len(), "one begins at each place");
             heard
         };
         (1..=looks).map(one_look).collect()
@@ -495,7 +526,7 @@ mod tests {
     #[test]
     fn work_taken_up_again_is_heard_at_once_and_with_another_recording() {
         let sounds = PayAndWork::shipped().work;
-        let mut crews = Crews::default();
+        let mut crews = Crews::new(SEED);
         let mut before = crews.next_sound(Vec3::ZERO, 0, &[], 0., &sounds);
         for step in 1..LOOKS {
             crews.rest_except(&[]);
