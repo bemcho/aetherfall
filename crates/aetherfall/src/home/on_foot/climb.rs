@@ -550,9 +550,9 @@ impl Climb {
 
     /// Advance the clock only with actual movement. If both ways are closed the
     /// climb ends standing or falling: at once by stone, after `crowd_wait_s` by
-    /// people and gates. Until then, and for longer in a pull out of a hang and a
-    /// fitted vault that has lifted the body, it holds this exact pose. A checked
-    /// retreat to the start is never taken from the far side.
+    /// people and gates. Until then it holds this exact pose. Who may neither
+    /// stand nor fall there is back where the climb began. A checked retreat
+    /// before that is never taken from the far side.
     pub(super) fn advance(
         &mut self,
         feet: Vec3,
@@ -593,16 +593,51 @@ impl Climb {
                     gives_up_for: Some(Posture::Standing),
                 };
             }
-            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-            if let Some(fall) = self.falls_without_a_hang(feet, rules) {
+            if self.may_fall(feet, solid, rules) {
                 return Progress {
                     feet,
-                    gives_up_for: Some(Posture::InTheAir(fall)),
+                    gives_up_for: Some(Posture::InTheAir(self.falls(feet, rules))),
+                };
+            }
+            // As for a fall that cannot end.
+            if solid.is_clear(self.from, rules.body()) {
+                return Progress {
+                    feet: self.from,
+                    gives_up_for: Some(Posture::Standing),
                 };
             }
         }
         self.waiting_s = (self.waiting_s + seconds).min(rules.climb.crowd_wait_s);
         Progress::on(feet)
+    }
+
+    /// Whether the body is free where it is, over dry ground.
+    fn may_fall(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let [touching, deepest] =
+            [FIT_M, deepest_drop_m(rules)].map(|length| rules.scale.metres(length));
+        solid.is_clear(feet, rules.body())
+            && solid
+                .climbing_stone()
+                .and_then(|stone| stone.floor(feet, touching, deepest))
+                .is_some_and(|(ground, _)| {
+                    !solid.is_in_deep_water(feet.with_y(ground), rules.limits())
+                })
+    }
+
+    /// The fall out of a climb whose way is refused for good.
+    fn falls(&self, feet: Vec3, rules: &WalkRules) -> Jump {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.grip.is_some() {
+            return self.let_go(feet, false, rules).0;
+        }
+        self.falls_freely(feet, rules)
+    }
+
+    /// One that cannot end goes back to where the climb began.
+    fn falls_freely(&self, feet: Vec3, rules: &WalkRules) -> Jump {
+        let mut fall = Jump::fall(feet, Vec2::ZERO, rules);
+        fall.from = self.from;
+        fall
     }
 
     /// Carry the time left at the crest into a real fall. Only the contact
@@ -714,15 +749,10 @@ impl Climb {
             || self.exit.y - self.landing.y >= m(rules.jump.roll_from_m)
     }
 
-    /// Over the standing place of a long way down, the rest is a fall like any
-    /// other. One that cannot end goes back to where the climb began.
+    /// Over the standing place of a long way down, the rest is a fall like any other.
     pub(super) fn long_fall(&self, feet: Vec3, rules: &WalkRules) -> Option<Jump> {
         let over = self.elapsed_s >= self.approach_s + self.rise_s && self.landed_s.is_none();
-        (over && self.falls_far(rules)).then(|| {
-            let mut fall = Jump::fall(feet, Vec2::ZERO, rules);
-            fall.from = self.from;
-            fall
-        })
+        (over && self.falls_far(rules)).then(|| self.falls_freely(feet, rules))
     }
 
     pub(super) fn landed(&self) -> bool {

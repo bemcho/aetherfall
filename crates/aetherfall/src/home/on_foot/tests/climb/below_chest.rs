@@ -998,7 +998,7 @@ fn uneven_paving_before_a_rail_keeps_nobody_from_the_vault() {
     }
 }
 
-/// Hands that hold can wait for a way. A pull that has begun cannot.
+/// Hands that hold can wait for a way. A pull that has begun falls.
 #[test]
 fn a_hang_is_not_left_for_a_swing_that_is_shut() {
     let on = stone(&obstacle(2.3, 3., 0.));
