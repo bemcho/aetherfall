@@ -2,7 +2,10 @@
 //! without a hang by the hands. The fitted clip takes a level rail. These are
 //! the places where it has no hold.
 use super::{
-    super::super::{climb::take_refusals, stone::Footing},
+    super::super::{
+        climb::take_refusals,
+        stone::{ClimbCheck, Footing},
+    },
     grab::{held, next},
     shapes::{bar, climbing_bar, extruded, level, upright},
     *,
@@ -366,12 +369,15 @@ fn only_a_fresh_press_looks_for_the_way_straight_over() {
 /// A shut way keeps nobody longer: the wait for people and gates, and a fall.
 const OUT_AGAIN_S: f32 = 2.5;
 
-/// The stone as it is, but a gate or a box has the whole way over it.
-struct Shut<'a>(&'a Stone);
+/// The stone as it is, but something that moves shuts a straight leg of the way over it.
+struct Shut<'a> {
+    stone: &'a Stone,
+    shuts: fn(Vec3, Vec3) -> bool,
+}
 
 impl Footing for Shut<'_> {
     fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
-        self.0.step(feet, along, body, limits)
+        self.stone.step(feet, along, body, limits)
     }
 
     fn step_in_air(
@@ -383,20 +389,24 @@ impl Footing for Shut<'_> {
         body: BodySize,
         limits: StepLimits,
     ) -> Option<Flown> {
-        self.0
+        self.stone
             .step_in_air(feet, velocity, gravity, seconds, body, limits)
     }
 
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
-        self.0.is_clear(feet, body)
+        self.stone.is_clear(feet, body)
     }
 
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
-        self.0.is_in_deep_water(feet, limits)
+        self.stone.is_in_deep_water(feet, limits)
     }
 
     fn climbing_stone(&self) -> Option<&Stone> {
-        Some(self.0)
+        Some(self.stone)
+    }
+
+    fn free_for_climb(&self, from: Vec3, to: Vec3, _: BodySize, _: ClimbCheck) -> bool {
+        !(self.shuts)(from, to)
     }
 }
 
@@ -416,7 +426,10 @@ fn pressed(on: &Stone, start: Walker, rate: u16, seconds: f32) -> Walker {
 #[test]
 fn a_shut_way_keeps_nobody_in_the_movement_for_good() {
     let on = stone(&obstacle(1., THICK_M, 0.));
-    let shut = Shut(&on);
+    let shut = Shut {
+        stone: &on,
+        shuts: |_, _| true,
+    };
     for rate in RATES {
         let dt = 1. / f32::from(rate);
         let moments: Vec<_> = (0_u16..)
@@ -460,5 +473,33 @@ fn a_refused_stride_leaves_the_walker_standing_where_they_are() {
         assert_eq!(w.posture, Posture::Standing, "{rate} Hz");
         assert_eq!(w.feet, reached, "{rate} Hz");
         assert!(w.feet.z < 0. && w.feet.y.abs() < 0.01, "{rate} Hz: {w:?}");
+    }
+}
+
+/// Past the landing it hangs over the slanted swing that the ground asks for. Only
+/// the level one of the last pictures meets it.
+#[test]
+fn what_hangs_over_the_end_of_the_swing_is_met_at_the_press() {
+    let on = stone(&obstacle(1., THICK_M, 0.));
+    let hangs_there = Shut {
+        stone: &on,
+        shuts: |from, to| {
+            const AT: f32 = -2.;
+            const LOWEST_M: f32 = 0.9;
+            let share = (AT - from.z) / (to.z - from.z);
+            (0. ..=1.).contains(&share) && from.y.lerp(to.y, share) > LOWEST_M
+        },
+    };
+    for rate in RATES {
+        let mut w = at(Vec3::Z * -0.44);
+        for frame in 0..2 * rate {
+            let keys = Steering {
+                jumps: frame == 0,
+                ..default()
+            };
+            next(&mut w, &hangs_there, keys, 1. / f32::from(rate));
+            assert!(!matches!(w.posture, Posture::Climbing(_)), "{w:?}");
+        }
+        assert_eq!(w.posture, Posture::Standing, "{rate} Hz");
     }
 }
