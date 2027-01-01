@@ -343,6 +343,24 @@ fn a_jump_beside_a_low_rail_stays_a_jump() {
     }
 }
 
+/// A rail that rises along the way is held where the higher hand is over the chest.
+#[test]
+fn one_hand_over_the_chest_is_enough_to_hang_beside_the_walker() {
+    const RISE: f32 = 0.31;
+    for (middle_m, hangs) in [(CHEST_M - 0.02, true), (CHEST_M - 0.15, false)] {
+        let on = stone(&with_level_ground(climbing_bar(
+            (middle_m - 0.03, middle_m),
+            RISE,
+        )));
+        for rate in RATES {
+            let mut start = at(Vec3::Z * -0.44);
+            start.facing = std::f32::consts::FRAC_PI_2;
+            let press = press_space(&on, start, rate);
+            assert_eq!(press.hung, hangs, "{middle_m} m at {rate} Hz");
+        }
+    }
+}
+
 /// Holding Space asks for no more looks at the stone than before.
 #[test]
 fn only_a_fresh_press_looks_for_the_way_straight_over() {

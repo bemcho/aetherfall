@@ -2,7 +2,7 @@
 //! clip of the ordinary climb has no hold, the hands take the lip from where
 //! the walker stands, or from the jump, and the same pull carries the body on
 //! without a hang in between.
-use super::super::walker::Walker;
+use super::super::walker::{Walker, direction_of};
 use super::{
     grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S},
     holds::nearest_face,
@@ -12,6 +12,11 @@ use gt_collision::Stepped;
 
 /// A lip beside the walker is not what they jump at: about 60 degrees.
 const TOWARDS_IT: f32 = 0.5;
+
+fn is_before(facing: Vec2, forward: Vec3) -> bool {
+    let dot = forward.xz().dot(facing);
+    require(dot >= TOWARDS_IT, || Refusal::NotFacingIt { dot })
+}
 
 /// How high the chest is of somebody who stands on `ground`.
 fn chest_y(ground: Vec3, rules: &WalkRules) -> f32 {
@@ -122,26 +127,26 @@ impl Climb {
         over.can_go_over(solid, rules).then_some(over)
     }
 
-    /// What a jump may do with the lip it met: a high one is held, a low one
-    /// is gone over at once.
-    pub(super) fn held_or_gone_over(self, rules: &WalkRules) -> Option<Self> {
-        let is_high = self.held_lip()?.y >= chest_y(self.from, rules);
-        Some(if is_high {
-            self
-        } else {
-            self.without_a_hang(PullsFrom::Jump, CATCH_S)
-        })
+    /// What a jump may do with the lip it met. A high one is held. A low one
+    /// before the walker is gone over at once, and one beside them is let be.
+    pub(super) fn held_or_gone_over(self, facing: Vec2, rules: &WalkRules) -> Option<Self> {
+        if self.held_lip()?.y >= chest_y(self.from, rules) {
+            return Some(self);
+        }
+        is_before(facing, self.forward).then(|| self.without_a_hang(PullsFrom::Jump, CATCH_S))
     }
 
-    /// The lowest lip that the hands of a jump from `ground` look for on a face
-    /// across `forward`. One beside the walker counts from the chest up.
-    pub(super) fn lowest_lip(ground: Vec3, forward: Vec3, facing: Vec2, rules: &WalkRules) -> f32 {
-        let dot = forward.xz().dot(facing);
-        if require(dot >= TOWARDS_IT, || Refusal::NotFacingIt { dot }) {
-            ground.y + rules.limits().up_m
-        } else {
-            chest_y(ground, rules)
-        }
+    /// Whether the hands of a jump from `ground` look for a lip on the face across
+    /// `forward`. Beside the walker only where one of them can hold from the chest up.
+    pub(super) fn is_for_the_jump(
+        w: &Walker,
+        ground: Vec3,
+        stone: &Stone,
+        forward: Vec3,
+        rules: &WalkRules,
+    ) -> bool {
+        is_before(direction_of(w.facing), forward)
+            || Self::a_hand_holds_above(chest_y(ground, rules), w, stone, forward, rules)
     }
 
     /// Without a hang nobody can let go again, so the press asks for the whole

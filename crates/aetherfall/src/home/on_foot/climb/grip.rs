@@ -352,9 +352,9 @@ impl Climb {
             let Some(forward) = Self::face_ahead(w, stone, ahead.extend(0.).xzy(), rules) else {
                 continue;
             };
-            let low = Self::lowest_lip(jump.from, forward, facing, rules);
-            if let Some(grab) = Self::at_face(w, jump.from, stone, forward, low, rules)
-                && let Some(grab) = grab.held_or_gone_over(rules)
+            if Self::is_for_the_jump(w, jump.from, stone, forward, rules)
+                && let Some(grab) = Self::at_face(w, jump.from, stone, forward, rules)
+                && let Some(grab) = grab.held_or_gone_over(facing, rules)
                 && grab.can_go_over(solid, rules)
             {
                 return Some(grab);
@@ -470,8 +470,7 @@ impl Climb {
         rules: &WalkRules,
     ) -> Option<Self> {
         let forward = Self::face_ahead(w, stone, direction, rules)?;
-        let low = takeoff.y + rules.limits().up_m;
-        Self::at_face(w, takeoff, stone, forward, low, rules)
+        Self::at_face(w, takeoff, stone, forward, rules)
     }
 
     /// The highest that the hands reach from `w`, and how far ahead.
@@ -509,16 +508,35 @@ impl Climb {
         require(dot > 0., || Refusal::Askew { dot }).then_some(forward)
     }
 
-    /// The grip straight ahead on a lip no lower than `low`.
+    /// Whether either hand finds a hold on that face, `low` or higher.
+    pub(super) fn a_hand_holds_above(
+        low: f32,
+        w: &Walker,
+        stone: &Stone,
+        forward: Vec3,
+        rules: &WalkRules,
+    ) -> bool {
+        Self::hands_reach(w, rules).is_some_and(|(high, _)| {
+            [1., -1.].into_iter().any(|sign| {
+                let mut holds =
+                    w.balance
+                        .reach
+                        .holds(stone, w.feet, forward, sign, (low, high), rules);
+                holds.next().is_some()
+            })
+        })
+    }
+
+    /// The grip straight ahead across `forward`.
     fn at_face(
         w: &Walker,
         takeoff: Vec3,
         stone: &Stone,
         forward: Vec3,
-        low: f32,
         rules: &WalkRules,
     ) -> Option<Self> {
         let (high, range) = Self::hands_reach(w, rules)?;
+        let low = takeoff.y + rules.limits().up_m;
         let reach = w.balance.reach;
         let hand = |sign| reach.holds(stone, w.feet, forward, sign, (low, high), rules);
         let mut left = hand(1.);
