@@ -59,7 +59,7 @@ impl MoreWords {
 /// How the bar stands in the room it has.
 #[derive(Component, Clone, Copy, Default, PartialEq, Debug)]
 pub(super) struct BarFit {
-    /// The most that the rows may take.
+    /// The widest that the rows may be, and how high they are.
     rows: Vec2,
     more: MoreWords,
     shown: usize,
@@ -242,7 +242,8 @@ fn fit_the_rows(
     };
     for mut node in &mut rows {
         node.max_width = px(fit.rows.x);
-        node.max_height = px(fit.rows.y);
+        // The layout takes wrapped rows inside a bar for a single one.
+        node.height = px(fit.rows.y);
     }
     for mut node in &mut words {
         node.display = match fit.more {
