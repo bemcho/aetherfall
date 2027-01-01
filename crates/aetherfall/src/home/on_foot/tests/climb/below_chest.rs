@@ -192,6 +192,46 @@ fn what_ends_below_the_chest_is_gone_over_in_one_movement() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// The ground drops by `down_m` this far before a low wall. A round foot leans on
+/// such an edge in a short stride and clears it in a long one.
+fn step_down_to_a_wall(before_m: f32, down_m: f32) -> LowObstacle {
+    let profile = [
+        (-5., down_m),
+        (-before_m, down_m),
+        (-before_m, 0.),
+        (0., 0.),
+        (0., 1.1),
+        (THICK_M, 1.1),
+        (THICK_M, 0.),
+        (5., 0.),
+    ];
+    LowObstacle {
+        name: format!("a wall {before_m} m after a step of {down_m} m down"),
+        stone: stone(&extruded(&profile, -4., 4.)),
+        front_m: 0.,
+        floor_behind_m: 0.,
+    }
+}
+
+#[test]
+fn a_step_down_on_the_way_to_the_hold_freezes_nobody() {
+    let mut frozen = Vec::new();
+    for before_m in [0.32, 0.36, 0.4, 0.45, 0.5, 0.55, 0.6] {
+        for down_m in [0.08, 0.16, 0.24, 0.3] {
+            let low = step_down_to_a_wall(before_m, down_m);
+            for rate in RATES {
+                for stands_m in [0.5, 0.65, 0.78] {
+                    let press = press_space(&low.stone, at(rests_before(&low, stands_m)), rate);
+                    if press.walker.posture != Posture::Standing {
+                        frozen.push(format!("{}, from {stands_m} m at {rate} Hz", low.name));
+                    }
+                }
+            }
+        }
+    }
+    assert!(frozen.is_empty(), "{} freeze: {frozen:#?}", frozen.len());
+}
+
 #[test]
 fn the_chest_parts_the_crossing_from_the_hang() {
     for rate in RATES {
