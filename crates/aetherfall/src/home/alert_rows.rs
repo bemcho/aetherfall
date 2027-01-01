@@ -287,9 +287,12 @@ pub(super) fn turn_the_rows(
     travel.turn(-rows_back, fit.last_start);
 }
 
+type TurnedNode = (&'static mut Node, &'static mut ScrollPosition);
+type RowsOfTheBar = (With<NoticeRows>, Without<MoreNotices>);
+
 fn fit_the_rows(
     bars: Query<&BarFit, Changed<BarFit>>,
-    mut rows: Query<(&mut Node, &mut ScrollPosition), (With<NoticeRows>, Without<MoreNotices>)>,
+    mut rows: Query<TurnedNode, RowsOfTheBar>,
     mut counts: Query<(&MoreNotices, &mut Node)>,
 ) {
     let Ok(fit) = bars.single() else {

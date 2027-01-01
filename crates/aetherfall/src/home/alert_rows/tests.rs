@@ -304,6 +304,27 @@ fn the_bar_is_right_in_the_first_frame_after_a_notice_comes_or_goes() {
     }
 }
 
+#[test]
+fn a_narrow_bar_keeps_its_small_letters_when_a_notice_comes() {
+    const NARROW: View = (UVec2::new(300, 900), 1.);
+    let scratch = Scratch::new("notices-narrow");
+    let (mut app, screen) = home_with_notices(&scratch, &FOUR_NOTICES[1..]);
+    see_at(&mut app, screen, NARROW);
+    let width = {
+        let bar = the_bar(&mut app);
+        app.world()
+            .get::<widgets::DragBounds>(bar)
+            .unwrap()
+            .0
+            .width()
+    };
+    assert!((1. ..300.).contains(&width), "{width}");
+    let mut alerts = app.world_mut().resource_mut::<HomeAlerts>();
+    alerts.0.push(notice(FOUR_NOTICES[0]));
+    app.update();
+    assert_the_bar_is_right_at_once(&mut app, FOUR_NOTICES.len(), NARROW);
+}
+
 /// Five notices of which each has a row of its own, and the bar has room for one row.
 fn one_notice_at_a_time(scratch: &Scratch, view: View) -> (App, Entity) {
     let (mut app, screen) = home_with_notices(scratch, &GATE_ALERTS);
@@ -434,11 +455,19 @@ fn a_room_for_every_notice_says_no_count() {
 /// A notice of three lines stands between two of one line.
 #[test]
 fn rows_of_different_heights_stay_whole_on_every_page() {
+    const LOW_PX: f32 = ACTION_HEIGHT_PX;
+    const HIGH_PX: f32 = 62.;
+    const TO_THE_HIGH_ONE_PX: f32 = LOW_PX + ACTION_GAP_PX;
+    const TO_THE_LAST_PX: f32 = TO_THE_HIGH_ONE_PX + HIGH_PX + ACTION_GAP_PX;
     let mut notices = notices_of(&[190., 190., 190.]);
-    notices[1].y = 62.;
-    let room = Vec2::new(300., BAR_FRAME_PX + 62.);
-    let pages = [(0, 44., 0.), (1, 62., 52.), (2, 44., 122.), (9, 44., 122.)];
-    for (first_row, height, turned_px) in pages {
+    notices[1].y = HIGH_PX;
+    let room = Vec2::new(300., BAR_FRAME_PX + HIGH_PX);
+    for (first_row, height, turned_px) in [
+        (0, LOW_PX, 0.),
+        (1, HIGH_PX, TO_THE_HIGH_ONE_PX),
+        (2, LOW_PX, TO_THE_LAST_PX),
+        (9, LOW_PX, TO_THE_LAST_PX),
+    ] {
         let fit = BarFit::in_room(&notices, room, first_row);
         assert_eq!((fit.rows.y, fit.turned_px), (height, turned_px));
         assert_eq!((fit.left_out, fit.last_start), (2, 2));
