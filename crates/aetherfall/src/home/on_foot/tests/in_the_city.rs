@@ -519,6 +519,26 @@ fn the_stone_is_held_before_the_step_and_before_the_mark_of_the_same_picture() {
 }
 
 #[test]
+fn minimum_walk_keeps_the_gate_shut_and_clears_the_waiting_hall_on_exit() {
+    let mut town = town_with("waiting-hall", paving, |app| {
+        app.init_asset::<WorldAsset>()
+            .init_resource::<WorldInstanceSpawner>();
+    });
+    add_rooms(&town.cells, &paving(0.), HOUSE);
+    let app = &mut town.app;
+    app.insert_resource(crate::graphics::StartupGraphics::Minimum);
+    let roots = |world: &mut World| world.query::<&rooms::HouseModel>().iter(world).count();
+    for _ in 0..2 {
+        start(app);
+        assert_eq!(roots(app.world_mut()), 4);
+        assert_eq!(house_models(app), 3);
+        assert!(!app.world().resource::<rooms::House>().lets_a_body_through());
+        tap(app, KeyCode::KeyG);
+        assert_eq!(roots(app.world_mut()), 0);
+    }
+}
+
+#[test]
 fn leaving_takes_the_citys_stone_and_the_next_walk_reads_it_again() {
     let with_scenes = |app: &mut App| {
         app.init_asset::<WorldAsset>()
