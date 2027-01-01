@@ -2,7 +2,7 @@
 //! clip of the ordinary climb has no hold, the hands take the lip from where
 //! the walker stands, or from the jump, and the same pull carries the body on
 //! without a hang in between.
-use super::super::walker::{Posture, Walker};
+use super::super::walker::Walker;
 use super::{
     grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S},
     holds::nearest_face,

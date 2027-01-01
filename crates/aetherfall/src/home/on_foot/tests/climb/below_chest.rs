@@ -454,25 +454,37 @@ fn a_shut_way_keeps_nobody_in_the_movement_for_good() {
     }
 }
 
+/// Both the walk to the hold and that of the fitted clip, which has no way back here.
 #[test]
 fn a_refused_stride_leaves_the_walker_standing_where_they_are() {
-    let on = stone(&obstacle(1., THICK_M, 0.));
-    let mut faces = obstacle(1., THICK_M, 0.);
-    faces.extend(wall(0.45, 0., 4.));
-    let walled_up = stone(&faces);
-    for rate in RATES {
-        let mut w = pressed(&on, at(Vec3::ZERO), rate, 0.);
-        let mut reached = w.feet;
-        for _ in 0..rate / 2 {
-            reached = w.feet;
-            next(&mut w, &walled_up, default(), 1. / f32::from(rate));
-            if w.posture == Posture::Standing {
-                break;
+    for (deep_m, start, walls) in [
+        (THICK_M, Vec3::ZERO, vec![wall(0.45, 0., 4.)]),
+        (
+            0.07,
+            Vec3::Z * 0.3,
+            vec![wall(0.2, 0., 4.), wall(-0.53, 0., 4.)],
+        ),
+    ] {
+        let open = obstacle(1., deep_m, 0.);
+        let walled_up = stone(&[open.clone(), walls.concat()].concat());
+        let open = stone(&open);
+        for rate in RATES {
+            let mut w = pressed(&open, at(start), rate, 0.05);
+            let mut reached = w.feet;
+            for _ in 0..rate / 2 {
+                reached = w.feet;
+                next(&mut w, &walled_up, default(), 1. / f32::from(rate));
+                if w.posture == Posture::Standing {
+                    break;
+                }
             }
+            assert_eq!(w.posture, Posture::Standing, "{deep_m} m, {rate} Hz");
+            assert_eq!(w.feet, reached, "{deep_m} m, {rate} Hz");
+            assert!(
+                w.feet.z < start.z && w.feet.y.abs() < 0.01,
+                "{deep_m} m, {rate} Hz: {w:?}"
+            );
         }
-        assert_eq!(w.posture, Posture::Standing, "{rate} Hz");
-        assert_eq!(w.feet, reached, "{rate} Hz");
-        assert!(w.feet.z < 0. && w.feet.y.abs() < 0.01, "{rate} Hz: {w:?}");
     }
 }
 
