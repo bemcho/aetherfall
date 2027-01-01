@@ -548,9 +548,11 @@ impl Climb {
         }
     }
 
-    /// Advance the clock only with actual movement. If both ways are closed
-    /// hold this exact pose and try again next picture. A checked retreat to
-    /// the start is never taken from the far side.
+    /// Advance the clock only with actual movement. If both ways are closed the
+    /// climb ends standing or falling: at once by stone, after `crowd_wait_s` by
+    /// people and gates. Until then, and for longer in a pull out of a hang and a
+    /// fitted vault that has lifted the body, it holds this exact pose. A checked
+    /// retreat to the start is never taken from the far side.
     pub(super) fn advance(
         &mut self,
         feet: Vec3,
