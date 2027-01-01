@@ -39,7 +39,7 @@ const FACES_THE_EYE: f32 = 0.174;
 /// A storey closes only this far over its top, so it does not flicker there.
 const OVER_A_STOREY_M: f32 = 0.1;
 const WAY_IN: Vec2 = Vec2::new(0., 1.3);
-/// From here to the south its side walls and its lintel are about the player, and no eye has them behind it.
+/// From here to the south its side walls and its lintel are about the player.
 const WAY_IN_FROM_M: f32 = 0.8;
 /// From here on, a stride before it, the piers beside the door go with it for an eye in the tower.
 const BEFORE_THE_WAY_IN_M: f32 = 0.5;
@@ -285,14 +285,17 @@ impl Sight {
         } else {
             [0., FACES_THE_EYE]
         };
+        if self.feet.y >= STOREY_TOPS_M[storey] + over_m {
+            return false;
+        }
+        if !is_inside(self.feet) {
+            return true;
+        }
+        if panel.is_about_the_foot_door() && self.is_in_the_way_in() {
+            return !self.sees_the_player_in_the_foot_door();
+        }
         let to_the_eye = (self.eye - self.feet).xz().normalize_or_zero();
-        let is_about_the_player = !is_inside(self.feet)
-            || panel.is_about_the_foot_door()
-                && self.is_in_the_way_in()
-                && !self.sees_the_player_in_the_foot_door();
-        self.feet.y < STOREY_TOPS_M[storey] + over_m
-            && (is_about_the_player
-                || place(f32::from(side) * PANEL_TURN, 1.).dot(to_the_eye) > faces)
+        place(f32::from(side) * PANEL_TURN, 1.).dot(to_the_eye) > faces
     }
 
     pub(super) fn shows(&self, part: &Part) -> bool {
@@ -779,6 +782,24 @@ pub(super) mod tests {
                 for piece in round_the_foot_door() {
                     let is_drawn = sight.shows(&part(piece));
                     assert!(is_drawn, "{piece:?}, {z} m out, {aside} aside, {up} up");
+                }
+            }
+        }
+    }
+
+    /// Fails if a part of the door's wall stands or goes without the rest while the player is in the door.
+    #[test]
+    fn the_wall_round_the_foot_door_stands_or_goes_as_one() {
+        for z in (0..22_u8).map(|z| 0.85 + 0.05 * f32::from(z)) {
+            for back in (0..360_u16).step_by(5) {
+                let feet = Vec3::new(0., 0., z);
+                let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), -15.);
+                let is_drawn = sight.shows(&part(Piece::WayIn));
+                let panels = [PANELS - 1, 0, 1].map(|side| Piece::Panel(Panel { storey: 0, side }));
+                let over_it = [11, 0, 1].map(|strip| Piece::Wall { strip, ring: 6 });
+                for piece in panels.into_iter().chain(over_it) {
+                    let has_piece = sight.shows(&part(piece));
+                    assert_eq!(has_piece, is_drawn, "{piece:?}, {z} m out, back {back}");
                 }
             }
         }
