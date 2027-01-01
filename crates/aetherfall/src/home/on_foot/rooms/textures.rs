@@ -2,76 +2,15 @@
 //! Bevy decodes one image per texture. Share equivalent bindings before the
 //! loader starts, only for this scene. The file and its binary chunk stay intact.
 
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    pin::Pin,
-    task::{Context, Poll},
-};
+use std::collections::BTreeMap;
 
-use bevy::{
-    asset::io::{
-        AssetReader, AssetReaderError, PathStream, Reader, ReaderNotSeekableError, SeekableReader,
-        VecReader, file::FileAssetReader,
-    },
-    prelude::*,
-    tasks::futures_lite::io::{AsyncRead, AsyncReadExt},
-};
+use bevy::prelude::*;
 use serde_json::{
     Value,
     value::{RawValue, to_raw_value},
 };
 
-pub(super) struct HouseFiles(pub(super) FileAssetReader);
-
-impl AssetReader for HouseFiles {
-    async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
-        let file = self.0.read(path).await?;
-        let reader: Box<dyn Reader + 'a> = if path == Path::new("Approach.glb") {
-            Box::new(approach(file).await?)
-        } else {
-            Box::new(file)
-        };
-        Ok(reader)
-    }
-
-    async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
-        self.0.read_meta(path).await
-    }
-
-    async fn read_directory<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Result<Box<PathStream>, AssetReaderError> {
-        self.0.read_directory(path).await
-    }
-
-    async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
-        self.0.is_directory(path).await
-    }
-}
-
-/// Keep only the header and JSON in scratch memory. The loader reads the
-/// 125 MiB binary payload straight from the original reader.
-async fn approach(mut file: impl Reader) -> std::io::Result<impl Reader> {
-    let mut prefix = Vec::new();
-    (&mut file).take(20).read_to_end(&mut prefix).await?;
-    if prefix.len() == 20 && &prefix[..8] == b"glTF\x02\0\0\0" && &prefix[16..] == b"JSON" {
-        let len = u32::from_le_bytes(prefix[12..16].try_into().unwrap()) as usize;
-        if len <= 1024 * 1024 {
-            (&mut file)
-                .take(len as u64)
-                .read_to_end(&mut prefix)
-                .await?;
-            if let Some(json) = prefix.get_mut(20..20 + len) {
-                compact_header(json);
-            }
-        }
-    }
-    Ok(Approach(VecReader::new(prefix).chain(file)))
-}
-
-fn compact_header(json: &mut [u8]) {
+pub(super) fn compact_header(json: &mut [u8]) {
     let Some((packed, before, after)) =
         share_textures(json).filter(|(bytes, _, _)| bytes.len() <= json.len())
     else {
@@ -82,24 +21,6 @@ fn compact_header(json: &mut [u8]) {
     json[..packed.len()].copy_from_slice(&packed);
     json[packed.len()..].fill(b' ');
     debug!(target: "walk_memory", "Weigh House approach: {before} texture entries share {after} images");
-}
-
-struct Approach<R>(R);
-
-impl<R: AsyncRead + Unpin> AsyncRead for Approach<R> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut [u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.0).poll_read(cx, buf)
-    }
-}
-
-impl<R: AsyncRead + Unpin + Send + Sync> Reader for Approach<R> {
-    fn seekable(&mut self) -> Result<&mut dyn SeekableReader, ReaderNotSeekableError> {
-        Err(ReaderNotSeekableError)
-    }
 }
 
 // Bevy treats normals, occlusion and metallic/roughness as linear data.
@@ -200,12 +121,18 @@ fn shared_table(textures: &[Value], linear: Vec<bool>) -> Option<(Vec<&Value>, V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::tasks::block_on;
+    use crate::home::on_foot::model_files::with_header;
+    use bevy::{
+        asset::io::{Reader, VecReader},
+        tasks::block_on,
+    };
     use serde_json::json;
 
     fn processed(bytes: Vec<u8>) -> Vec<u8> {
         block_on(async {
-            let mut reader = approach(VecReader::new(bytes)).await.unwrap();
+            let mut reader = with_header(VecReader::new(bytes), compact_header)
+                .await
+                .unwrap();
             let mut out = Vec::new();
             Reader::read_to_end(&mut reader, &mut out).await.unwrap();
             out

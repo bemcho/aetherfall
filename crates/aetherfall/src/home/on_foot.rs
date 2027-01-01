@@ -17,6 +17,7 @@ mod house_lamps;
 mod indoors;
 mod jump;
 mod lantern_towers;
+mod model_files;
 mod people;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod ragdoll;
