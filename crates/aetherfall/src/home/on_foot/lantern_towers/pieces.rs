@@ -749,34 +749,71 @@ pub(super) mod tests {
         }
     }
 
+    /// Whether the stone is no farther than this from the place, to any side.
+    fn is_within(reach_m: f32, piece: Piece, at: Vec3) -> bool {
+        let steps = [-reach_m, 0., reach_m];
+        steps.into_iter().any(|x| {
+            steps.into_iter().any(|y| {
+                steps
+                    .into_iter()
+                    .any(|z| is_in(piece, round_the_axis(at + Vec3::new(x, y, z))))
+            })
+        })
+    }
+
     /// Its turn, distance from the axis and height.
     fn round_the_axis(at: Vec3) -> [f32; 3] {
         let turn = (-at.x).atan2(at.z).to_degrees().rem_euclid(360.);
         [turn, at.xz().length(), at.y]
     }
 
-    /// Fails if a steep look up fills the picture with the inside of a step or of the column.
+    /// Fails if a steep look up fills the picture with the inside of a step.
     #[test]
-    fn what_the_eye_stands_in_is_not_drawn() {
-        let steps = (1..=60).map(Piece::Step);
-        let rings = (0..=30).map(|ring| Piece::Column { ring });
-        let pieces: Vec<_> = steps.chain(rings).collect();
+    fn a_step_that_holds_the_eye_is_not_drawn() {
+        let steps: Vec<_> = (1..=60).map(Piece::Step).collect();
+        assert_none_holds_the_eye(&steps, STEP_MIDDLE_M);
+    }
+
+    /// Fails if a steep look up fills the picture with the inside of the column.
+    #[test]
+    fn a_ring_of_the_column_that_holds_the_eye_is_not_drawn() {
+        let rings: Vec<_> = (0..=30).map(|ring| Piece::Column { ring }).collect();
+        assert_none_holds_the_eye(&rings, 0.5);
+    }
+
+    /// Fails if the eye, just over the terrace, looks along its stones from as near as their joints.
+    #[test]
+    fn the_terrace_is_drawn_only_once_the_eye_has_room_over_it() {
+        let feet = on_the_step(58, STEP_MIDDLE_M);
+        let head = feet + Vec3::Y * STANDING_M;
+        for (over_it_m, is_drawn) in [(-0.02, false), (0.04, false), (0.1, true)] {
+            let eye = Vec3::new(0., FLOOR_M + over_it_m, -1.5);
+            let sight = Sight::new([feet, head, eye], Opened::default());
+            for piece in [Piece::Terrace, Piece::Landing] {
+                assert_eq!(sight.shows(&part(piece)), is_drawn, "{piece:?} {over_it_m}");
+            }
+        }
+    }
+
+    /// Looks up and down from every step, this far from the axis, with the eye near the player.
+    fn assert_none_holds_the_eye(pieces: &[Piece], feet_from_axis_m: f32) {
         let mut found = 0;
         for step in 1..=60_u8 {
-            let feet = on_the_step(step, STEP_MIDDLE_M);
+            let feet = on_the_step(step, feet_from_axis_m);
             for (back, up) in
                 (0..36_u8).flat_map(|back| [-60., 0., 30., 50., 70.].map(|up| (back, up)))
             {
                 for arm_m in [0.8, 1.6, 3.] {
                     let back = f32::from(back) * 10.;
                     let sight = Sight::from_so_far_behind(arm_m, feet, STANDING_M, back, up);
-                    let eye = round_the_axis(sight.eye);
-                    for &piece in pieces.iter().filter(|&&piece| is_in(piece, eye)) {
-                        found += 1;
-                        assert!(
-                            !sight.shows(&part(piece)),
-                            "{piece:?} from {step}, {arm_m} m behind, back {back}, {up} up"
-                        );
+                    for &piece in pieces {
+                        if is_within(0.04, piece, sight.eye) {
+                            found += 1;
+                            assert!(
+                                !sight.shows(&part(piece)),
+                                "{piece:?} from {step}, {arm_m} m behind, back {back}, {up} up"
+                            );
+                        }
                     }
                 }
             }
@@ -821,7 +858,8 @@ pub(super) mod tests {
                 for up in [-60., -20., 0., 30., 45.] {
                     let sight = on_step(step, STANDING_M, f32::from(back) * 10., up);
                     for near in step - 1..=(step + 1).min(60) {
-                        let holds_the_eye = near > step && sight.stands_in_the_step(near);
+                        let holds_the_eye =
+                            near > step && is_within(0.06, Piece::Step(near), sight.eye);
                         assert!(
                             sight.shows(&part(Piece::Step(near))) || holds_the_eye,
                             "{near} seen from {step}, back {back}0, {up} up"
