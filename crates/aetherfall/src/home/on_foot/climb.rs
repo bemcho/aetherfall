@@ -599,8 +599,9 @@ impl Climb {
     }
 
     /// Who stands stays there and who can fall falls. Anybody else is back where
-    /// the climb began, as after a fall that cannot end. Nothing while that
-    /// place is taken too.
+    /// the climb began, as after a fall that cannot end, even if somebody stands
+    /// there now: waiting for them could last for good. Nothing while stone or
+    /// something that moves fills that place too.
     fn end_here(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> Option<Progress> {
         if self.boots_are_on_the_ground() {
             return Some(Progress::given_up(feet, Posture::Standing));

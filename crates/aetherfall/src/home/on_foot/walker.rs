@@ -419,6 +419,8 @@ impl Walker {
                 let forward = wanted_way.unwrap_or_else(|| direction_of(self.facing));
                 let over =
                     Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules);
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                let over = over.filter(|climb| climb.may_fall_behind_it(self, rules));
                 // Only a fresh press may look any further than that.
                 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
                 let over = over.or_else(|| {
@@ -636,7 +638,8 @@ impl Walker {
         let progress = climb.advance(self.feet, solid, rules, seconds);
         let feet = progress.feet;
         if let Some(posture) = progress.gives_up_for {
-            // The place was checked against the people and stone of this very picture.
+            // The place was checked against the stone of this very picture. Somebody may stand where
+            // the climb began, as after a fall that cannot end, and the walker walks out of them.
             self.feet = feet;
             self.posture = posture;
             self.velocity_m_s = Vec2::ZERO;
