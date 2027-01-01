@@ -636,6 +636,22 @@ fn the_benches_of_the_installed_city_leave_the_parties_places_enough() {
 }
 
 #[test]
+fn the_installed_city_has_a_way_to_every_shipped_bench() {
+    let Some(table) = installed_table() else {
+        return;
+    };
+    let areas = areas_on(&table);
+    let ways = areas.iter().filter_map(|area| area.streets.as_ref());
+    let stops = ways.flat_map(|streets| &streets.stops);
+    let ready = stops.filter(|stop| stop.is_before_a_bench()).count();
+    assert_eq!(
+        ready,
+        Benches::shipped().all.len(),
+        "the log names each bench that is left out"
+    );
+}
+
+#[test]
 fn each_landing_of_the_installed_citys_great_stair_has_a_place_for_one() {
     let Some((_, streets)) = installed_ways() else {
         return;
