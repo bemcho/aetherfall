@@ -871,7 +871,7 @@ pub(super) mod tests {
     /// Fails if the door's wall flickers while the camera stands where it opens.
     #[test]
     fn a_camera_that_trembles_changes_the_foot_doors_wall_once_at_most() {
-        for (z, back) in [1., 1.4, 1.8]
+        for (z, back) in [0.9, 1., 1.4, 1.8]
             .into_iter()
             .flat_map(|z| (90..=270_u16).map(move |back| (z, back)))
         {
