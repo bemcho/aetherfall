@@ -202,6 +202,38 @@ fn advance(world: &mut World, time: Duration) {
     world.resource_mut::<Time<Virtual>>().advance_by(time);
 }
 
+/// From the bank of each pond to the tower's door, in the city's units: a place on land, where the way
+/// meets the bank, and the middle of each stepping stone.
+const WAYS_OVER_THE_WATER: [&[[f32; 2]]; 2] = [
+    &[
+        [-20.2, 267.4],
+        [-22.5, 266.5],
+        [-23.38, 266.13],
+        [-25.13, 265.35],
+        [-26.85, 264.51],
+        [-28.53, 263.59],
+        [-30.15, 262.59],
+        [-31.71, 261.47],
+        [-33.16, 260.23],
+        [-34.48, 258.83],
+        [-35.56, 257.26],
+    ],
+    &[
+        [27.4, 270.3],
+        [29.8, 269.5],
+        [30.74, 269.19],
+        [32.6, 268.47],
+        [34.4, 267.61],
+        [36.1, 266.58],
+        [37.67, 265.34],
+        [39.02, 263.89],
+        [40.09, 262.2],
+        [40.79, 260.35],
+        [41.12, 258.38],
+        [41.11, 256.39],
+    ],
+];
+
 /// A walk with the keys of a player who looks where they go.
 struct Climb {
     world: World,
@@ -212,18 +244,18 @@ struct Climb {
 impl Climb {
     const HZ: f32 = 60.;
 
-    fn before_the_door(tower: usize) -> Self {
+    fn on_the_bank(tower: usize) -> Self {
         let root_m = builtin_table().root_height_m();
         let mut world = furnished(city_doors::tests::installed("detail", root_m));
         world.resource_mut::<LanternTowers>().0[tower].is_there = true;
-        let before = in_the_world(tower, root_m, Vec3::new(0., 0., 2.6));
-        let ground = held_at(before, root_m);
-        let (height, _) = ground
-            .floor(before, 1.5, 1.5)
-            .expect("a floor before the door");
+        let [x, z] = WAYS_OVER_THE_WATER[tower][0];
+        let bank = Vec3::new(x, root_m, z);
+        let mut ground = the_citys_ground(root_m);
+        read_on(&mut ground, bank, Vec2::NEG_Y);
+        let (height, _) = ground.floor(bank, 3., 3.).expect("a floor on the bank");
         world.insert_resource(OnFoot {
             active: true,
-            ..OnFoot::at(before.with_y(height), Vec2::ZERO)
+            ..OnFoot::at(bank.with_y(height), Vec2::ZERO)
         });
         Self {
             world,
@@ -245,7 +277,7 @@ impl Climb {
         self.world
             .resource_scope(|world, mut solids: Mut<MovingSolids>| {
                 let mut walk = world.resource_mut::<OnFoot>();
-                ground.hold_around(walk.feet(), way);
+                read_on(ground, walk.feet(), way);
                 let solid = solids.around(walk.feet(), &*ground);
                 walk.go_along(&solid);
                 let (rules, yaw) = (walk.rules, yaw_of(way));
@@ -263,7 +295,16 @@ impl Climb {
     }
 
     fn go_to(&mut self, turn: f32, from_axis_m: f32) {
-        let goal = pieces::place(turn, from_axis_m);
+        self.go_straight_to(pieces::place(turn, from_axis_m));
+    }
+
+    fn go_over_the_water(&mut self, way: impl Iterator<Item = &'static [f32; 2]>) {
+        for &[x, z] in way {
+            self.go_straight_to(about_the_axis(self.tower, 0., Vec3::new(x, 0., z)).xz());
+        }
+    }
+
+    fn go_straight_to(&mut self, goal: Vec2) {
         for _ in 0..(6. * Self::HZ) as usize {
             let way = goal - self.feet_m().xz();
             if way.length() < 0.15 {
@@ -271,37 +312,39 @@ impl Climb {
             }
             self.picture(way);
         }
-        panic!(
-            "stuck at {} on the way to {turn} deg, {from_axis_m} m",
-            self.feet_m()
-        );
+        panic!("stuck at {} on the way to {goal}", self.feet_m());
     }
 }
 
-/// The city's own walk cells, once those around this place are read.
-fn held_at(place: Vec3, root_m: f32) -> Ground {
+fn the_citys_ground(root_m: f32) -> Ground {
     let cells = std::env::var_os("AETHERFALL_WALK_CELLS").expect("the cells of a city with stairs");
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
-    let mut ground = block_on(Ground::open(cells.into(), CityPins::installed(), root_m)).unwrap();
-    let begun = Instant::now();
-    while !ground.is_held_at(&[place, place - Vec3::Z * 3. * UNITS_PER_M]) {
-        assert!(begun.elapsed().as_secs() < 30, "the cells do not come");
-        ground.hold_around(place, Vec2::NEG_Y);
-        std::thread::yield_now();
-    }
-    ground
+    block_on(Ground::open(cells.into(), CityPins::installed(), root_m)).unwrap()
 }
 
-/// Fails if the city's house doors do not take the foot door in, if something stands on the stair, or
-/// if either door does not let the player through.
+/// Waits for the cells under and before the feet. In the game they are read while the walk goes on.
+fn read_on(ground: &mut Ground, feet: Vec3, way: Vec2) {
+    let ahead = way.normalize_or_zero() * UNITS_PER_M;
+    let begun = Instant::now();
+    ground.hold_around(feet, way);
+    while !ground.is_held_at(&[feet, feet + Vec3::new(ahead.x, 0., ahead.y)]) {
+        assert!(begun.elapsed().as_secs() < 30, "the cells do not come");
+        std::thread::yield_now();
+        ground.hold_around(feet, way);
+    }
+}
+
+/// Fails if the water's edge closes the way over the stones, if the city's house doors do not take the
+/// foot door in, if something stands on the stair, or if either door does not let the player through.
 #[test]
 #[ignore = "needs a city with the towers' stairs in AETHERFALL_CITY_DIR and AETHERFALL_WALK_CELLS"]
 fn the_player_goes_up_and_down_the_real_towers() {
     const ON_THE_STAIR_M: f32 = 0.65;
     for tower in [0, 1] {
-        let mut climb = Climb::before_the_door(tower);
+        let mut climb = Climb::on_the_bank(tower);
         let doors = climb.world.resource::<CityDoors>();
         assert!(doors.available(FOOT_DOORS[tower]) && doors.is_shut(FOOT_DOORS[tower]));
+        climb.go_over_the_water(WAYS_OVER_THE_WATER[tower].iter());
         climb.go_to(0., 1.);
         assert!(
             climb
@@ -328,7 +371,6 @@ fn the_player_goes_up_and_down_the_real_towers() {
             climb.go_to(pieces::turn_of(step), ON_THE_STAIR_M);
         }
         climb.go_to(0., 1.);
-        climb.go_to(0., 2.5);
-        assert!(climb.feet_m().y.abs() < 0.5, "{}", climb.feet_m());
+        climb.go_over_the_water(WAYS_OVER_THE_WATER[tower].iter().rev());
     }
 }
