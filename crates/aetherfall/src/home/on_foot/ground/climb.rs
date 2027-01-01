@@ -22,7 +22,7 @@ impl Ground {
     }
 
     /// The border supplies nearby triangles, never permission to enter an unloaded cell.
-    /// The room file replaces the street there. Keep a climb out of that change of mesh.
+    /// Nobody climbs into the house. Before its front the rooms' file holds the street's stone too.
     pub(in super::super) fn covers_climb(
         &self,
         low: Vec2,
@@ -35,12 +35,19 @@ impl Ground {
         if self.water.is_none() || body.radius_m > self.border_units {
             return false;
         }
-        if self
-            .rooms
-            .as_ref()
-            .is_some_and(|rooms| rooms.are_met_by(from, to, body))
-        {
-            return false;
+        // A failed refresh leaves the old mesh intact, as does a
+        // house finishing too close to the walker to replace it.
+        let is_ready = |tile| match check {
+            ClimbCheck::Launch => {
+                !self.failed.contains(&tile) && self.is_held_with(tile, &self.shown_houses)
+            }
+            ClimbCheck::Crossing | ClimbCheck::AfterCrowdWait => self.held.contains_key(&tile),
+        };
+        if let Some(rooms) = &self.rooms {
+            let is_unknown = rooms.are_asked_on(from, to, body) && !is_ready(Tile::Rooms);
+            if is_unknown || rooms.are_entered_on(from, to, body) {
+                return false;
+            }
         }
         let cell = |p: Vec2| self.cell_of(Vec3::new(p.x, 0., p.y));
         let (Some(first), Some(last)) = (cell(low), cell(high)) else {
@@ -51,19 +58,7 @@ impl Ground {
             return false;
         }
         (first.south..=last.south).all(|south| {
-            (first.east..=last.east).all(|east| {
-                let tile = Tile::Cell(Cell { east, south });
-                match check {
-                    ClimbCheck::Launch => {
-                        !self.failed.contains(&tile) && self.is_held_with(tile, &self.shown_houses)
-                    }
-                    // A failed refresh leaves the old mesh intact, as does a
-                    // house finishing too close to the walker to replace it.
-                    ClimbCheck::Crossing | ClimbCheck::AfterCrowdWait => {
-                        self.held.contains_key(&tile)
-                    }
-                }
-            })
+            (first.east..=last.east).all(|east| is_ready(Tile::Cell(Cell { east, south })))
         })
     }
 }

@@ -257,6 +257,8 @@ struct Try {
     /// The obstacle's top and the end of the try over its start, in real metres.
     top_m: f32,
     ends_m: f32,
+    /// From the obstacle's near face on to the end of the try, in real metres.
+    past_m: f32,
     /// The lip the hands hung from, over the ground the surveyor left. It can lie behind and above
     /// the obstacle's edge.
     hung_m: Option<f32>,
@@ -381,13 +383,15 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try>
     let top_m = edge.top_m + rules.scale.real(edge.feet.y - start.feet.y);
     let ends_m = rules.scale.real(walker.feet.y - start.feet.y);
     let front = edge.feet.xz() + edge.heading * m(edge.ahead_m);
-    let past = (walker.feet.xz() - front).dot(edge.heading) > 0.;
+    let past_m = rules
+        .scale
+        .real((walker.feet.xz() - front).dot(edge.heading));
     let on_top = top_m > LOWEST_M && ends_m > top_m - ON_TOP_M;
     let crossed = climbed_from.is_some_and(|from: Vec3| {
         rules.scale.real(from.xz().distance(walker.feet.xz())) > CROSSED_M
     });
     let stuck = matches!(walker.posture, Posture::Climbing(climb) if !climb.hanging());
-    let came_to = match (past || on_top, hung_m.is_some(), left) {
+    let came_to = match (past_m > 0. || on_top, hung_m.is_some(), left) {
         _ if stuck => Outcome::Stuck,
         (true, true, _) => Outcome::HangsThenOver,
         (true, false, _) => Outcome::Over,
@@ -400,6 +404,7 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try>
         came_to,
         top_m,
         ends_m,
+        past_m,
         hung_m,
         aside_deg,
         fell_m: rules.scale.real(ground - walker.feet.y),
@@ -424,6 +429,7 @@ fn row(edge: &Obstacle, coming: Coming, tried: &Try) -> String {
         came_to,
         top_m,
         ends_m,
+        past_m,
         hung_m,
         aside_deg,
         fell_m,
@@ -434,7 +440,7 @@ fn row(edge: &Obstacle, coming: Coming, tried: &Try) -> String {
     let aside = aside_deg.map_or(String::new(), |deg| format!("{deg:.0}"));
     let [refused, in_the_air] = [refused, in_the_air].map(|whys| counted(whys.clone()));
     format!(
-        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{lip};{refused:?};{in_the_air:?};{slant_deg};{aside};{fell_m:.2}"
+        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{lip};{refused:?};{in_the_air:?};{slant_deg};{aside};{fell_m:.2};{past_m:.2}"
     )
 }
 
@@ -581,7 +587,8 @@ fn railing_at(city: &mut OnTheStairs, (place, heading): (Vec3, Vec2)) -> Obstacl
         .standing_at(place + Vec3::Y * (ROOT + 0.5), heading)
         .feet;
     let rules = city.rules;
-    obstacle_ahead(city.stone_at(feet), feet, heading, &rules).expect("a railing there")
+    obstacle_ahead(city.stone_at(feet), feet, heading, &rules)
+        .unwrap_or_else(|| panic!("no railing toward {heading} from {place}, feet at {feet}"))
 }
 
 /// In the corner of the landing the railing ahead may come before the one they walked into.
@@ -675,11 +682,202 @@ fn the_edge_beside_the_house_with_rooms_is_gone_over() {
         let tried = press(&mut city, &edge, coming).expect("room to stand there");
         let row = row(&edge, coming, &tried);
         println!("LOW;{row}");
-        assert!(
-            matches!(tried.came_to, Outcome::Over | Outcome::HangsThenOver),
-            "{row}"
-        );
+        assert!(is_gone_over(&tried), "{row}");
     }
+}
+
+const fn is_gone_over(tried: &Try) -> bool {
+    matches!(tried.came_to, Outcome::Over | Outcome::HangsThenOver)
+}
+
+/// The low walls that run from the lanterns to the front of the Weigh House: between the faces of each, east.
+const RAILS_TO_THE_HOUSE: [[f32; 2]; 2] = [[25.8, 27.4], [-23.2, -21.6]];
+/// From the side doors to the lanterns, south. Nearer to the doors a climbing body, 1.95 to each side,
+/// would reach behind the glass or under their frames.
+const RAIL_ENDS: [f32; 2] = [-7.15, -0.9];
+/// A pull asks for the cell past its landing too, and the right rail's lies over the edge of one.
+const PAST_THE_LANDING: f32 = 9.;
+/// In city units.
+const ALONG_THE_RAIL: f32 = 0.25;
+
+/// Played by the lead, 01/01/2027: of one rail only the last half metre was gone over.
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn the_rails_to_the_side_doors_are_gone_over_everywhere_and_from_both_sides() {
+    let mut city = OnTheStairs::open();
+    let [from, to] = RAIL_ENDS;
+    let places = ((to - from) / ALONG_THE_RAIL).round() as u16;
+    let (mut tries, mut failures) = (0, Vec::new());
+    for [west, east] in RAILS_TO_THE_HOUSE {
+        for far in [west - PAST_THE_LANDING, east + PAST_THE_LANDING] {
+            city.stone_at(Vec3::new(far, 57. + ROOT, from));
+        }
+        let depth_m = city.rules.scale.real(east - west);
+        for n in 0..=places {
+            let south = f32::from(n).mul_add(ALONG_THE_RAIL, from);
+            for (side, heading) in [(west - 1.6, Vec2::X), (east + 1.6, Vec2::NEG_X)] {
+                let edge = railing_at(&mut city, (Vec3::new(side, 57., south), heading));
+                for keys in [Keys::Space, Keys::SpaceWhileWalking] {
+                    let coming = Coming::with(keys);
+                    let tried = press(&mut city, &edge, coming).expect("room to stand there");
+                    let row = row(&edge, coming, &tried);
+                    println!("LOW;{row}");
+                    if !is_gone_over(&tried) || tried.past_m < depth_m {
+                        failures.push(row);
+                    }
+                }
+                tries += 2;
+            }
+        }
+    }
+    println!("LOW {tries} tries, {} not over", failures.len());
+    assert!(failures.is_empty(), "{}: {failures:#?}", failures.len());
+}
+
+/// Somebody at `place`, in city units over the root, if there is room to stand.
+fn somebody_at(surveyor: Walker, stone: &Stone, place: Vec3, heading: Vec2) -> Option<Walker> {
+    let rules = WalkRules::trial();
+    let (ground, _) = stone.floor(place + Vec3::Y * (ROOT + 0.5), 0., 1.)?;
+    let feet = (place + Vec3::Y * ROOT).with_y(ground);
+    stone.is_clear(feet, rules.body()).then(|| Walker {
+        feet,
+        facing: yaw_of(heading),
+        ..surveyor
+    })
+}
+
+/// One picture with these keys on stone that nobody reads on.
+fn step_on(stone: &Stone, walker: &mut Walker, steering: Steering, yaw: f32) {
+    let rules = WalkRules::trial();
+    walker.follow_keys(steering, yaw, stone, &rules);
+    let way = walker.pace(steering, yaw, ANY_VELOCITY, &rules, FRAME_S);
+    walker.step(stone, way, &rules, FRAME_S);
+    walker.settle(FRAME_S);
+}
+
+/// Whether these keys start a climb within two seconds, and how somebody stands or hangs then.
+fn is_lifted(stone: &Stone, mut walker: Walker, keys: Keys) -> (bool, Posture) {
+    let yaw = walker.facing;
+    let mut lifted = false;
+    for frame in 0..120 {
+        step_on(stone, &mut walker, keys.at(frame), yaw);
+        lifted |= matches!(walker.posture, Posture::Climbing(_));
+    }
+    (lifted, walker.posture)
+}
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn before_the_file_of_the_rooms_is_read_the_rail_is_refused_and_nobody_sticks_in_it() {
+    let mut city = OnTheStairs::open();
+    let surveyor = city.surveyor;
+    let mut tries = 0;
+    for [west, east] in RAILS_TO_THE_HOUSE {
+        for south in [-7., -5., -4.] {
+            for (side, heading) in [(west - 1.2, Vec2::X), (east + 1.2, Vec2::NEG_X)] {
+                let place = Vec3::new(side, 57., south);
+                let start = somebody_at(
+                    surveyor,
+                    city.stone_at(place + Vec3::Y * ROOT),
+                    place,
+                    heading,
+                )
+                .expect("room to stand");
+                let mut ground = installed_ground();
+                hold(&mut ground, start.feet);
+                ground.let_go_of_the_stone_at(start.feet);
+                let stone = Stone::City(ground);
+                for keys in [Keys::Space, Keys::SpaceWhileWalking] {
+                    let (lifted, posture) = is_lifted(&stone, start, keys);
+                    assert!(!lifted, "{place} {keys:?}");
+                    assert_eq!(posture, Posture::Standing, "{place} {keys:?}");
+                    tries += 1;
+                }
+            }
+        }
+    }
+    println!("LOW {tries} tries without the rooms");
+}
+
+/// In the review, 01/01/2027: nothing was read on while the hands held, so W never pulled up.
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn who_hangs_before_the_cell_past_the_landing_is_read_gets_over_once_it_is() {
+    let mut city = OnTheStairs::open();
+    let [west, east] = RAILS_TO_THE_HOUSE[0];
+    let edge = railing_at(&mut city, (Vec3::new(west - 1.6, 57., -6.4), Vec2::X));
+    let mut walker = Walker {
+        feet: stands_before(&mut city, &edge, WALKS_FROM_M).expect("room to stand there"),
+        facing: yaw_of(Vec2::X),
+        ..city.surveyor
+    };
+    let (rules, yaw) = (city.rules, walker.facing);
+    let mut ground = installed_ground();
+    hold(&mut ground, walker.feet);
+    // Of the same cell, but south of the box where the rooms answer.
+    let past_the_landing = Vec3::new(east + PAST_THE_LANDING, walker.feet.y, RAIL_ENDS[1]);
+    ground.let_go_of_the_stone_at(past_the_landing);
+    let mut stone = Stone::City(ground);
+    let hangs =
+        |walker: &Walker| matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
+    let pulls = Steering {
+        forward: 1.,
+        ..default()
+    };
+    for frame in 0..LONGEST {
+        let has_left = matches!(walker.posture, Posture::InTheAir(_) | Posture::Climbing(_));
+        let steering = match (has_left, hangs(&walker)) {
+            (false, _) => Keys::SpaceWhileWalking.at(frame),
+            (true, false) => Steering::default(),
+            (true, true) => pulls,
+        };
+        step_on(&stone, &mut walker, steering, yaw);
+    }
+    assert!(
+        hangs(&walker),
+        "pulled over stone that nobody knows: {walker:?}"
+    );
+
+    let start = Instant::now();
+    while walker.posture != Posture::Standing {
+        assert!(start.elapsed().as_secs() < 30, "hangs for good: {walker:?}");
+        stone.hold_around(&walker, &rules);
+        step_on(&stone, &mut walker, pulls, yaw);
+        std::thread::yield_now();
+    }
+
+    assert!(walker.feet.x > east, "{walker:?}");
+}
+
+/// The gateway of the Weigh House, east, and its glass, south.
+const GATEWAY: [f32; 2] = [-8., 12.];
+const GLASS: f32 = -9.2;
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn at_the_open_gateway_nobody_is_lifted_over_anything() {
+    let mut city = OnTheStairs::open();
+    let surveyor = city.surveyor;
+    let [west, east] = GATEWAY;
+    let mut tries = 0;
+    for n in 0..=((east - west) / 0.5) as u16 {
+        for from_the_glass in [-2.4, -1.2, 1.2, 2.4] {
+            let place = Vec3::new(f32::from(n).mul_add(0.5, west), 57., GLASS + from_the_glass);
+            let stone = city.stone_at(place + Vec3::Y * ROOT);
+            for heading in WAYS {
+                let Some(start) = somebody_at(surveyor, stone, place, heading) else {
+                    continue;
+                };
+                for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
+                    let (lifted, _) = is_lifted(stone, start, keys);
+                    assert!(!lifted, "{place} toward {heading} {keys:?}");
+                    tries += 1;
+                }
+            }
+        }
+    }
+    println!("LOW {tries} tries at the gateway");
+    assert!(tries > 500, "{tries}");
 }
 
 /// An edge from the chest up with a far fall close behind it.
