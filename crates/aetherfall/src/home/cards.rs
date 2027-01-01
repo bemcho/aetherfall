@@ -506,7 +506,7 @@ fn press_the_default_button_on_enter(
     if !keys.just_pressed(KeyCode::Enter) {
         return;
     }
-    let Some(topmost) = order.front_of(&cards) else {
+    let Some(topmost) = order.front_of(cards) else {
         return;
     };
     if order.lies_under_a_window(topmost) {

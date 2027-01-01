@@ -41,7 +41,7 @@ fn pass_escape_to_the_panel_in_front(
     order: WindowOrder,
     mut commands: Commands,
 ) {
-    let Some(entity) = order.front_of(&open) else {
+    let Some(entity) = order.front_of(open) else {
         return;
     };
     if keys.clear_just_pressed(KeyCode::Escape) {
