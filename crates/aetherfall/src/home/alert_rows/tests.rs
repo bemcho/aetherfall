@@ -33,6 +33,10 @@ const LOW: View = (UVec2::new(720, 400), 1.);
 /// As much room as in `LOW`.
 const LOW_SCALED: View = (UVec2::new(1080, 600), 1.5);
 const LARGE: View = (UVec2::new(2560, 1440), 1.);
+/// The bar has small letters here.
+const NARROW: View = (UVec2::new(300, 900), 1.);
+/// Here the bar can be too small for the count.
+const TIGHT: [View; 3] = [LOW, LOW_SCALED, NARROW];
 
 /// The notices of the play that showed the fault, newest first.
 const FOUR_NOTICES: [&str; 4] = [
@@ -162,10 +166,7 @@ fn assert_nothing_is_lost(app: &mut App, notices: usize, view: View) {
         }
         None if left_out == 0 => {}
         None => {
-            assert!(
-                [LOW, LOW_SCALED].contains(&view),
-                "{left_out} notices are missing"
-            );
+            assert!(TIGHT.contains(&view), "{left_out} notices are missing");
             assert_the_corner_tells_of(app, notices);
         }
     }
@@ -306,19 +307,12 @@ fn the_bar_is_right_in_the_first_frame_after_a_notice_comes_or_goes() {
 
 #[test]
 fn a_narrow_bar_keeps_its_small_letters_when_a_notice_comes() {
-    const NARROW: View = (UVec2::new(300, 900), 1.);
     let scratch = Scratch::new("notices-narrow");
     let (mut app, screen) = home_with_notices(&scratch, &FOUR_NOTICES[1..]);
     see_at(&mut app, screen, NARROW);
-    let width = {
-        let bar = the_bar(&mut app);
-        app.world()
-            .get::<widgets::DragBounds>(bar)
-            .unwrap()
-            .0
-            .width()
-    };
-    assert!((1. ..300.).contains(&width), "{width}");
+    let bar = the_bar(&mut app);
+    let bounds = app.world().get::<widgets::DragBounds>(bar).unwrap().0;
+    assert!((1. ..300.).contains(&bounds.width()), "{bounds:?}");
     let mut alerts = app.world_mut().resource_mut::<HomeAlerts>();
     alerts.0.push(notice(FOUR_NOTICES[0]));
     app.update();
