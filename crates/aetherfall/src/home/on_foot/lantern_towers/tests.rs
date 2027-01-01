@@ -13,12 +13,14 @@ use super::{
     super::{
         city_doors,
         ground::{CityPins, Ground},
-        stone::Footing,
+        rooms::House,
+        solid::Square,
+        stone::{Footing, Stone},
         walker::{ANY_VELOCITY, Posture, Steering, WalkRules, Walker, yaw_of},
     },
     *,
 };
-use crate::home::{layout::builtin_table, text::HomeText};
+use crate::home::{cover_map::CoverMap, layout::builtin_table, text::HomeText};
 
 const WEST: usize = 0;
 
@@ -114,7 +116,7 @@ fn a_city_without_the_pieces_stays_as_it_is() {
 fn cut_open() -> LanternTowers {
     let mut towers = LanternTowers::default();
     towers.0[WEST].is_there = true;
-    towers.0[WEST].is_cut_open = true;
+    towers.0[WEST].cut_open_over_m = Some(OVER_THE_FLOOR_M);
     towers
 }
 
@@ -145,20 +147,178 @@ fn a_cut_open_tower_does_not_stop_the_eye_but_what_is_behind_it_does() {
 
 #[test]
 fn both_ends_of_the_way_through_a_tower_lie_round_it() {
-    let at = |x: f32, y: f32, z: f32| in_the_world(WEST, 7., Vec3::new(x, y, z));
-    let through = crossing(WEST, 7., [at(-6.4, 2., 0.), at(6.4, 2., 0.)]).unwrap();
+    let at = Vec3::new;
+    let through = crossing(0., [at(-6.4, 2., 0.), at(6.4, 2., 0.)]).unwrap();
     assert!((through[0] - 0.25).abs() < 1e-4 && (through[1] - 0.75).abs() < 1e-4);
-    assert_eq!(
-        crossing(WEST, 7., [at(0., 2., 0.), at(1., 3., 0.)]),
-        Some([0., 1.])
-    );
-    assert_eq!(crossing(WEST, 7., [at(-6., 2., 4.), at(6., 2., 4.)]), None);
-    assert_eq!(
-        crossing(WEST, 7., [at(-6., 16., 0.), at(6., 16., 0.)]),
-        None
-    );
-    let from_above = crossing(WEST, 7., [at(0., 20., 0.), at(0., 10., 0.)]).unwrap();
+    let inside = [at(0., 2., 0.), at(1., 3., 0.)];
+    assert_eq!(crossing(0., inside), Some([0., 1.]));
+    assert_eq!(crossing(0., [at(-6., 2., 4.), at(6., 2., 4.)]), None);
+    assert_eq!(crossing(0., [at(-6., 16., 0.), at(6., 16., 0.)]), None);
+    let from_above = crossing(0., [at(0., 20., 0.), at(0., 10., 0.)]).unwrap();
     assert!((from_above[0] - 0.5).abs() < 1e-4 && from_above[1] == 1.);
+    let sinks = crossing(1., [at(0., 3., 0.), at(0., -1., 0.)]).unwrap();
+    assert!(sinks[0] == 0. && (sinks[1] - 0.5).abs() < 1e-4);
+}
+
+/// Fails if somebody who looks up has the eye under the pond, or under the floor they stand on.
+#[test]
+fn the_floor_under_the_player_stops_an_eye_that_looks_up() {
+    for (tower, floor_m) in [(0, 0.), (1, 0.), (0, 3.3), (1, pieces::FLOOR_M)] {
+        let mut world = world();
+        let root_m = root_m(&world);
+        let feet = in_the_world(tower, root_m, Vec3::new(0., floor_m, 0.6));
+        world.resource_mut::<LanternTowers>().0[tower].is_there = true;
+        world.insert_resource(OnFoot::at(feet, Vec2::ZERO));
+        world.run_system_once(cut_open_for_the_player).unwrap();
+        let floor = |from: Vec3, to: Vec3| {
+            let share = (feet.y - from.y) / (to.y - from.y);
+            if (0. ..1.).contains(&share) {
+                share
+            } else {
+                1.
+            }
+        };
+        let eyes = feet + Vec3::Y * 1.77 * UNITS_PER_M;
+        let wanted = eyes + Vec3::new(0., -3.7, 3.4) * UNITS_PER_M;
+        let towers = world.resource::<LanternTowers>();
+        let eye = eyes.lerp(wanted, towers.way_through(root_m, [eyes, wanted], floor));
+        let over_the_floor_m = (eye.y - feet.y) / UNITS_PER_M;
+        assert!(
+            (-1e-3..0.2).contains(&over_the_floor_m),
+            "{over_the_floor_m} m over the floor at {floor_m} m"
+        );
+    }
+}
+
+/// So near, all of the tower is drawn.
+#[test]
+fn an_eye_as_near_as_the_players_own_does_not_go_into_the_wall() {
+    let at = |south_m: f32| in_the_world(WEST, 0., Vec3::new(0., 1.6, south_m));
+    let wall = |_: Vec3, _: Vec3| 0.4;
+    assert_eq!(cut_open().way_through(0., [at(0.8), at(1.3)], wall), 0.4);
+    assert_eq!(cut_open().way_through(0., [at(0.8), at(1.6)], wall), 1.);
+}
+
+fn is_lit(world: &mut World) -> [bool; 2] {
+    let mut lights = world.query::<(&PointLight, &Transform, &Visibility)>();
+    let root_m = root_m(world);
+    [0, 1].map(|tower| {
+        let is_on = |(_, at, seen): (&PointLight, &Transform, &Visibility)| {
+            about_the_axis(tower, root_m, at.translation).length() < 15.
+                && *seen != Visibility::Hidden
+        };
+        lights.iter(world).filter(|&light| is_on(light)).count() == 3
+    })
+}
+
+/// One walk out of the west tower: in it, out with its wall behind, and out with nothing behind.
+#[test]
+fn a_tower_stays_open_and_lit_until_nothing_of_it_stands_before_the_eye() {
+    let mut world = world();
+    let root_m = root_m(&world);
+    let at = |x: f32, y: f32, z: f32| in_the_world(WEST, root_m, Vec3::new(x, y, z));
+    world.resource_mut::<LanternTowers>().0[WEST].is_there = true;
+    world.insert_resource(Stone::Square(Square::flat(at(0., 0., 0.))));
+    world.init_resource::<House>();
+    world.init_resource::<CoverMap>();
+    world.resource_mut::<MovingSolids>().set(
+        "the tower's wall",
+        vec![MovingBox {
+            placed: Transform::from_translation(at(0., 2., -1.2)),
+            half: Vec3::new(1.2, 2., 0.1) * UNITS_PER_M,
+            velocity: Vec3::ZERO,
+            spin_rad_s: 0.,
+            carries: false,
+        }],
+    );
+    world.insert_resource(OnFoot::at(at(0., 0., 0.5), Vec2::ZERO));
+    world.run_system_once(lamps::hang).unwrap();
+    let camera = world
+        .spawn((OrbitCamera::default(), Transform::default()))
+        .id();
+    for (case, feet_south_m, eye_south_m, is_open) in [
+        ("inside, the eye behind its wall", 0.5, -4.5, true),
+        ("out of the door, its wall between", 2.5, -2.5, true),
+        ("before it, looking at it", 2.5, 7.5, false),
+        ("still before it", 2.5, -2.5, false),
+    ] {
+        world.insert_resource(OnFoot::at(at(0., 0., feet_south_m), Vec2::ZERO));
+        let mut eye = world.entity_mut(camera);
+        eye.get_mut::<Transform>().unwrap().translation = at(0., 2.5, eye_south_m);
+        let mut orbit = eye.get_mut::<OrbitCamera>().unwrap();
+        orbit.0.focus = at(0., 1.6, feet_south_m).to_array();
+        orbit.0.distance = 5. * UNITS_PER_M;
+        world.run_system_once(cut_open_for_the_player).unwrap();
+        world.run_system_once(close_behind_the_player).unwrap();
+        world.run_system_once(look).unwrap();
+        world.run_system_once(lamps::light_who_is_inside).unwrap();
+        let looks = world.resource::<Looks>().0;
+        assert_eq!(matches!(looks[WEST], Look::CutOpen(_)), is_open, "{case}");
+        assert_eq!(looks[1], Look::Shut, "{case}");
+        assert_eq!(is_lit(&mut world), [is_open, false], "{case}");
+    }
+
+    world.run_system_once(cut_open_for_the_player).unwrap();
+    world.insert_resource(OnFoot::at(at(0., 0., 0.5), Vec2::ZERO));
+    world.run_system_once(cut_open_for_the_player).unwrap();
+    world.remove_resource::<OnFoot>();
+    world.run_system_once(close_after_the_walk).unwrap();
+    world.run_system_once(look).unwrap();
+    world.run_system_once(lamps::take_down).unwrap();
+    assert_eq!(world.resource::<Looks>().0, [Look::Shut; 2]);
+    assert_eq!(world.query::<&PointLight>().iter(&world).count(), 0);
+}
+
+/// Fails if one of these is lost: then a tower is open, shut or dark one picture too late.
+#[test]
+fn a_tower_opens_before_the_eye_is_placed_and_closes_after_it() {
+    fn between() {}
+    fn has_an_order(app: &mut App) -> bool {
+        app.world_mut()
+            .schedule_scope(PostUpdate, |world, picture| {
+                picture.initialize(world).is_ok()
+            })
+    }
+    let with = |breaks: fn(&mut App)| {
+        let mut app = App::new();
+        app.add_systems(PostUpdate, eye::place);
+        add(&mut app);
+        breaks(&mut app);
+        has_an_order(&mut app)
+    };
+    assert!(with(|_| {}));
+    // Each fits only if the two are not in order.
+    let needs: [fn(&mut App); 4] = [
+        |app| {
+            app.add_systems(
+                PostUpdate,
+                between.after(eye::place).before(cut_open_for_the_player),
+            );
+        },
+        |app| {
+            app.add_systems(
+                PostUpdate,
+                between.after(close_behind_the_player).before(eye::place),
+            );
+        },
+        |app| {
+            app.add_systems(
+                PostUpdate,
+                between.after(show).before(close_behind_the_player),
+            );
+        },
+        |app| {
+            app.add_systems(
+                PostUpdate,
+                between
+                    .after(lamps::light_who_is_inside)
+                    .before(close_behind_the_player),
+            );
+        },
+    ];
+    for (number, need) in needs.into_iter().enumerate() {
+        assert!(!with(need), "order {number} is lost");
+    }
 }
 
 /// Fails if a half turns about its own node, or leaves its place in the shut ring.
@@ -402,8 +562,8 @@ fn nobody_gets_off_the_stones_into_the_water() {
             read_on(&mut ground, stone, Vec2::NEG_Y);
             let (height, _) = ground.floor(stone, 1.5, 1.5).expect("a stone");
             let from = stone.with_y(height);
-            for eighth in 0..16_u8 {
-                let heading = Vec2::from_angle(f32::from(eighth) * std::f32::consts::FRAC_PI_8);
+            for sixteenth in 0..16_u8 {
+                let heading = Vec2::from_angle(f32::from(sixteenth) * std::f32::consts::FRAC_PI_8);
                 let beside = from + Vec3::new(heading.x, 0., heading.y) * rules.scale.metres(0.9);
                 is_by_the_water |= ground.is_in_deep_water(beside, rules.limits());
                 for first in [walks, runs, jumps] {

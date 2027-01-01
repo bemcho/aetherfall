@@ -4,8 +4,9 @@
 //! - **One can look in.** Shut and seen from outside a tower is the city's own and nothing of its
 //!   inside is drawn. Through an open door all of it is. While the player is in it, the eye stays
 //!   behind them and the tower is cut open ([`pieces::Look`]).
-//! - **The eye and the tower agree.** What is cut open does not stop the eye, and the tower closes only
-//!   when nothing of it would stand between the two.
+//! - **The eye and the tower agree.** What is cut open does not stop the eye. What is drawn does: the
+//!   floors under the player, and all of it for an eye as near as their own. The tower closes only when
+//!   nothing of it would stand between the two.
 //! - **The outside keeps its shadow** all the time, or the sun would shine on the stair.
 //! - **The doors.** The one at the foot is a house door of the city and moves with those
 //!   (`city_doors.rs`). The one to the terrace is here, with the edge that no fall goes over.
@@ -27,7 +28,7 @@ use super::{
     city_doors::CityDoors,
     eye,
     fixtures::{MovingBox, MovingSolids},
-    rooms::ShadowKeepers,
+    shadow_keepers::ShadowKeepers,
 };
 use crate::home::driver::HomeLook;
 use pieces::{FOOT_DOORS, Look, Part, Piece, Sight, is_inside};
@@ -41,8 +42,9 @@ const OWNERS: [&str; 2] = ["west lantern tower", "east lantern tower"];
 
 /// Round all of a tower that could stop the eye, in real metres.
 const AROUND_M: f32 = 3.2;
-const FROM_M: f32 = -1.;
 const TO_M: f32 = 15.;
+/// An eye lower than this over the player's feet is stopped by the floor they stand on.
+const OVER_THE_FLOOR_M: f32 = eye::BALL_M + 0.01;
 /// How far the eye stands from somebody inside. As everywhere at the start, so it keeps its place.
 const REACH_M: f32 = 5.;
 /// Nearer than this it is the player's own eyes.
@@ -52,7 +54,8 @@ const OWN_EYES_M: f32 = 0.6;
 struct Tower {
     /// The city has its pieces.
     is_there: bool,
-    is_cut_open: bool,
+    /// While it is cut open: how high the eye must be to pass through its walls, over the sill.
+    cut_open_over_m: Option<f32>,
     terrace: Terrace,
 }
 
@@ -77,7 +80,7 @@ impl LanternTowers {
     pub(super) fn reach_m(&self) -> Option<f32> {
         self.0
             .iter()
-            .any(|tower| tower.is_cut_open)
+            .any(|tower| tower.cut_open_over_m.is_some())
             .then_some(REACH_M)
     }
 
@@ -89,9 +92,14 @@ impl LanternTowers {
         [from, to]: [Vec3; 2],
         way: impl Fn(Vec3, Vec3) -> f32,
     ) -> f32 {
-        let open = self.0.iter().position(|tower| tower.is_cut_open);
-        let Some([enters, leaves]) = open.and_then(|tower| crossing(tower, root_m, [from, to]))
-        else {
+        if from.distance(to) < OWN_EYES_M * UNITS_PER_M {
+            return way(from, to);
+        }
+        let passes = self.0.iter().enumerate().find_map(|(tower, state)| {
+            let ends = [from, to].map(|at| about_the_axis(tower, root_m, at));
+            crossing(state.cut_open_over_m?, ends)
+        });
+        let Some([enters, leaves]) = passes else {
             return way(from, to);
         };
         if enters > 0. {
@@ -107,9 +115,9 @@ impl LanternTowers {
     }
 }
 
-/// The shares of a straight way at which it comes to a tower and leaves it.
-fn crossing(tower: usize, root_m: f32, way: [Vec3; 2]) -> Option<[f32; 2]> {
-    let [from, to] = way.map(|at| about_the_axis(tower, root_m, at));
+/// The shares of a straight way at which it comes to a tower and leaves it, or sinks under `low_m`.
+/// In real metres about the tower's axis.
+fn crossing(low_m: f32, [from, to]: [Vec3; 2]) -> Option<[f32; 2]> {
     let along = to - from;
     let within = |from: f32, along: f32, low: f32, high: f32| {
         if along == 0. {
@@ -129,7 +137,7 @@ fn crossing(tower: usize, root_m: f32, way: [Vec3; 2]) -> Option<[f32; 2]> {
             .then(|| within(from.xz().dot(ahead), level, -half, half))
             .flatten()
     }?;
-    let upright = within(from.y, along.y, FROM_M, TO_M)?;
+    let upright = within(from.y, along.y, low_m, TO_M)?;
     let enters = round[0].max(upright[0]).max(0.);
     let leaves = round[1].min(upright[1]).min(1.);
     (enters < leaves).then_some([enters, leaves])
@@ -267,8 +275,10 @@ fn cut_open_for_the_player(
 ) {
     let root_m = look.table.root_height_m();
     for (tower, state) in towers.0.iter_mut().enumerate() {
-        state.is_cut_open |=
-            state.is_there && is_inside(about_the_axis(tower, root_m, walk.feet()));
+        let feet = about_the_axis(tower, root_m, walk.feet());
+        if state.cut_open_over_m.is_some() || state.is_there && is_inside(feet) {
+            state.cut_open_over_m = Some(feet.y.max(0.) + OVER_THE_FLOOR_M);
+        }
     }
 }
 
@@ -281,24 +291,27 @@ fn close_behind_the_player(
 ) {
     let root_m = look.table.root_height_m();
     let radius = walk.rules.scale.metres(eye::BALL_M);
-    let stands_between = |tower: usize| {
+    let stands_between = |tower: usize, low_m: f32| {
         cameras.iter().any(|(camera, eye)| {
             let way = [Vec3::from_array(camera.0.focus), eye.translation];
-            crossing(tower, root_m, way).is_some_and(|shares| {
+            let ends = way.map(|at| about_the_axis(tower, root_m, at));
+            crossing(low_m, ends).is_some_and(|shares| {
                 let [enters, leaves] = shares.map(|share| way[0].lerp(way[1], share));
                 around.way(enters, leaves, radius) < 1.
             })
         })
     };
     for (tower, state) in towers.0.iter_mut().enumerate() {
-        state.is_cut_open = state.is_cut_open
-            && (is_inside(about_the_axis(tower, root_m, walk.feet())) || stands_between(tower));
+        let feet = about_the_axis(tower, root_m, walk.feet());
+        state.cut_open_over_m = state
+            .cut_open_over_m
+            .filter(|&low_m| is_inside(feet) || stands_between(tower, low_m));
     }
 }
 
 fn close_after_the_walk(mut towers: ResMut<LanternTowers>) {
     for tower in &mut towers.0 {
-        tower.is_cut_open = false;
+        tower.cut_open_over_m = None;
     }
 }
 
@@ -314,7 +327,11 @@ fn look(
     let eye = cameras.iter().next();
     let of = |tower: usize| {
         let state = &towers.0[tower];
-        if let Some((walk, (camera, eye))) = walk.as_ref().zip(eye).filter(|_| state.is_cut_open) {
+        if let Some((walk, (camera, eye))) = walk
+            .as_ref()
+            .zip(eye)
+            .filter(|_| state.cut_open_over_m.is_some())
+        {
             return if walk.rules.scale.real(camera.0.distance) < OWN_EYES_M {
                 Look::Whole
             } else {

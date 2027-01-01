@@ -23,6 +23,7 @@ mod people;
 mod ragdoll;
 mod roll;
 mod rooms;
+mod shadow_keepers;
 mod sliding_doors;
 mod solid;
 mod stone;

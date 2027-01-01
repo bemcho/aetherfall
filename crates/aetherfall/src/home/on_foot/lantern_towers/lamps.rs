@@ -1,5 +1,5 @@
-//! The light of the three lamps on a tower's stair. It is on only while the player is in there, and it
-//! stays when the wall with its lamp is cut away. Colour and strength stand here and nowhere else.
+//! The light of the three lamps on a tower's stair. It is on while the tower is cut open for the
+//! player, and it stays when the wall with its lamp is cut away. Colour and strength stand here and nowhere else.
 
 use bevy::prelude::*;
 
@@ -38,7 +38,7 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-fn hang(mut commands: Commands, look: Res<HomeLook>) {
+pub(super) fn hang(mut commands: Commands, look: Res<HomeLook>) {
     let root_m = look.table.root_height_m();
     for tower in 0..super::AXES.len() {
         for flame in pieces::flames() {
@@ -61,12 +61,12 @@ fn hang(mut commands: Commands, look: Res<HomeLook>) {
     }
 }
 
-fn light_who_is_inside(
+pub(super) fn light_who_is_inside(
     towers: Res<LanternTowers>,
     mut lights: Query<(&StairLight, &mut Visibility)>,
 ) {
     for (light, mut seen) in &mut lights {
-        seen.set_if_neq(if towers.0[light.tower].is_cut_open {
+        seen.set_if_neq(if towers.0[light.tower].cut_open_over_m.is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -74,7 +74,7 @@ fn light_who_is_inside(
     }
 }
 
-fn take_down(mut commands: Commands, lights: Query<Entity, With<StairLight>>) {
+pub(super) fn take_down(mut commands: Commands, lights: Query<Entity, With<StairLight>>) {
     for light in &lights {
         commands.entity(light).try_despawn();
     }
