@@ -689,16 +689,129 @@ pub(super) mod tests {
         assert_eq!(closed, Opened::default());
     }
 
-    /// Fails if the door's own wall hides somebody in it from an eye beside them.
+    /// Fails if the door's own wall hides somebody in it from an eye beside or before them.
     #[test]
-    fn the_wall_round_the_foot_door_is_open_while_the_player_is_in_it() {
-        for back in 0..24_u16 {
+    fn the_wall_round_the_foot_door_is_open_to_an_eye_beside_whoever_is_in_it() {
+        for back in (-120..=120_i16).step_by(15) {
             let feet = Vec3::new(0., 0., 1.6);
-            let sight = Sight::from_behind(feet, STANDING_M, f32::from(back) * 15., -15.);
+            let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), -15.);
             let about_the_door = [PANELS - 1, 0, 1];
             for side in drawn(&sight).concat() {
-                assert!(!about_the_door.contains(&side), "side {side}");
+                assert!(!about_the_door.contains(&side), "side {side}, back {back}");
             }
+        }
+    }
+
+    /// The wall round the foot door as high as the player's head, with the arch and the leaves.
+    fn round_the_foot_door() -> impl Iterator<Item = Piece> {
+        let panels = [PANELS - 1, 0, 1].map(|side| Piece::Panel(Panel { storey: 0, side }));
+        let piers = [11, 1].into_iter().flat_map(|strip| {
+            (0..OVER_THE_FOOT_DOOR_RING).map(move |ring| Piece::Wall { strip, ring })
+        });
+        let over_it = [11, 0, 1].map(|strip| Piece::Wall {
+            strip,
+            ring: OVER_THE_FOOT_DOOR_RING,
+        });
+        [Piece::WayIn, Piece::FootDoor]
+            .into_iter()
+            .chain(panels)
+            .chain(piers)
+            .chain(over_it)
+    }
+
+    /// Fails if somebody who goes out at the foot has open water round them in the place of the door's wall.
+    #[test]
+    fn the_wall_round_the_foot_door_stands_while_the_eye_looks_out_through_it() {
+        for z in (0..29_u8).map(|z| 0.5 + 0.05 * f32::from(z)) {
+            for (aside, up) in [(0., -20.), (0., -15.), (0., 0.), (20., -10.), (-20., -10.)] {
+                let feet = Vec3::new(0., 0., z);
+                let sight = Sight::from_behind(feet, STANDING_M, 180. + aside, up);
+                for piece in round_the_foot_door() {
+                    let is_drawn = sight.shows(&part(piece));
+                    assert!(is_drawn, "{piece:?}, {z} m out, {aside} aside, {up} up");
+                }
+            }
+        }
+    }
+
+    /// Fails if one narrow pillar of the door's wall stands alone in the water.
+    #[test]
+    fn no_pillar_of_the_foot_doors_wall_stands_without_the_rest() {
+        for z in (0..22_u8).map(|z| 0.85 + 0.05 * f32::from(z)) {
+            for back in (95..=265_u16).step_by(5) {
+                let feet = Vec3::new(0., 0., z);
+                let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), -15.);
+                let is_drawn = sight.shows(&part(Piece::WayIn));
+                for strip in [11, 1] {
+                    let pillar = Piece::Wall { strip, ring: 2 };
+                    let has_pillar = sight.shows(&part(pillar));
+                    assert_eq!(has_pillar, is_drawn, "{pillar:?}, {z} m out, back {back}");
+                }
+            }
+        }
+    }
+
+    /// Whether the stone round the foot door's opening is at this place.
+    fn is_in_the_stone_round_the_foot_door(at: Vec3) -> bool {
+        let is_in_the_passage =
+            (0.84..1.8).contains(&at.z) && (at.x.abs() > 0.56 || at.y > 2.2) && at.x.abs() < 0.65;
+        let [turn, from_axis_m, height_m] = round_the_axis(at);
+        let past_the_middle = turn.min(360. - turn);
+        let is_in_the_round_wall = (WALL_M..1.138).contains(&from_axis_m)
+            && (past_the_middle < 45. && height_m > 2.2
+                || (15. ..45.).contains(&past_the_middle) && height_m > 1.98
+                || (32. ..45.).contains(&past_the_middle));
+        is_in_the_passage || is_in_the_round_wall
+    }
+
+    /// Fails if the wall that stays drawn for the eye comes before the player's head.
+    #[test]
+    fn the_wall_round_the_foot_door_never_stands_before_the_head_of_whoever_is_in_it() {
+        let mut drawn = 0;
+        for (x, z) in [-0.25, 0., 0.25]
+            .into_iter()
+            .flat_map(|x| (0..22_u8).map(move |z| (x, 0.85 + 0.05 * f32::from(z))))
+        {
+            for (back, up) in
+                (0..180_u16).flat_map(|back| [-60., -30., -15., 0.].map(|up| (back * 2, up)))
+            {
+                let feet = Vec3::new(x, 0., z);
+                let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), up);
+                if !sight.shows(&part(Piece::WayIn)) {
+                    continue;
+                }
+                drawn += 1;
+                for share in 0..=200_u8 {
+                    let at = sight.head.lerp(sight.eye, f32::from(share) / 200.);
+                    assert!(
+                        !is_in_the_stone_round_the_foot_door(at),
+                        "stone at {at}, feet {feet}, back {back}, {up} up"
+                    );
+                }
+            }
+        }
+        assert!(drawn > 0, "the wall was never drawn");
+    }
+
+    /// Fails if the door's wall flickers while the camera stands where it opens.
+    #[test]
+    fn a_camera_that_trembles_changes_the_foot_doors_wall_once_at_most() {
+        for (z, back) in [1., 1.4, 1.8]
+            .into_iter()
+            .flat_map(|z| (90..=270_u16).map(move |back| (z, back)))
+        {
+            let mut opened = Opened::default();
+            let mut changes = 0;
+            for picture in 0..20_u8 {
+                let trembles = if picture.is_multiple_of(2) { 0.5 } else { -0.5 };
+                let feet = Vec3::new(0., 0., z);
+                let Sight { head, eye, .. } =
+                    Sight::from_behind(feet, STANDING_M, f32::from(back) + trembles, -15.);
+                let now = Sight::new([feet, head, eye], opened).opened;
+                changes += u8::from(picture > 0 && now != opened);
+                opened = now;
+            }
+            assert!(changes <= 1, "{changes} changes, {z} m out, back {back}");
         }
     }
 
