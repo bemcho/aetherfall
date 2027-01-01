@@ -15,9 +15,10 @@ const WORST_PICTURES: usize = 6;
 const SETTLES_S: f32 = 0.25;
 const SWAYS_S: f32 = 2.;
 const STANDS_BESIDE_M: [f32; 2] = [0.35, 0.45];
-/// Where a walk into it ends, and how deep the arm of who only stands there is in a wall already.
+/// Where a walk into it ends, and the deepest that the skin of who only stands there is in any of
+/// the obstacles: the arm in a wall.
 const WALKED_INTO_M: f32 = 0.31;
-const STANDS_IN_IT_M: f32 = 0.033;
+const DEEPEST_STANDING_M: f32 = 0.033;
 
 /// Where the skin goes deepest into the stone, and how long after the start of the watch.
 struct Deepest {
@@ -275,13 +276,14 @@ fn the_surveyors_skin_stays_out_of_a_low_obstacle_that_they_stood_beside() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// The way over may not press the skin deeper than it goes while they only stand there.
+/// One limit for all obstacles. At a single one the way over may go deeper than standing before it:
+/// the shins 1.8 cm into the rail on a kerb of 0.12 m, where standing touches nothing.
 #[test]
 #[ignore = "opens the installed surveyor"]
-fn who_walked_into_a_low_obstacle_gets_no_deeper_into_it_on_the_way_over() {
+fn the_way_over_from_where_a_walk_ends_stays_within_the_deepest_standing_arm() {
     let failures = unclean(
         || before_low_obstacles(&[WALKED_INTO_M], Vec2::X),
-        STANDS_IN_IT_M,
+        DEEPEST_STANDING_M,
     );
     assert!(failures.is_empty(), "{failures:#?}");
 }

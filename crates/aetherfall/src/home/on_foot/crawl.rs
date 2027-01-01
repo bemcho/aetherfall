@@ -76,6 +76,7 @@ mod tests {
 
     const CRAWL: Steering = Steering {
         forward: 1.,
+        holds_w: false,
         right: 0.,
         runs: true,
         crouches: false,

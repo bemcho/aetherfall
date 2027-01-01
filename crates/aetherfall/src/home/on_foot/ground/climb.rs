@@ -35,12 +35,10 @@ impl Ground {
         if self.water.is_none() || body.radius_m > self.border_units {
             return false;
         }
-        let centre = from.midpoint(to) + Vec3::Y * (0.5 * body.height_m);
-        let reach = 0.5 * (from.distance(to) + body.height_m) + body.radius_m;
         if self
             .rooms
             .as_ref()
-            .is_some_and(|room| room.distance(centre) <= reach)
+            .is_some_and(|rooms| rooms.are_met_by(from, to, body))
         {
             return false;
         }

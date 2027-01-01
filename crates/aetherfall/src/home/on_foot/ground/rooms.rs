@@ -2,6 +2,7 @@
 //! cells, and what the walk asks of the house.
 
 use bevy::prelude::*;
+use gt_collision::BodySize;
 use serde::Deserialize;
 
 use super::{
@@ -58,25 +59,40 @@ impl Rooms {
 
     /// Between which shares of the straight way it leads through the box where the rooms answer.
     pub(super) fn part_of_way(&self, from: Vec3, to: Vec3) -> Option<(f32, f32)> {
-        let (mut enter, mut leave) = (0_f32, 1_f32);
-        for axis in 0..3 {
-            let (start, way) = (from[axis], to[axis] - from[axis]);
-            let (low, high) = (self.asked.low[axis], self.asked.high[axis]);
-            if way == 0.0 {
-                if start < low || start > high {
-                    return None;
-                }
-                continue;
-            }
-            let (one, other) = ((low - start) / way, (high - start) / way);
-            enter = enter.max(one.min(other));
-            leave = leave.min(one.max(other));
-        }
-        (enter < leave).then_some((enter, leave))
+        part_of_way_in(self.asked, from, to)
+    }
+
+    /// Whether `body`, on the straight way of its feet, comes into the box where the rooms answer.
+    pub(super) fn are_met_by(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        let aside = Vec3::new(body.radius_m, 0., body.radius_m);
+        let for_the_feet = Extent {
+            low: self.asked.low - aside - Vec3::Y * body.height_m,
+            high: self.asked.high + aside,
+        };
+        part_of_way_in(for_the_feet, from, to).is_some()
     }
 
     /// From `at` to the box where the rooms answer, 0 inside it.
     pub(super) fn distance(&self, at: Vec3) -> f32 {
         at.distance(at.clamp(self.asked.low, self.asked.high))
     }
+}
+
+/// Between which shares of the straight way it leads through `extent`.
+fn part_of_way_in(extent: Extent, from: Vec3, to: Vec3) -> Option<(f32, f32)> {
+    let (mut enter, mut leave) = (0_f32, 1_f32);
+    for axis in 0..3 {
+        let (start, way) = (from[axis], to[axis] - from[axis]);
+        let (low, high) = (extent.low[axis], extent.high[axis]);
+        if way == 0.0 {
+            if start < low || start > high {
+                return None;
+            }
+            continue;
+        }
+        let (one, other) = ((low - start) / way, (high - start) / way);
+        enter = enter.max(one.min(other));
+        leave = leave.min(one.max(other));
+    }
+    (enter < leave).then_some((enter, leave))
 }

@@ -126,9 +126,19 @@ fn holding_jump_only_repeats_a_climb_at_a_real_obstacle() {
 }
 
 pub(super) fn next(w: &mut Walker, on: &impl Footing, keys: Steering, dt: f32) {
+    next_looking(w, on, keys, 0., dt);
+}
+
+pub(super) fn next_looking(
+    w: &mut Walker,
+    on: &impl Footing,
+    keys: Steering,
+    view_yaw: f32,
+    dt: f32,
+) {
     let rules = WalkRules::in_metres();
-    w.follow_keys(keys, 0., on, &rules);
-    let delta = w.pace(keys, 0., ANY_VELOCITY, &rules, dt);
+    w.follow_keys(keys, view_yaw, on, &rules);
+    let delta = w.pace(keys, view_yaw, ANY_VELOCITY, &rules, dt);
     w.step(on, delta, &rules, dt);
 }
 
