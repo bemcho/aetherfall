@@ -6,15 +6,15 @@
 //! name. So each of the two Months is played with every naming, and its best ends are compared. The
 //! battle, the events and the other cards are the same for both.
 
-mod known_loss;
-
 use super::{Aims, Answers, Month, take};
 use crate::{
     command::Prompt,
     data::JobKind,
     jobs::JobChoice,
     next_step::{
-        NextStep, PurseAim, Work, next_step, open_work,
+        NextStep, PurseAim, Work,
+        known_loss::loses_the_purse_aim_for_certain,
+        next_step, open_work,
         player::{after, answers_to, copy_of},
         uses_worth_building, work_worth_doing,
     },
@@ -23,7 +23,6 @@ use crate::{
     time::{Day, HomeTick},
 };
 use af_sim::fixed::{AETHER60_PER_AETHER, Aether60};
-use known_loss::loses_the_purse_aim_for_certain;
 use std::{cmp::Ordering, collections::BTreeMap, fmt};
 
 const CASES_TOLD: usize = 5;
@@ -132,6 +131,10 @@ fn warns(hint: &NextStep) -> bool {
     }
 }
 
+fn is_known_to_lose_the_purse_aim(sim: &HomeSim, hint: &NextStep) -> bool {
+    matches!(hint, NextStep::PutToWork { work, .. } if loses_the_purse_aim_for_certain(sim, work))
+}
+
 /// What a step does to the Aims, where it loses one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Cost {
@@ -175,7 +178,7 @@ fn share_an_end(ends: &[Aims], others: &[Aims]) -> bool {
 /// `Month::of(seed)` plays to it again.
 struct Case {
     cost: Cost,
-    /// Whether the player could know the loss on that day.
+    /// Whether the player could know on that day that the purse Aim is lost.
     is_certain: bool,
     seed: u64,
     day: Day,
@@ -247,9 +250,11 @@ impl StepsLeftOut {
         let with_it = best_ends(sim, &month.answers, next_step);
         let without_it = best_ends(sim, &month.answers, |sim| next_step_without(sim, &left_out));
         if let Some(cost) = Cost::of(&hint, &with_it, &without_it) {
+            let lost = without_it[0].gained_over(&with_it[0]);
             self.cases.push(Case {
                 cost,
-                is_certain: loses_the_purse_aim_for_certain(sim, &hint),
+                is_certain: lost.contains(&Aim::Purse)
+                    && is_known_to_lose_the_purse_aim(sim, &hint),
                 seed: month.random.seed,
                 day: sim.ledger().day,
                 tick: sim.tick(),
