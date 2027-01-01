@@ -48,7 +48,7 @@ fn through(world: &World, sill: Vec3, inward: Vec3) -> f32 {
 }
 
 /// The entrances of the registered city: 75 of houses and halls, and the foot doors of the two
-/// lantern towers. No entrance has the number 9.
+/// lantern towers. `tools/test_walk_city_access.py` reads the number here.
 const ENTRANCES: usize = 77;
 
 pub(in super::super) fn installed(tier: &str, root: f32) -> World {
@@ -96,8 +96,8 @@ fn every_installed_house_opens_all_three_levels_and_its_passage() {
         let mut world = installed(tier, 0.);
         let doors = world.resource::<CityDoors>();
         assert_eq!(doors.0.len(), ENTRANCES, "{tier}");
-        for id in (1..=78).filter(|&id| id != 9) {
-            let door = doors.0[&id].doorway;
+        for (id, entry) in &doors.0 {
+            let door = entry.doorway;
             assert!(through(&world, door.sill, door.inward) < 0.5, "{tier} {id}");
         }
         for entry in world.resource_mut::<CityDoors>().0.values_mut() {

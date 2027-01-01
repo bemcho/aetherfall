@@ -97,10 +97,10 @@ class Rim(unittest.TestCase):
 
 class SteppingStones(unittest.TestCase):
     """Level stones in the pond WATER, with gaps of 11 real cm, along south 10."""
-    WAY = ((2, 10), (38, 10)),
+    WAYS = [((2, 10), (38, 10))]
     GAP = 0.33
 
-    def deep_beside_the_way(self, ways=WAY, tops=(5.1, 5.1), gap=GAP, clear=1.0):
+    def deep_beside_the_way(self, ways=WAYS, tops=(5.1, 5.1), gap=GAP, clear=1.0):
         laid = WaterRim([WATER], ways)
         laid.lay_ground(BED, PLAN)
         for number, west in enumerate(np.arange(2, 38, 2)):
@@ -114,8 +114,8 @@ class SteppingStones(unittest.TestCase):
         self.assertEqual(self.deep_beside_the_way(), 0)
 
     def test_the_same_gaps_elsewhere_stay_deep(self):
-        self.assertGreater(self.deep_beside_the_way(ways=()), 0)
-        self.assertGreater(self.deep_beside_the_way(ways=(((2, 17), (38, 17)),)), 0)
+        self.assertGreater(self.deep_beside_the_way(ways=[]), 0)
+        self.assertGreater(self.deep_beside_the_way(ways=[((2, 17), (38, 17))]), 0)
 
     def test_a_wide_gap_and_a_high_step_stay_deep(self):
         self.assertGreater(self.deep_beside_the_way(gap=1.1), 0)
