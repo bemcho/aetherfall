@@ -53,6 +53,10 @@ const DOOR_WALL_FROM_M: f32 = 0.74;
 const DOORWAY_CLEAR_M: [Vec2; 2] = [Vec2::new(0.45, 1.93), Vec2::new(0.22, 2.15)];
 /// Once open, the door's wall closes only when the way is clear by this much more, so it does not flicker.
 const CLEARER_M: f32 = 0.05;
+/// From 63 degrees aside on, the panels beside the door come before the player's head. Once open, the wall
+/// closes at 60. These are the cosines.
+const LOOKS_OUT: f32 = 0.45;
+const LOOKS_OUT_AGAIN: f32 = 0.5;
 /// Over which step each lamp hangs, and how high its flame is over that step.
 const LAMP_STEPS: [u8; 3] = [1, 20, 41];
 const FLAME_OVER_STEP_M: f32 = 2.575;
@@ -368,17 +372,17 @@ impl Sight {
 
     /// Whether an eye in the tower sees the player's head through the opening of the foot door's wall.
     fn sees_the_player_in_the_foot_door(&self) -> bool {
+        let [room_m, looks_out] = if self.opened.has(Panel::WITH_THE_FOOT_DOOR) {
+            [CLEARER_M, LOOKS_OUT_AGAIN]
+        } else {
+            [0., LOOKS_OUT]
+        };
         let out_m = self.head.z - self.eye.z;
-        if out_m <= 0. {
+        if out_m <= looks_out * self.head.xz().distance(self.eye.xz()) {
             return false;
         }
         let share = ((self.head.z - DOOR_WALL_FROM_M) / out_m).clamp(0., 1.);
         let leaves = self.head.lerp(self.eye, share);
-        let room_m = if self.opened.has(Panel::WITH_THE_FOOT_DOOR) {
-            CLEARER_M
-        } else {
-            0.
-        };
         DOORWAY_CLEAR_M
             .iter()
             .any(|clear| leaves.x.abs() + room_m < clear.x && leaves.y + room_m < clear.y)
