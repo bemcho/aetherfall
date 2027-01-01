@@ -13,13 +13,6 @@ use super::{
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 const WRIST_BEHIND_M: f32 = 0.045;
-/// The ways on which a walker looks for an edge in reach, the one they face first. Never behind them.
-pub(super) fn ways_around(facing: f32) -> impl Iterator<Item = Vec2> {
-    [0., FRAC_PI_4, -FRAC_PI_4, FRAC_PI_2, -FRAC_PI_2]
-        .into_iter()
-        .map(move |angle| Vec2::from_angle(angle).rotate(direction_of(facing)))
-}
-
 /// How far to each side the face's direction is read.
 const FACING_M: f32 = 0.13;
 /// Half the supporting width of a gloved palm.
@@ -36,6 +29,13 @@ const JOIN: f32 = 0.54;
 /// The sill targets take over from the moving feet over this part of the pull.
 const SILL_BLEND: f32 = 0.12;
 const HAND_PHASE: f32 = 0.28;
+
+/// The ways on which a walker looks for an edge in reach, the one they face first. Never behind them.
+pub(super) fn ways_around(facing: f32) -> impl Iterator<Item = Vec2> {
+    [0., FRAC_PI_4, -FRAC_PI_4, FRAC_PI_2, -FRAC_PI_2]
+        .into_iter()
+        .map(move |angle| Vec2::from_angle(angle).rotate(direction_of(facing)))
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct ArmReach {
