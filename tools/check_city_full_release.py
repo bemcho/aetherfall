@@ -1479,6 +1479,8 @@ class LevelledKind(NamedTuple):
     earlier_counts: tuple = ()  # by kind, what other numbers a city before had: one mapping a city
     shortest: Mapping = MappingProxyType({})  # by kind whose pieces share a mesh at several
                                               # lengths, the least share of its size in depth
+    levels_apart: Mapping = MappingProxyType({})  # by kind whose shapes share a mesh name, the
+                                                  # most that each side of a piece's levels differs
 
     def allows(self, shape, scale):
         """Whether a piece of the kind `shape` may have the scale `scale`. A shortened piece is
@@ -1531,6 +1533,11 @@ SIDE_RAIL_COUNTS = {"bay": 205, "end": 205, "tip": 80}
 SIDE_RAIL_COUNTS_TO_R25 = {"bay": 40, "end": 14, "tip": 0}
 # The flights' bays of one rise share a mesh, and each is as long as its own scale makes it.
 SHORTEST_SIDE_RAIL = {"bay": 0.39}
+# East, up and south in the mesh's own units, the length of a run lying south. Measured on R27 and
+# R13's railing: the feet of the bars end up to 0.612 apart, the ends of a bay 0.067.
+SIDE_RAIL_LEVELS_APART = {
+    "bay": {"min": (0.12, 0.62, 0.07), "max": (0.12, 0.08, 0.03)},
+    "end": {"min": (0.02, 0.01, 0.11), "max": (0.02, 0.01, 0.09)}}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
@@ -1559,7 +1566,8 @@ LEVELLED_KINDS = MappingProxyType({
                                turned=frozenset(SIDE_RAIL_COUNTS),
                                earlier_counts=(SIDE_RAIL_COUNTS_TO_R25,),
                                near_only=frozenset({"tip"}),
-                               shortest=SHORTEST_SIDE_RAIL),
+                               shortest=SHORTEST_SIDE_RAIL,
+                               levels_apart=SIDE_RAIL_LEVELS_APART),
     SHORT_STEP_PART: stone_kind("step of the short stairs", {"short": 216}),
     ROOF_GARDEN_PART: stone_kind("piece of the roof garden", ROOF_GARDEN_COUNTS,
                                  turned=frozenset({"stud"}), without_far=frozenset({"stud"}),
@@ -1673,6 +1681,27 @@ def levelled_pieces(doc, kind):
     return distances, stands
 
 
+def level_shapes(doc, kind):
+    """By piece and level, the box of the mesh that is placed, before its stand."""
+    shapes = defaultdict(dict)
+    for node in doc["nodes"]:
+        found = kind.name.fullmatch(node["name"])
+        boxes = primitive_boxes(doc, doc["meshes"][node["mesh"]])
+        shapes[found["kind"], found["place"] or ""][found["distance"]] = placed_bounds(
+            boxes, (0, 0, 0))
+    return shapes
+
+
+def require_one_shape(doc, kind):
+    """The levels of a piece are one shape, where the mesh's name cannot tell it from another's."""
+    for (shape, place), levels in level_shapes(doc, kind).items():
+        for side, limits in kind.levels_apart.get(shape, {}).items():
+            for axis, limit in enumerate(limits):
+                reached = [box[side][axis] for box in levels.values()]
+                require(max(reached) - min(reached) <= limit,
+                        f"{kind.noun} {shape}-{place}: its levels are not one shape")
+
+
 def require_own_places(stands, kind):
     """No two pieces of one kind stand at one place, so that a doubled one cannot hide a lost one.
     Pieces of two kinds may: a rail stands at the place of its bars."""
@@ -1704,6 +1733,7 @@ def levelled_boxes(doc, name, kind):
         require(wanted, f"{kind.noun} {shape}-{place}: has no level in the {tier} tier")
         require(sorted(held) == sorted(wanted),
                 f"{kind.noun} {shape}-{place}: not one level each for {', '.join(wanted)}")
+    require_one_shape(doc, kind)
     require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
             f"a mesh that no node places {name}")
     return [box for node in doc["nodes"] for box in levelled_node_boxes(doc, node)]
@@ -1723,11 +1753,13 @@ def levelled_node_boxes(doc, node):
 
 def levelled_places(raw, name, kind):
     """What the two tiers of such a part have alike: each piece that is drawn at more than one
-    distance, where it stands and its turn."""
+    distance, where it stands, its turn and the shapes of the levels that both tiers have."""
     doc, _ = glb_chunks(raw, name)
     _, stands = levelled_pieces(doc, kind)
-    return sorted((piece, stand) for piece, stand in stands.items()
-                  if piece[0] not in kind.near_only)
+    shapes = level_shapes(doc, kind)
+    return sorted((piece, stand, [shapes[piece].get(level)
+                                  for level in kind.levels_of(piece[0], "distance")])
+                  for piece, stand in stands.items() if piece[0] not in kind.near_only)
 
 
 class NamedKind(NamedTuple):
