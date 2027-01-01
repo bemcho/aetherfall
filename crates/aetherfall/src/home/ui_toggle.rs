@@ -55,6 +55,10 @@ pub(super) struct RockCityView;
 #[derive(Resource, Default)]
 struct HiddenWindows(Vec<(Entity, Visibility)>);
 
+/// A root that F1 leaves in sight: what the player needs for the thing they are doing in the city.
+#[derive(Component)]
+pub(super) struct StaysUnderF1;
+
 type RootNodes<'w, 's> = Query<
     'w,
     's,
@@ -64,6 +68,7 @@ type RootNodes<'w, 's> = Query<
         Option<&'static Draggable>,
         Has<RockCityView>,
         Has<WorldAnchor>,
+        Has<StaysUnderF1>,
         &'static mut Visibility,
     ),
     (With<Node>, Without<ChildOf>),
@@ -143,8 +148,8 @@ fn hide_windows(
     if *all == HomeWindows::Shown && !previewing && !put_away.hides_any() {
         return;
     }
-    for (root, scope, window, in_rock_city, table_label, mut visibility) in &mut roots {
-        let hidden = *all == HomeWindows::Hidden
+    for (root, scope, window, in_rock_city, table_label, stays, mut visibility) in &mut roots {
+        let hidden = (*all == HomeWindows::Hidden && !stays)
             || (previewing && !in_rock_city && !table_label)
             || window.is_some_and(|window| put_away.hides(*window));
         if hidden && scope.0 == AppState::Home && *visibility != Visibility::Hidden {
