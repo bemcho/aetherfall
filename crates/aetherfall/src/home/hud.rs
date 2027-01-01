@@ -26,6 +26,7 @@ use gt_hud::Notice;
 
 use super::{
     HomeLook, HomeScene,
+    alert_rows::{BarFit, BarPlace, Notices, notice_sizes},
     driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
     hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
@@ -1836,17 +1837,19 @@ type AlertNeighbours<'w, 's> = Query<
     Without<hud_alerts::AlertsBar>,
 >;
 
-fn fit_alerts(
+pub(super) fn fit_alerts(
     state: super::ui_toggle::WindowsInFull,
     windows: AlertNeighbours,
     edges: Res<widgets::HudEdges>,
+    notices: Notices,
     mut bars: Query<(
         &ComputedUiRenderTargetInfo,
         &mut widgets::DragBounds,
+        &mut BarFit,
         &mut Node,
     )>,
 ) {
-    let Ok((target, mut bounds, mut bar)) = bars.single_mut() else {
+    let Ok((target, mut bounds, mut fit, mut bar)) = bars.single_mut() else {
         return;
     };
     let view = target.logical_size();
@@ -1881,27 +1884,17 @@ fn fit_alerts(
         return;
     };
     bounds.0 = space;
+    let place = BarPlace::in_space(&notice_sizes(&notices), space, view.x / 2.);
+    fit.set_if_neq(place.fit);
     let mut fitted = Node {
         display: Display::Flex,
-        max_width: px(space.width()),
+        max_width: px(place.width_px),
         max_height: px(space.height()),
-        overflow: Overflow::scroll_y(),
-        flex_wrap: FlexWrap::Wrap,
-        align_content: AlignContent::Start,
-        justify_content: JustifyContent::Center,
+        flex_direction: place.fit.direction(),
         ..bar.clone()
     };
-    // Centre on screen if doing so retains at least four fifths of the available width.
-    let middle = view.x / 2.;
-    let centred_width = 2. * (space.max.x - middle).min(middle - space.min.x);
-    let centre = if centred_width >= space.width() * 0.8 {
-        fitted.max_width = px(centred_width);
-        middle
-    } else {
-        space.center().x
-    };
     if bar.bottom != Val::Auto {
-        fitted.left = px(centre);
+        fitted.left = px(place.centre_px);
         fitted.bottom = px(view.y - space.max.y);
     }
     bar.set_if_neq(fitted);

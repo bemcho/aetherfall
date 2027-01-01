@@ -780,6 +780,7 @@ mod tests {
     use crate::{
         home::{
             HomeMode,
+            alert_rows::NoticeRows,
             cards::{
                 OpenTenderCard, add_cards,
                 card_homes::{free_use_sim, staged_at},
@@ -1750,7 +1751,8 @@ mod tests {
     fn check_alert_scroll(app: &mut App) {
         let bar = window_named(app, UNTITLED_BAR);
         let frame = rect_on_screen(app, bar);
-        let buttons = app.world().get::<Children>(bar).unwrap();
+        let rows = single_part::<NoticeRows>(app);
+        let buttons = app.world().get::<Children>(rows).unwrap();
         assert_eq!(buttons.len(), 4);
         let first = rect_on_screen(app, buttons[0]);
         let last = buttons[3];
@@ -1763,7 +1765,7 @@ mod tests {
             assert!(rect.min.x - frame.min.x >= ACTION_GAP_PX);
             assert!(frame.max.x - rect.max.x >= ACTION_GAP_PX);
         }
-        app.world_mut().get_mut::<ScrollPosition>(bar).unwrap().y = 10000.;
+        app.world_mut().get_mut::<ScrollPosition>(rows).unwrap().y = 10000.;
         settle(app);
         let end = rect_on_screen(app, last);
         assert!(
@@ -1771,7 +1773,7 @@ mod tests {
             "{frame:?} {end:?}"
         );
         assert!(frame.max.y - end.max.y >= ACTION_GAP_PX);
-        app.world_mut().get_mut::<ScrollPosition>(bar).unwrap().y = 0.;
+        app.world_mut().get_mut::<ScrollPosition>(rows).unwrap().y = 0.;
     }
 
     #[test]

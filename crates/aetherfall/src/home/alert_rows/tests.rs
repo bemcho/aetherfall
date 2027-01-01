@@ -1,8 +1,9 @@
 //! The notices in the live game as it is launched, with The Month over the city.
 
 use af_home::time::dusk_of;
-use bevy::prelude::*;
+use bevy::{prelude::*, ui::CalculatedClip};
 
+use super::*;
 use crate::{
     home::{
         cards::card_homes::staged_at,
@@ -88,22 +89,26 @@ fn holds(outer: Rect, inner: Rect) -> bool {
 
 /// How many notices can be read whole in the bar. Panics at one that is cut.
 fn whole_notices(app: &mut App) -> usize {
-    let bar = the_bar(app);
-    let frame = rect_on_screen(app, bar);
-    let mut whole = 0;
-    for button in all_with::<AlertButton>(app) {
-        let notice = rect_on_screen(app, button);
-        if holds(frame, notice) {
-            whole += 1;
-        } else {
-            let seen = frame.intersect(notice);
-            assert!(
-                seen.is_empty() || seen.height() <= EDGE_TOLERANCE_PX,
-                "{notice:?} is cut by {frame:?}"
-            );
-        }
+    all_with::<AlertButton>(app)
+        .into_iter()
+        .filter(|&button| is_whole(app, button))
+        .count()
+}
+
+fn is_whole(app: &App, notice: Entity) -> bool {
+    let at = rect_on_screen(app, notice);
+    if at.is_empty() {
+        return false;
     }
-    whole
+    let clip = app.world().get::<CalculatedClip>(notice);
+    let is_seen = |y: f32| clip.is_none_or(|clip| clip.contains_point(vec2(at.center().x, y)));
+    let inner = at.inflate(-EDGE_TOLERANCE_PX);
+    let seen = [inner.min.y, at.center().y, inner.max.y].map(is_seen);
+    assert!(
+        seen == [true; 3] || seen == [false; 3],
+        "the notice {at:?} is cut: {clip:?}"
+    );
+    seen[0]
 }
 
 /// Each notice is whole, or the bar says how many more there are, clear of the whole ones. A screen
@@ -134,9 +139,11 @@ fn assert_nothing_is_lost(app: &mut App, notices: usize) {
     assert_eq!(*words, format!("+{left_out} more"));
     assert!(holds(frame, *at), "{at:?} in {frame:?}");
     for button in all_with::<AlertButton>(app) {
-        let notice = rect_on_screen(app, button);
-        let over = notice.intersect(*at).intersect(frame);
-        assert!(over.is_empty(), "{at:?} over {notice:?}");
+        let over = rect_on_screen(app, button).intersect(*at);
+        assert!(
+            over.is_empty() || !is_whole(app, button),
+            "{at:?} is covered"
+        );
     }
 }
 
@@ -164,4 +171,38 @@ fn no_notice_is_cut_and_the_bar_says_how_many_more_there_are() {
             assert_nothing_is_lost(&mut app, notices.len());
         }
     }
+}
+
+/// Notices of one line, as wide as the long ones of the game.
+fn notices_of(widths: &[f32]) -> Vec<Vec2> {
+    let notice = |&width| Vec2::new(width, ACTION_HEIGHT_PX);
+    widths.iter().map(notice).collect()
+}
+
+fn rows_px(rows: f32) -> f32 {
+    rows * ACTION_HEIGHT_PX + (rows - 1.) * ACTION_GAP_PX
+}
+
+#[test]
+fn a_room_for_one_row_and_a_half_gets_one_row_and_the_count_beside_it() {
+    let room = Vec2::new(926., 99.);
+    let fit = BarFit::in_room(&notices_of(&[296., 213., 206., 235.]), room);
+    assert_eq!((fit.shown, fit.more), (3, MoreWords::Beside));
+    assert_eq!(fit.rows.y, rows_px(1.));
+}
+
+#[test]
+fn a_narrow_room_says_the_count_below_and_does_not_squeeze_the_notices() {
+    let room = Vec2::new(220., 180.);
+    let fit = BarFit::in_room(&notices_of(&[190., 170., 180., 150.]), room);
+    assert_eq!((fit.shown, fit.more), (2, MoreWords::Below));
+    assert_eq!(fit.rows, Vec2::new(220. - BAR_FRAME_PX, rows_px(2.)));
+}
+
+#[test]
+fn a_room_for_every_notice_says_no_count() {
+    let room = Vec2::new(1000., 400.);
+    let fit = BarFit::in_room(&notices_of(&[500., 500., 500.]), room);
+    assert_eq!((fit.shown, fit.more), (3, MoreWords::NotNeeded));
+    assert_eq!(fit.rows.y, rows_px(3.));
 }

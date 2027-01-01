@@ -16,6 +16,7 @@ use gt_settings::{Actions, settings_closed};
 
 use super::{
     HomeLook,
+    alert_rows::{BarFit, add_alert_rows, more_notices, notice_rows},
     driver::{HomeEventMsg, HomeGame, HomeSystems},
     hud::{
         BOARD_MEASURES, BoardCause, BoardValue, HomeHud, HudState, fly, sync_board, sync_text,
@@ -175,6 +176,7 @@ pub(crate) fn add(app: &mut App) {
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
+    add_alert_rows(app);
 }
 
 /// Fill the alert list from the frame's events, one home step at a time: a step's events decide
@@ -354,21 +356,24 @@ fn sync_alerts_bar(
             DespawnOnExit(AppState::Home),
             AlertsBar,
             widgets::DragBounds::default(),
-            bevy::ui_widgets::ScrollArea,
+            BarFit::default(),
             widgets::panel(Corner::AboveStrip),
             Draggable("alerts"),
             // The bar has no title, so the face around its buttons takes hold of it.
             WindowHeader,
         ))
         .with_children(|bar| {
-            for (index, alert) in list.iter().enumerate() {
-                bar.spawn((
-                    HomeHud,
-                    widgets::alert_button(&theme, &alert.text, AlertButton(index)),
-                    AlertText,
-                ))
-                .observe(on_alert_click);
-            }
+            bar.spawn(notice_rows()).with_children(|rows| {
+                for (index, alert) in list.iter().enumerate() {
+                    rows.spawn((
+                        HomeHud,
+                        widgets::alert_button(&theme, &alert.text, AlertButton(index)),
+                        AlertText,
+                    ))
+                    .observe(on_alert_click);
+                }
+            });
+            bar.spawn(more_notices(&theme));
         });
 }
 
