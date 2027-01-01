@@ -834,6 +834,18 @@ impl Walker {
         matches!(self.posture, Posture::Lying(_))
     }
 
+    /// Whether a climb is under way whose whole route was checked at takeoff. Hands that only hold
+    /// check it once more before they pull.
+    pub(super) fn is_on_a_checked_way(&self) -> bool {
+        match self.posture {
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            Posture::Climbing(climb) => !climb.hanging(),
+            #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+            Posture::Climbing(_) => true,
+            _ => false,
+        }
+    }
+
     /// How far before its middle the body meets something, in city units.
     pub(super) fn reach(&self, rules: &WalkRules) -> f32 {
         let radius = rules.body().radius_m;
