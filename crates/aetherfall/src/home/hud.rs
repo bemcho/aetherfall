@@ -38,6 +38,7 @@ use super::{
     refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name, month_begins_lines},
     time_buttons,
+    tree_wall::NewsSlot,
 };
 use crate::{
     AppState,
@@ -1841,6 +1842,7 @@ type AlertNeighbours<'w, 's> = Query<
 pub(super) fn fit_alerts(
     state: super::ui_toggle::WindowsInFull,
     windows: AlertNeighbours,
+    news: Query<(&ComputedNode, &UiGlobalTransform), With<NewsSlot>>,
     edges: Res<widgets::HudEdges>,
     notices: Notices,
     mut bars: Query<(
@@ -1856,7 +1858,9 @@ pub(super) fn fit_alerts(
     };
     let view = target.logical_size();
     let bottom = edges.bottom.max(widgets::PANEL_MARGIN_PX);
-    let mut obstacles: Vec<_> = edges.clock.into_iter().collect();
+    let news = news.iter().filter(|(node, _)| !node.is_empty());
+    let news = news.map(|(node, transform)| widgets::ui_rect(node, transform));
+    let mut obstacles: Vec<_> = edges.clock.into_iter().chain(news).collect();
     for (node, transform, room, visibility, window) in &windows {
         if state.hidden(*window) || *visibility == Visibility::Hidden || node.is_empty() {
             continue;
