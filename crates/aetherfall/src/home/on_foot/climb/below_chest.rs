@@ -130,7 +130,24 @@ impl Climb {
         solid: &impl Footing,
         rules: &WalkRules,
     ) -> Option<Vec3> {
-        let step = walk(solid.climbing_stone()?, feet, self.on_the_way(rules), rules);
+        let to = self.on_the_way(rules);
+        let step = walk(solid.climbing_stone()?, feet, to, rules);
+        #[cfg(test)]
+        if step.blocked {
+            let stone = solid.climbing_stone()?;
+            println!(
+                "TRACE at {feet} to {to} start {} came {} whole {:?}",
+                self.start,
+                step.feet - feet,
+                walk(stone, feet, self.start, rules)
+            );
+            for cm in [1_u8, 2, 3, 4, 6, 8, 10, 15] {
+                let on = (self.start - feet).with_y(0.).normalize_or_zero()
+                    * rules.scale.metres(f32::from(cm) * 0.01);
+                let s = walk(stone, feet, feet + on, rules);
+                println!("TRACE {cm} cm: {} {}", s.blocked, (s.feet - feet) / 3.);
+            }
+        }
         (!step.blocked).then_some(step.feet)
     }
 

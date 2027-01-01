@@ -56,6 +56,8 @@ enum Outcome {
     Hangs,
     Jumps,
     Nothing,
+    /// Still climbing at the end of the try, and no hands hold: nobody gets out of that.
+    Stuck,
 }
 
 fn spot_of(feet: Vec3) -> Spot {
@@ -190,6 +192,7 @@ struct Try {
     refused: Vec<ClimbRefusal>,
     /// What let a lip be that the jump after it met.
     in_the_air: Vec<ClimbRefusal>,
+    ends: Posture,
 }
 
 impl Try {
@@ -272,7 +275,9 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
     let front = edge.feet.xz() + edge.heading * m(edge.ahead_m);
     let past = (walker.feet.xz() - front).dot(edge.heading) > 0.;
     let on_top = top_m > LOWEST_M && (ends_m - top_m).abs() < ON_TOP_M;
+    let stuck = matches!(walker.posture, Posture::Climbing(climb) if !climb.hanging());
     let came_to = match (past || on_top, hung_m.is_some(), left) {
+        _ if stuck => Outcome::Stuck,
         (true, true, _) => Outcome::HangsThenOver,
         (true, false, _) => Outcome::Over,
         (false, true, _) => Outcome::Hangs,
@@ -286,6 +291,7 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
         hung_m,
         refused: refused.unwrap_or_default(),
         in_the_air,
+        ends: walker.posture,
     })
 }
 
@@ -305,6 +311,7 @@ fn row(edge: &Obstacle, keys: Keys, tried: &Try) -> String {
         hung_m,
         refused,
         in_the_air,
+        ..
     } = tried;
     let lip = hung_m.map_or(String::new(), |lip_m| format!("{lip_m:.2}"));
     let [refused, in_the_air] = [refused, in_the_air].map(|whys| counted(whys.clone()));
@@ -313,12 +320,27 @@ fn row(edge: &Obstacle, keys: Keys, tried: &Try) -> String {
     )
 }
 
-/// Each way to come at each of these obstacles goes into the table. How many were tried, and those
-/// that hung below the chest.
-fn try_all(edges: &[Obstacle], surveyor: Walker) -> (usize, Vec<String>) {
+/// What the whole survey, or one surveyor's part of it, came to.
+#[derive(Default)]
+struct Survey {
+    tries: usize,
+    /// The rows of those that hung below the chest, and of those that never came out of the climb.
+    hung: Vec<String>,
+    stuck: Vec<String>,
+}
+
+impl Survey {
+    fn add(&mut self, part: Self) {
+        self.tries += part.tries;
+        self.hung.extend(part.hung);
+        self.stuck.extend(part.stuck);
+    }
+}
+
+/// Each way to come at each of these obstacles goes into the table.
+fn try_all(edges: &[Obstacle], surveyor: Walker) -> Survey {
     let mut city = OnTheStairs::with(surveyor);
-    let mut tries = 0;
-    let mut hung = Vec::new();
+    let mut survey = Survey::default();
     for edge in edges {
         for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
             let Some(tried) = press(&mut city, edge, keys) else {
@@ -326,36 +348,79 @@ fn try_all(edges: &[Obstacle], surveyor: Walker) -> (usize, Vec<String>) {
             };
             let row = row(edge, keys, &tried);
             println!("LOW;{row}");
-            tries += 1;
-            if tried.hangs_below_the_chest(&city.rules) {
-                hung.push(row);
+            survey.tries += 1;
+            if tried.came_to == Outcome::Stuck {
+                survey.stuck.push(row);
+            } else if tried.hangs_below_the_chest(&city.rules) {
+                survey.hung.push(row);
             }
         }
     }
-    (tries, hung)
+    survey
+}
+
+/// Where the survey of 01/01/2027 counted a jump though the crossing was accepted: east, height over
+/// the root and south of the feet before the obstacle, where to, and the keys.
+const LED_NOWHERE: [(Vec3, Vec2, Keys); 4] = [
+    (
+        Vec3::new(-307.64, 9.40, 67.62),
+        Vec2::Y,
+        Keys::SpaceWhileWalking,
+    ),
+    (Vec3::new(-217.64, -5.69, 305.62), Vec2::Y, Keys::Space),
+    (
+        Vec3::new(-417.64, -3.27, 191.62),
+        Vec2::NEG_Y,
+        Keys::SpaceWhileWalking,
+    ),
+    (
+        Vec3::new(-417.64, -3.27, 191.62),
+        Vec2::NEG_Y,
+        Keys::SpaceAtARun,
+    ),
+];
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn the_walk_to_the_hold_freezes_nobody() {
+    let mut city = OnTheStairs::open();
+    let mut stuck = Vec::new();
+    for (place, heading, keys) in LED_NOWHERE {
+        let rules = city.rules;
+        let feet = place + Vec3::Y * ROOT;
+        let edge = obstacle_ahead(city.stone_at(feet), feet, heading, &rules)
+            .expect("the obstacle of the survey");
+        let tried = press(&mut city, &edge, keys).expect("a place to stand");
+        let row = row(&edge, keys, &tried);
+        println!("LOW;{row}\nENDS {:?}", tried.ends);
+        if tried.came_to == Outcome::Stuck {
+            stuck.push(row);
+        }
+    }
+    assert!(stuck.is_empty(), "{stuck:#?}");
 }
 
 /// Prints a line for each low obstacle of the city and each way to come at it.
 #[test]
 #[ignore = "walks through the whole installed city with the surveyor"]
-fn no_obstacle_below_the_chest_is_hung_from() {
+fn no_obstacle_below_the_chest_is_hung_from_or_freezes_anybody() {
     let mut city = OnTheStairs::open();
     let edges = obstacles(&mut city);
     let surveyor = city.surveyor;
     let share = edges.len().div_ceil(SURVEYORS);
-    let (mut tries, mut hung) = (0, Vec::new());
+    let mut survey = Survey::default();
     std::thread::scope(|scope| {
         let surveyors: Vec<_> = edges
             .chunks(share)
             .map(|edges| scope.spawn(move || try_all(edges, surveyor)))
             .collect();
         for one in surveyors {
-            let (tried, found) = one.join().expect("a surveyor's tries");
-            tries += tried;
-            hung.extend(found);
+            survey.add(one.join().expect("a surveyor's tries"));
         }
     });
+    let Survey { tries, hung, stuck } = survey;
     println!("LOW {tries} tries");
     assert!(tries > 1_000, "only {tries} tries");
+    assert!(stuck.is_empty(), "{} are stuck: {stuck:#?}", stuck.len());
     assert!(hung.is_empty(), "{} hang: {hung:#?}", hung.len());
 }
