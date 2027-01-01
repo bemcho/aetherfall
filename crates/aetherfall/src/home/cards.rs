@@ -95,8 +95,9 @@ use super::{
         summary_v3_lines, tender_card_text, use_button_lines, use_object_name, was_fixed_line,
     },
     trial_card::{TrialPutAside, trial_on_screen},
-    ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
+    ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, home_ui_shown},
     views::confirm_label,
+    window_order::WindowOrder,
 };
 use crate::{
     driver::LookAt,
@@ -107,7 +108,7 @@ use crate::{
         Elevation, FirstLine, SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme,
         icons::ResearchPill, whole_rows,
     },
-    widgets::{self, Draggable, MODAL_LAYER, TextStyle, WindowHeader},
+    widgets::{self, Draggable, MODAL_LAYER, OpensInFront, TextStyle, WindowHeader},
 };
 
 // Look values from MOCK TenderCard: the panel's width and padding, the seal columns' gap, padding
@@ -146,8 +147,6 @@ const CLOSE_DIALOG_WIDTH_PX: f32 = 520.0;
 const FREE_USE_ROW_RULE_PX: f32 = 1.0;
 const CALL_BANNER_WIDTH_PX: f32 = 420.0;
 const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
-// Above the HUD panels and the key hint chip.
-const CARD_Z: i32 = 10;
 const TENDER_WINDOW: Draggable = Draggable("tender");
 const FREE_USE_WINDOW: Draggable = Draggable("free_use");
 const BENCH_PANEL_WINDOW: Draggable = Draggable("bench_panel");
@@ -493,26 +492,26 @@ fn take_down_the_filed_toast(
     }
 }
 
-/// Enter presses the enabled default button of the topmost card the player sees in full; a disabled
-/// one (Confirm before a seal is picked) ignores it.
+/// Enter presses the enabled default button of the card in front; a disabled one (Confirm before a
+/// seal is picked) ignores it. Under another window the card is not in front: the player may not
+/// see what Enter would order.
 fn press_the_default_button_on_enter(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
-    cards: Query<(Entity, &GlobalZIndex, &ZIndex), With<HomeCard>>,
-    in_full: WindowsInFull,
+    cards: Query<Entity, With<HomeCard>>,
+    order: WindowOrder,
     children: Query<&Children>,
     defaults: Query<(), (With<DefaultButton>, Without<InteractionDisabled>)>,
 ) {
     if !keys.just_pressed(KeyCode::Enter) {
         return;
     }
-    let Some((topmost, ..)) = cards
-        .iter()
-        .filter(|(card, ..)| in_full.shows_panel(*card))
-        .max_by_key(|(_, layer, within)| (layer.0, within.0))
-    else {
+    let Some(topmost) = order.front_of(&cards) else {
         return;
     };
+    if order.lies_under_a_window(topmost) {
+        return;
+    }
     let pressed = children
         .iter_descendants(topmost)
         .find(|&entity| defaults.contains(entity));
@@ -652,7 +651,7 @@ pub(super) fn spawn_raised_card(
             BackgroundColor(UiTheme::PANEL_BG),
             BorderColor::all(UiTheme::PANEL_BORDER),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
-            GlobalZIndex(CARD_Z),
+            OpensInFront,
             Pickable::default(),
         ))
         .id()

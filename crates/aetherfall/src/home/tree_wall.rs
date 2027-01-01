@@ -84,10 +84,11 @@ const PANEL_WIDTH_PX: f32 = CARDS_AND_TILE_WIDTH_PX
     + FIELD_WIDTH_PX
     + COLUMN_GAP_PX
     + (CARD_INSET_PX + SURFACE_BORDER_PX) * 2.0;
-/// The panel sits above the home hint (z 1) and the preview panels (z 2), below the news digest
-/// (z 4 and 5); the dragged card's ghost rides above all of them and below the template dialogs.
+/// Where the game opens the panel by itself: above the home hint (z 1) and the preview panels (z 2),
+/// below the news row (z 4).
 const PANEL_LAYER: i32 = 3;
-const GHOST_LAYER: i32 = 6;
+/// The dragged card's ghost rides above every window and below the modals.
+const GHOST_LAYER: i32 = widgets::FRONT_LAYER + 1;
 /// The ghost hangs this far right of and below the pointer, so the drop place stays visible.
 const GHOST_OFFSET_PX: Vec2 = Vec2::new(12.0, 12.0);
 /// The five ring fields with no cards in the slice, in ring order (V2 L597, L1525).

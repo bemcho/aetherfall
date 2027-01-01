@@ -47,8 +47,6 @@ use crate::{
 };
 
 pub(super) const MONTH_WINDOW: Draggable = Draggable("month");
-/// Over the Docket and the board, under every card.
-const WINDOW_LAYER: i32 = 5;
 
 const WIDTH_PX: f32 = 777.0;
 const HEIGHT_PX: f32 = 475.0;
@@ -375,7 +373,6 @@ fn spawn_window(commands: &mut Commands, fit: Fit, theme: &UiTheme, t: &HomeText
             MONTH_WINDOW,
             HomeScene,
             ClosesOnEscape,
-            GlobalZIndex(WINDOW_LAYER),
             widgets::dialog_at(frame),
         ))
         .observe(close_on_escape)

@@ -59,7 +59,7 @@ const FOOTER_GAP_PX: f32 = 4.0; // Owner 2026-12-17
 const SLOT_GAP_PX: f32 = 8.0;
 /// Distance per wheel line (NEWS 3).
 const SCROLL_LINE_PX: f32 = 40.0;
-/// The news UI sits above the home hint (z 1, M9) and the preview panels (z 2, M11), and below the
+/// The news row sits above the home hint (z 1, M9) and the preview panels (z 2, M11), and below the
 /// template's dialogs and Settings screen (`DialogStyle::default` z 950, `SCREEN_Z` 1000).
 const NEWS_LAYER: i32 = 4;
 
@@ -650,7 +650,6 @@ fn spawn_panel(commands: &mut Commands, look: PanelLook, state: &NewsState) {
             ClosesOnEscape,
             NEWS_WINDOW,
             HeaderIsFull,
-            GlobalZIndex(NEWS_LAYER + 1),
             widgets::dialog_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
         ))
