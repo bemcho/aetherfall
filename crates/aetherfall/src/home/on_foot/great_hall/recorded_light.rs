@@ -450,19 +450,23 @@ mod tests {
         state::app::StatesPlugin,
     };
 
-    use super::super::{HallLight, add as add_the_hall, strengths::ChangedStrengths};
+    use super::super::{
+        HallLight, add as add_the_hall,
+        strengths::{BUILT_IN_STRENGTHS, ChangedStrengths},
+    };
     use super::*;
     use crate::{
         AppState,
         home::{
             layout::builtin_table,
             on_foot::{
-                SavedView, Trial, exit, eye,
+                SavedView, Trial, exit, eye, house_lamps,
                 solid::{Extent, Square},
                 walker::{Steering, WalkRules, Walker},
             },
             text::HomeText,
         },
+        tests::Scratch,
     };
 
     const MIDNIGHT: f32 = 0.;
@@ -1093,6 +1097,36 @@ mod tests {
             // The assets are dropped at the start of the frame after their last handle.
             app.update();
             assert!(app.world().resource::<Assets<Image>>().is_empty());
+        }
+    }
+
+    fn hangs_a_light_of(app: &mut App, lumens: f32) -> bool {
+        let world = app.world_mut();
+        let mut lights = world.query::<&PointLight>();
+        lights.iter(world).any(|light| light.intensity == lumens)
+    }
+
+    /// Fails if the lamps are hung before the changed file is read, or the next walk keeps the
+    /// numbers of the one before it.
+    #[test]
+    fn the_halls_lamps_hang_with_the_numbers_of_the_changed_file() {
+        let scratch = Scratch::new("hall-light-hung");
+        let file = scratch.0.join("great_hall_light.ron");
+        let (mut app, _) = home_with_the_hall();
+        house_lamps::add(&mut app);
+        app.insert_resource(ChangedStrengths::Named(file.clone()));
+        let built_in = HallStrengths::built_in().wall_lamps();
+        for (number, lumens) in [("1234.0", 1234.), ("5678.0", 5678.)] {
+            let text = BUILT_IN_STRENGTHS
+                .replace("wall_lamps: 250000.0", &format!("wall_lamps: {number}"));
+            std::fs::write(&file, text).expect("a changed file");
+            app.world_mut().insert_resource(a_walk());
+            app.update();
+            assert!(hangs_a_light_of(&mut app, lumens), "{lumens} lumens");
+            assert!(!hangs_a_light_of(&mut app, built_in));
+            end_the_walk(&mut app);
+            app.update();
+            assert!(!hangs_a_light_of(&mut app, lumens), "the walk is over");
         }
     }
 
