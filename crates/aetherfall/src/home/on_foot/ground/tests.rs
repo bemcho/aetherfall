@@ -46,6 +46,23 @@ impl Ground {
     pub(in super::super) fn hold_around(&mut self, feet: Vec3, heading: Vec2) {
         self.hold_for_walker(feet, heading, BODY.radius_m);
     }
+
+    pub(in super::super) const fn is_reading(&self) -> bool {
+        self.coming.is_some()
+    }
+
+    pub(in super::super) const fn cell_units(&self) -> f32 {
+        self.cell_units
+    }
+
+    pub(in super::super) fn finish_reading(&mut self) {
+        let start = Instant::now();
+        while self.is_reading() {
+            assert!(start.elapsed() < WAIT, "the read never ends");
+            self.take_the_finished_read();
+            std::thread::yield_now();
+        }
+    }
 }
 
 const HOME: Cell = Cell { east: 0, south: 0 };

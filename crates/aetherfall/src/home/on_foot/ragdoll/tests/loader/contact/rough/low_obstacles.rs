@@ -876,11 +876,10 @@ fn no_stone_is_read_on_while_the_body_goes_over_the_rail() {
     ground.finish_reading();
     ground.let_go_of_the_stone_at(walker.feet + Vec3::Z * ground.cell_units());
 
-    stone.hold_around(&walker, &rules);
-    assert!(!is_reading(&stone), "in the middle of the climb");
-
-    while walker.posture != Posture::Standing {
+    while walker.is_on_a_checked_way() {
         frames.next().expect("the climb never ends");
+        stone.hold_around(&walker, &rules);
+        assert!(!is_reading(&stone), "during the climb: {walker:?}");
         step_on(&stone, &mut walker, Steering::default(), yaw);
     }
     stone.hold_around(&walker, &rules);
