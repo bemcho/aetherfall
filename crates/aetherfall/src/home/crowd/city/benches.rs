@@ -126,14 +126,16 @@ impl Benches {
         bench.before(self.front_edge_m + self.stands_m)
     }
 
-    /// Whether `at` is the bench itself or close beside or behind it: nobody who comes to sit down
-    /// from before it meets what is there.
-    pub fn is_at_or_behind(&self, bench: Bench, at: Point) -> bool {
+    /// Whether what reaches `reach_m` round `at` is the bench itself or close beside or behind it, and
+    /// ends before the place where people stand: nobody who comes to sit down from before it meets it.
+    pub fn is_at_or_behind(&self, bench: Bench, at: Point, reach_m: f32) -> bool {
         let ahead_m: f32 = [0, 1]
             .map(|axis| (at[axis] - bench.at[axis]) * bench.looks[axis])
             .iter()
             .sum();
-        ahead_m <= self.front_edge_m && distance(bench.at, at) <= self.reach_m
+        ahead_m <= self.front_edge_m
+            && ahead_m + reach_m <= self.front_edge_m + self.stands_m
+            && distance(bench.at, at) <= self.reach_m
     }
 
     pub fn seat_of(&self, bench: Bench) -> BenchSeat {

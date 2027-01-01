@@ -1750,8 +1750,6 @@ struct Stood {
     facings: Vec<Point>,
     /// Their places on the bench, where the stop is one.
     on_the_bench: Option<Vec<BenchPlace>>,
-    /// Whether they sit there.
-    sits: bool,
 }
 
 impl Planner<'_> {
@@ -1797,10 +1795,8 @@ impl Planner<'_> {
         };
         let front = FrontAt::of(&tracks, &slots);
         let itineraries = self.itineraries(tracks, &route, centre, stood);
-        let mut itineraries = on_benches.turning_round(itineraries);
-        if stood.is_none_or(|stood| stood.sits) {
-            itineraries = on_benches.getting_up(itineraries);
-        }
+        let itineraries = on_benches.turning_round(itineraries);
+        let mut itineraries = on_benches.getting_up(itineraries);
         let stages = self.stages(draw, &junctions_m, &front, &slots, &mut itineraries);
         let closed_s = itineraries
             .iter()
@@ -1942,8 +1938,8 @@ impl Planner<'_> {
         }
     }
 
-    /// A stop to go to, the nearer the likelier, the way there, and how far along it the party
-    /// halts at each junction.
+    /// The stop that `goal` names, or one of those it allows, the nearer the likelier. With it the way
+    /// there, and how far along it the party halts at each junction.
     fn route(&self, draw: Draw, from: usize, goal: Goal) -> Option<(usize, Route, Vec<f32>)> {
         let town = self.town;
         let streets = &town.streets;
@@ -2387,7 +2383,6 @@ impl AreaLife {
             on_the_bench: (0..party.band.companions.len())
                 .map(|seat| party.trip.bench_place(seat).copied())
                 .collect(),
-            sits: party.trip.activity == Activity::Sit,
         };
         let plan = |look, goal| planner.plan(number, look, from, over_s, goal, Some(&stood));
         let is_free = |trip: &Trip| self.route_is_free(index, trip, over_s);

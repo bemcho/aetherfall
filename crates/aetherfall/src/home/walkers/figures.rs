@@ -216,7 +216,7 @@ impl fmt::Display for ResidentRulesError {
             Self::Benches => write!(
                 f,
                 "benches must have lengths and stands_waiting_s over 0, arrives_m no less than \
-                 stands_m, shares in thousandths, and pieces from more than 0 to no less"
+                 stands_m, shares in thousandths, and pieces over 0, the fewest first"
             ),
             Self::Share(share_pm) => write!(f, "a visible share of {share_pm} is over {WHOLE_PM}"),
             Self::Size { file } => {

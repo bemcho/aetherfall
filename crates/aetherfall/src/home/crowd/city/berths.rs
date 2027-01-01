@@ -292,7 +292,7 @@ impl Taken<'_> {
         // The city names the bench itself among the things beside the ways.
         let mut others = self.spots.iter();
         let is_clear_of_others = others.all(|other| {
-            benches.is_at_or_behind(bench, other.at())
+            benches.is_at_or_behind(bench, other.at(), other.reach_m)
                 || spot.is_clear_of(other, self.room.between_parties_m)
         });
         let comes_from_before_it =

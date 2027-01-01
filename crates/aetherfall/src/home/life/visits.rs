@@ -98,7 +98,6 @@ impl HouseRoute {
         let stood = Stood {
             facings: vec![party.trip.standing_facing(0)],
             on_the_bench: party.trip.bench_place(0).copied().map(|place| vec![place]),
-            sits: party.trip.activity == Activity::Sit,
         };
         let planner = Planner {
             town: &area.town,

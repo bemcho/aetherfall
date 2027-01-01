@@ -3,9 +3,13 @@
 use super::*;
 
 const TERRACE: &str = "the north-east terrace";
-/// The longest somebody stands who need not wait: a rest of 20 s, one more look for a free way after
-/// 2 s, and 5 s until the second of two sets off, for they leave a narrow way one behind the other.
-const STANDS_S: u16 = 20 + 2 + 5;
+/// A rest of up to 20 s, 5 s until the second of two sets off, for they leave a narrow way one behind the
+/// other, and 2 s for one more look while the bench or the way to it is taken. That one look is enough
+/// is what four hours show, not a promise.
+const STANDS_S: u16 = 20 + 5 + 2;
+/// Who sits looks for a free way after each piece of 6 s. Four hours show 19 s, and a whole visit to a
+/// bench of the square lasts a minute at least.
+const SITS_S: u16 = 30;
 /// West of this the narrow ways begin. Who waits there waits for the very way that leads to the bench.
 const BENCH_SIDE_FROM_EAST: f32 = 341.0;
 const FOUR_HOURS_S: u16 = 4 * 3_600;
@@ -85,4 +89,17 @@ fn whoever_waits_long_for_a_free_way_on_the_north_east_terrace_sits_down() {
     say(&format!("four hours of {TERRACE}: {stays:?}"));
     assert!(stays.seated > 0, "nobody sat down: {stays:?}");
     assert!(stays.longest_stand_s <= STANDS_S, "{stays:?}");
+    assert!(stays.longest_seat_s <= SITS_S, "{stays:?}");
+}
+
+#[test]
+fn nobody_sits_down_on_the_north_east_terrace_before_they_have_stood_long_enough() {
+    let Some(table) = installed_table() else {
+        return;
+    };
+    let mut residents = ResidentRules::shipped();
+    residents.benches.stands_waiting_s = f32::from(FOUR_HOURS_S);
+    let mut life = StreetLife::on(&table, areas_on(&table), &residents).expect("people");
+    let stays = stays_in_four_hours(&mut life, TERRACE, |_| true);
+    assert_eq!(stays.seated, 0, "{stays:?}");
 }

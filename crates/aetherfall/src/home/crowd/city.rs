@@ -981,8 +981,19 @@ mod tests {
         }
         assert_eq!(refusals(&shipped, things.clone()), []);
 
-        things.push(thing(shipped.stand_at(shipped.all[0]), 0.5));
-        assert_eq!(refusals(&shipped, things), [berths::BenchRefusal::InTheWay]);
+        let [x, z] = shipped.all[0].at;
+        for in_the_way in [
+            thing(shipped.stand_at(shipped.all[0]), 0.5),
+            // Its middle is the bench's own, and its edge reaches over where people stand.
+            thing([x, z], 2.5),
+        ] {
+            let with_it = [things.clone(), vec![in_the_way]].concat();
+            assert_eq!(
+                refusals(&shipped, with_it),
+                [berths::BenchRefusal::InTheWay],
+                "{in_the_way:?}"
+            );
+        }
     }
 
     #[test]
