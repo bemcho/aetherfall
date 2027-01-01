@@ -192,7 +192,6 @@ struct Try {
     refused: Vec<ClimbRefusal>,
     /// What let a lip be that the jump after it met.
     in_the_air: Vec<ClimbRefusal>,
-    ends: Posture,
 }
 
 impl Try {
@@ -291,7 +290,6 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
         hung_m,
         refused: refused.unwrap_or_default(),
         in_the_air,
-        ends: walker.posture,
     })
 }
 
@@ -311,7 +309,6 @@ fn row(edge: &Obstacle, keys: Keys, tried: &Try) -> String {
         hung_m,
         refused,
         in_the_air,
-        ..
     } = tried;
     let lip = hung_m.map_or(String::new(), |lip_m| format!("{lip_m:.2}"));
     let [refused, in_the_air] = [refused, in_the_air].map(|whys| counted(whys.clone()));
@@ -380,28 +377,38 @@ const LED_NOWHERE: [(Vec3, Vec2, Keys); 4] = [
     ),
 ];
 
+/// The survey wrote its places down to the nearest centimetre of the city. Each is tried this far to
+/// either side too.
+const ROUNDED: [f32; 5] = [0., -0.003, 0.003, -0.006, 0.006];
+
 #[test]
 #[ignore = "opens the installed walking cells and the surveyor"]
 fn the_walk_to_the_hold_freezes_nobody() {
     let mut city = OnTheStairs::open();
+    let rules = city.rules;
     let mut stuck = Vec::new();
     for (place, heading, keys) in LED_NOWHERE {
-        let rules = city.rules;
-        let feet = city
-            .standing_at(place + Vec3::Y * (ROOT + 0.5), heading)
-            .feet;
-        let edge = obstacle_ahead(city.stone_at(feet), feet, heading, &rules)
-            .expect("the obstacle of the survey");
-        let Some(tried) = press(&mut city, &edge, keys) else {
-            panic!("no place to stand before {edge:?}");
-        };
-        let row = row(&edge, keys, &tried);
-        println!("LOW;{row}\nENDS {:?}", tried.ends);
-        if tried.came_to == Outcome::Stuck {
-            stuck.push(row);
+        let mut came_to = BTreeMap::new();
+        for (east, south) in ROUNDED.into_iter().flat_map(|x| ROUNDED.map(|z| (x, z))) {
+            let place = place + Vec3::new(east, ROOT + 0.5, south);
+            let feet = city.standing_at(place, heading).feet;
+            let Some(edge) = obstacle_ahead(city.stone_at(feet), feet, heading, &rules) else {
+                continue;
+            };
+            let Some(tried) = press(&mut city, &edge, keys) else {
+                continue;
+            };
+            *came_to.entry(tried.came_to).or_insert(0) += 1;
+            let row = row(&edge, keys, &tried);
+            println!("LOW;{row}");
+            if tried.came_to == Outcome::Stuck {
+                stuck.push(row);
+            }
         }
+        println!("PLACE {place} {keys:?}: {came_to:?}");
+        assert!(!came_to.is_empty(), "nobody can stand at {place}");
     }
-    assert!(stuck.is_empty(), "{stuck:#?}");
+    assert!(stuck.is_empty(), "{} are stuck: {stuck:#?}", stuck.len());
 }
 
 /// Prints a line for each low obstacle of the city and each way to come at it.
