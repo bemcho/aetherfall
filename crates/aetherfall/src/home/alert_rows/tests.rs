@@ -1,7 +1,6 @@
 //! The notices in the live game as it is launched, with The Month over the city.
 
 use af_home::time::dusk_of;
-use bevy::{prelude::*, ui::CalculatedClip};
 
 use super::*;
 use crate::{
@@ -120,8 +119,11 @@ fn assert_nothing_is_lost(app: &mut App, notices: usize) {
     if frame.is_empty() {
         let corner = all_with::<Notification>(app)[0];
         let (words, at) = lines_under(app, corner).remove(0);
-        let others = notices - 1;
-        assert!(words.ends_with(&format!("+{others} more")), "{words}");
+        let told = match notices {
+            1 => "day 20".to_owned(),
+            _ => more_words(notices - 1),
+        };
+        assert!(words.ends_with(&told), "{words}");
         assert!(!at.is_empty());
         return;
     }
