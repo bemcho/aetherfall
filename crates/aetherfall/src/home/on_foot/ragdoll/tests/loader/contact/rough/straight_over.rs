@@ -88,6 +88,12 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
             jumps: tick == press,
             ..default()
         };
+        let traces = rate == 60 && (press + 4..press + 12).contains(&tick);
+        crate::home::on_foot::ragdoll::load::TRACE
+            .store(traces, std::sync::atomic::Ordering::Relaxed);
+        if traces {
+            println!("TRACE {feet:.1} tick {}", tick - press);
+        }
         frame_of(app, keys, 1. / f32::from(rate));
         let world = app.world();
         let walk = world.resource::<OnFoot>();
@@ -104,6 +110,9 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
         }
         let palette = sampled.palette(world);
         let depth_m = deepest_of(world, &sampled, palette.clone()).0;
+        if traces {
+            println!("  deep {depth_m:.4}");
+        }
         worst.push((depth_m, tick - press, palette));
         worst.sort_by(|a, b| b.0.total_cmp(&a.0));
         worst.truncate(WORST_PICTURES);

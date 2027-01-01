@@ -39,6 +39,13 @@ impl Balance {
 
 /// Sweep forward in the figure's frame. Return only the part of the
 /// reach beyond contact, in real metres, even on a rotated city tile.
+#[cfg(test)]
+pub(super) static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+fn traced() -> bool {
+    TRACE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn wall_overlap(stone: &Stone, actor: Transform, point: Vec3, radius: f32) -> f32 {
     if point.z <= 0. {
         return 0.;
@@ -125,6 +132,15 @@ impl Skin {
                 );
                 let at = ankle.translation + turn * centre;
                 back = back.max(wall_overlap(stone, actor, at, 0.052));
+                #[cfg(test)]
+                if traced() {
+                    println!(
+                        "  brace leg {} ankle {:.3} ball {at:.3} overlap {:.3}",
+                        leg[2],
+                        ankle.translation,
+                        wall_overlap(stone, actor, at, 0.052)
+                    );
+                }
             }
             if back > 0. {
                 let pole = self.knee_pole(pose, leg);
@@ -315,6 +331,13 @@ impl Skin {
                     raise = raise.max(rules.scale.real(floor - at.y));
                 }
             }
+            #[cfg(test)]
+            if traced() {
+                println!(
+                    "  seat leg {foot} ankle {:.3} raise {raise:.3}",
+                    ankle.translation
+                );
+            }
             if raise <= 0.002 {
                 continue;
             }
@@ -322,6 +345,10 @@ impl Skin {
             let pole = self.knee_pole(local, leg);
             let forward = if pole.z > 0.015 { pole } else { Vec3::Z };
             self.plant(local, leg, held, forward, ankle.rotation);
+            #[cfg(test)]
+            if traced() {
+                println!("  seated ankle {:.3}", self.joint(local, foot).translation);
+            }
         }
     }
 
