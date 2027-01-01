@@ -265,8 +265,8 @@ fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>
 
 type ArrowCards = Or<(With<QuietSayCard>, With<TrialCard>)>;
 
-/// What the left and right arrows pick on. They go to what stands in front, so neither a card nor
-/// The Month gets them under a window.
+/// What the left and right arrows pick on. Neither a card nor The Month gets them under a window that
+/// the player can drag.
 #[derive(SystemParam)]
 pub(crate) struct ArrowPicks<'w, 's> {
     cards: Query<'w, 's, (Entity, &'static Visibility), ArrowCards>,

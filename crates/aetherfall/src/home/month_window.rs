@@ -99,8 +99,8 @@ impl MonthView {
 #[derive(Event)]
 pub(super) struct OpenTheMonth;
 
-/// Asks whether the player sees the window whole. While they do, the arrows and, on foot, the
-/// pointer are for it. F1 and the window's own Minimize and Hide put it out of view.
+/// Asks whether the player has the window open in full. While they do, the pointer on foot is for it;
+/// `ArrowPicks` says when the arrows are. F1 and the window's own Minimize and Hide put it out of view.
 #[derive(SystemParam)]
 pub(crate) struct MonthInView<'w, 's> {
     view: Option<Res<'w, MonthView>>,
