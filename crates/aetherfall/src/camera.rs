@@ -17,7 +17,7 @@ use gt_settings::{Actions, Dialog, ReduceMotion, settings_closed};
 use crate::convert::mix;
 use crate::driver::{LookAt, Match};
 use crate::home::{
-    HomeMode, ShownHouse,
+    HomeMode, MonthInView, ShownHouse,
     cards::QuietSayCard,
     cover_map::{self, CoverMap, HeightMap},
     driver::{HomeGame, HomeLook},
@@ -265,16 +265,21 @@ fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>
 
 type ArrowCards = Or<(With<QuietSayCard>, With<TrialCard>)>;
 
-/// The arrows pick on the Quiet Say card and on a Trial's while one is on screen. The mouse still
-/// moves the camera.
+pub(crate) fn a_card_picks_with_the_arrows(cards: Query<&Visibility, ArrowCards>) -> bool {
+    cards.iter().any(|shown| *shown != Visibility::Hidden)
+}
+
+/// The arrows pick on the Quiet Say card and on a Trial's while one is on screen, and a day in The
+/// Month while it is open. The mouse still moves the camera.
 /// It runs in `Last`, where a card that F1 or F3 hides from the player is hidden, so an arrow held
 /// as the card comes on screen pans for one more frame.
-fn lend_the_arrows_to_the_card_that_picks_with_them(
+fn lend_the_arrows_to_what_picks_with_them(
     cards: Query<&Visibility, ArrowCards>,
+    month: MonthInView,
     mut cameras: Query<&mut OrbitControls>,
 ) {
-    let on_screen = cards.iter().any(|shown| *shown != Visibility::Hidden);
-    let pan_keys = (!on_screen).then_some(PAN_KEYS);
+    let are_lent = a_card_picks_with_the_arrows(cards) || month.is_in_view();
+    let pan_keys = (!are_lent).then_some(PAN_KEYS);
     for mut controls in &mut cameras {
         if controls.pan_keys != pan_keys {
             controls.pan_keys = pan_keys;
@@ -320,7 +325,7 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
     )
     .add_systems(
         Last,
-        lend_the_arrows_to_the_card_that_picks_with_them.run_if(in_state(AppState::Home)),
+        lend_the_arrows_to_what_picks_with_them.run_if(in_state(AppState::Home)),
     )
     .add_systems(
         PostUpdate,

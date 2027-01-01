@@ -1,7 +1,12 @@
 //! The one Home save file (HA 3.16): its RON text, its atomic write and its read, beside the
 //! place that earlier builds saved it at, which is resolved without touching the filesystem.
 
-use crate::{data::HomeData, ledger::HomeState, sim::HomeSetup};
+use crate::{
+    data::HomeData,
+    day_book::{DayBook, DayBookMisfit},
+    ledger::HomeState,
+    sim::HomeSetup,
+};
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,7 +20,8 @@ use std::{
 pub const SAVE_FORMAT: u32 = 1;
 pub const SAVE_GAME: &str = "aetherfall-home";
 
-/// A home at one tick: the state, not the commands that led to it (HA 3.16).
+/// A home at one tick: the state, not the commands that led to it (HA 3.16), and what the player
+/// may read of the days before.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SaveFile {
@@ -24,6 +30,10 @@ pub struct SaveFile {
     pub data_hash: u64,
     pub setup: HomeSetup,
     pub state: HomeState,
+    /// Beside the state, so that the state's hash leaves it out; left out of the file when empty,
+    /// as it is in the files of builds from before there was a day book.
+    #[serde(default, skip_serializing_if = "DayBook::is_empty")]
+    pub day_book: DayBook,
 }
 
 impl SaveFile {
@@ -31,6 +41,12 @@ impl SaveFile {
     /// `data` has all it names (HA 3.16).
     pub fn made_with_other_rules(&self, data: &HomeData) -> bool {
         self.data_hash != data.hash()
+    }
+
+    /// Why the day book is not that of the saved Month under `data`, if it is not. The Month loads
+    /// all the same: the book is only a record for the player.
+    pub fn day_book_misfit(&self, data: &HomeData) -> Option<DayBookMisfit> {
+        self.day_book.check(&self.state.ledger, data).err()
     }
 
     /// Why this game cannot read the save, whatever its rules are, if it cannot.

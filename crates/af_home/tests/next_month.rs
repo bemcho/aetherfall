@@ -21,8 +21,8 @@ use af_home::{
     sim::{HomeSetup, HomeSim},
     testkit::{
         act_accepted, act_nothing, answer_quietly, build, dismiss_start_card, home, home_with,
-        month_after, quiet_answer, research_on_day_one, run_quietly_to_dawn, run_to_close,
-        run_to_close_logged, weigh_the_finding,
+        month_after, quiet_answer, research_on_day_one, run_quietly_to_dawn, run_quietly_to_tick,
+        run_to_close, run_to_close_logged, weigh_the_finding,
     },
     time::{Day, dawn_of},
     trace::{HomeLog, run_log},
@@ -798,6 +798,44 @@ fn a_save_whose_question_may_prove_a_proved_card_again_is_refused() {
             "the save holds card test:w1 more than once"
         );
     }
+}
+
+fn question_of(sim: &HomeSim) -> &QuestionJob {
+    sim.ledger().question.as_ref().expect("a question asked")
+}
+
+fn run_quietly_until(sim: &mut HomeSim, reached: fn(&QuestionJob) -> bool) {
+    while !reached(question_of(sim)) {
+        let next = sim.tick() + 1;
+        run_quietly_to_tick(sim, next);
+    }
+}
+
+/// The save of `sim`, whose question holds no card proved before, is not refused.
+fn assert_loads_as_it_is(sim: &HomeSim) {
+    assert_eq!(reloaded(sim).state_hash(), sim.state_hash());
+}
+
+#[test]
+fn a_later_month_with_a_question_loads_after_the_trial_the_proof_and_the_close() {
+    let mut sim = day_16_with_proved_cards(&["test:w1"]);
+    let (bench, job) = (BENCH_1, ask_about_weather());
+    act_accepted(&mut sim, HomeAction::Assign { bench, job });
+
+    run_quietly_until(&mut sim, |question| !question.leads.is_empty());
+    assert!(!question_of(&sim).proved);
+    assert_loads_as_it_is(&sim);
+
+    run_quietly_until(&mut sim, |question| question.proved);
+    let proved_here = question_of(&sim).pick.clone().expect("a card proved");
+    assert_loads_as_it_is(&sim);
+
+    run_to_close(&mut sim);
+    act_accepted(&mut sim, HomeAction::CloseMonth);
+    assert_loads_as_it_is(&sim);
+    let next = month_after(&reloaded(&sim));
+    let handed_on: Vec<String> = named(&["test:w1", &proved_here]);
+    assert_eq!(next.setup().carried.cards, handed_on);
 }
 
 #[test]

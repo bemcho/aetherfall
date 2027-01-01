@@ -6,15 +6,18 @@
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use af_cards::pack::SlicePack;
 use af_home::{
     data::HomeData,
-    save::read_save,
+    save::{read_save, write_save_text},
     sim::{HomeSetup, HomeSim},
     time::HomeTick,
 };
+
+use super::save_folder::keep_name_of;
 
 /// What opening the save found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +41,8 @@ pub struct SaveJob {
     pub text: String,
     pub tick: HomeTick,
     pub hash: u64,
+    /// The rules of the game that writes: they tell what of the file before it can still be read.
+    pub rules: Arc<HomeData>,
 }
 
 /// Why a save was not written. Either way the file holds what it held.
@@ -153,19 +158,43 @@ fn set_aside(path: &Path, reason: &str) -> Result<PathBuf, String> {
     Ok(bad)
 }
 
-/// `<stem>.bad.ron` beside `path`, or `<stem>.bad-2.ron`, `<stem>.bad-3.ron` and on when taken, so
-/// an earlier bad save is never overwritten.
+/// The first of `set_aside_names` that is free, so an earlier bad save is never overwritten.
 pub fn set_aside_path(path: &Path) -> PathBuf {
+    set_aside_names(path)
+        .find(|candidate| !taken(candidate))
+        .expect("an unbounded range has a free name")
+}
+
+/// `<stem>.bad.ron` beside `path`, then `<stem>.bad-2.ron`, `<stem>.bad-3.ron` and on.
+fn set_aside_names(path: &Path) -> impl Iterator<Item = PathBuf> {
     let stem = path
         .file_stem()
         .map_or_else(|| "save".into(), |stem| stem.to_string_lossy());
-    (1..)
-        .map(|n| match n {
-            1 => path.with_file_name(format!("{stem}.bad.ron")),
-            n => path.with_file_name(format!("{stem}.bad-{n}.ron")),
-        })
-        .find(|candidate| !taken(candidate))
-        .expect("an unbounded range has a free name")
+    (1..).map(move |n| match n {
+        1 => path.with_file_name(format!("{stem}.bad.ron")),
+        n => path.with_file_name(format!("{stem}.bad-{n}.ron")),
+    })
+}
+
+/// Keeps `text`, which the file at `path` holds, whole in a file named as a save set aside, and
+/// gives that file. One that holds it already, from a try whose save was not written, is enough.
+///
+/// # Errors
+/// When it is not safely on the disk: the file at `path` must then not be replaced.
+pub fn keep_a_copy_aside(path: &Path, text: &str) -> Result<PathBuf, String> {
+    let kept = set_aside_names(path)
+        .take_while(|name| taken(name))
+        .find(|name| fs::read(name).is_ok_and(|held| held == text.as_bytes()));
+    let copy = match kept {
+        Some(copy) => copy,
+        None => {
+            let copy = set_aside_path(path);
+            write_save_text(&copy, text)?;
+            copy
+        }
+    };
+    keep_name_of(&copy).map_err(|error| format!("could not sync {}: {error}", copy.display()))?;
+    Ok(copy)
 }
 
 /// A name that exists, or whose existence cannot be checked, is not free.
@@ -205,22 +234,33 @@ mod tests {
     use af_home::{
         command::HomeAction,
         ids::ProjectId,
-        save::{SaveFile, save_text, write_save_text},
+        save::{SaveFile, save_text},
         testkit::{self, replay_events},
         time::dusk_of,
         trace::HomeLog,
     };
     use bevy::{
+        ecs::schedule::{ScheduleLabel, SingleThreadedExecutor},
         prelude::*,
         ui_widgets::{Activate, ButtonPlugin},
     };
 
     use super::*;
     use crate::{
-        home::{cards::NewMonthButton, driver::HomeGame, hud_alerts::HomeAlerts},
-        tests::{Scratch, launch_app_with},
+        AppState,
+        home::{
+            cards::NewMonthButton,
+            driver::{HomeGame, SaveWriter},
+            finished_months::kept_months,
+            hud_alerts::HomeAlerts,
+            unread_days::fixtures::{
+                FINISHED_DAYS_UNREAD, PAST_DAYS_UNREAD, UNREAD_REASON, block_the_copy,
+                with_unread_days, write_unread_days,
+            },
+        },
+        tests::{Scratch, launch_app_with, logged_by},
         widgets::ui_fixtures::{
-            SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen,
+            add_ui_layout, is_on_the_screen, load_theme_fonts, open_the_screen,
         },
     };
 
@@ -279,8 +319,11 @@ mod tests {
                 hash: sim.state_hash()
             }
         );
-        assert_eq!(sim.tick(), saved.state.tick);
-        assert_eq!(save_text(&sim.save()), save_text(&saved));
+        assert_eq!(sim.save().state, saved.state);
+        assert_eq!(sim.save().setup, saved.setup);
+        // A save from before there was a day book begins one today.
+        assert_eq!(sim.day_book().from_day(), Some(sim.ledger().day));
+        assert_eq!(sim.refused_day_book(), None);
     }
 
     #[test]
@@ -326,6 +369,158 @@ mod tests {
         assert!(alerts.iter().any(|alert| alert.text == notice));
     }
 
+    /// Writes the save of the running Month as a save point does.
+    fn write_the_save(app: &mut App) -> Result<(), SaveError> {
+        let job = app.world().resource::<HomeGame>().save_job();
+        app.world_mut().resource_mut::<SaveWriter>().flush(job)
+    }
+
+    #[test]
+    fn a_month_whose_past_days_cannot_be_read_goes_on_and_the_screen_says_so() {
+        let scratch = Scratch::new("save-slot-unread-days");
+        let path = scratch.0.join("save.ron");
+        let old = write_unread_days(&path);
+
+        let mut app = home_on_the_screen(&scratch, &path);
+        assert!(is_on_the_screen(&mut app, PAST_DAYS_UNREAD));
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert_eq!((sim.tick(), sim.day()), (1_800, 8));
+        assert_eq!(sim.day_book().from_day(), Some(8));
+        // Nothing is written yet, so nothing is kept.
+        let bad = scratch.0.join("save.bad.ron");
+        assert!(!bad.exists());
+        assert_eq!(fs::read(&path).unwrap(), old);
+
+        write_the_save(&mut app).unwrap();
+        assert_eq!(fs::read(&bad).unwrap(), old);
+        let saved = read_save(&path).unwrap();
+        assert_eq!(saved.day_book_misfit(&data()), None);
+        write_the_save(&mut app).unwrap();
+        assert!(!scratch.0.join("save.bad-2.ron").exists());
+    }
+
+    #[test]
+    fn a_save_with_unread_days_is_not_replaced_while_it_cannot_be_kept() {
+        let scratch = Scratch::new("save-slot-unread-days-blocked");
+        let path = scratch.0.join("save.ron");
+        let old = write_unread_days(&path);
+        let mut app = home_on_the_screen(&scratch, &path);
+        let block = block_the_copy(&scratch.0.join("save.bad.ron"));
+
+        assert!(write_the_save(&mut app).is_err());
+        assert_eq!(fs::read(&path).unwrap(), old);
+
+        fs::remove_dir(block).unwrap();
+        write_the_save(&mut app).unwrap();
+        assert_eq!(fs::read(scratch.0.join("save.bad.ron")).unwrap(), old);
+    }
+
+    /// Whether the app alerted, in either of the two ways, that a list of days could not be read.
+    fn told_of_unread_days(app: &App) -> bool {
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        alerts
+            .iter()
+            .any(|alert| [PAST_DAYS_UNREAD, FINISHED_DAYS_UNREAD].contains(&alert.text.as_str()))
+    }
+
+    #[test]
+    fn a_save_from_before_there_was_a_list_of_past_days_raises_no_alert() {
+        let scratch = Scratch::new("save-slot-no-days");
+        let path = staged_copy(&scratch, "board_day8");
+        let app = home_on_the_screen(&scratch, &path);
+        assert!(!told_of_unread_days(&app));
+    }
+
+    #[test]
+    fn a_month_whose_past_days_can_be_read_keeps_them_and_raises_no_alert() {
+        let scratch = Scratch::new("save-slot-read-days");
+        let path = scratch.0.join("save.ron");
+        let mut month = testkit::home_with(data(), setup(), installed());
+        testkit::start_day1(&mut month);
+        testkit::run_to_tick(&mut month, dusk_of(5));
+        assert_eq!(month.day_book().pages().len(), 5);
+        write_save_text(&path, &save_text(&month.save())).unwrap();
+
+        let app = home_on_the_screen(&scratch, &path);
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert_eq!(sim.day_book(), month.day_book());
+        assert!(!told_of_unread_days(&app));
+    }
+
+    /// Runs what opening a save does on the calling thread, where `logged_by` listens.
+    fn open_on_this_thread(app: &mut App) {
+        for schedule in [StateTransition.intern(), OnEnter(AppState::Home).intern()] {
+            app.edit_schedule(schedule, |schedule| {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            });
+        }
+    }
+
+    /// The log of a start on the save at `path` and of the first save after it.
+    fn log_of_a_start_and_a_save(scratch: &Scratch, path: &Path) -> String {
+        let args = ["--home", "--home-save", path.to_str().unwrap()];
+        logged_by(scratch, || {
+            let mut app = launch_app_with(scratch, &args, open_on_this_thread);
+            frames(&mut app, 2);
+            write_the_save(&mut app).unwrap();
+        })
+    }
+
+    #[test]
+    fn the_log_names_the_line_that_cannot_be_read_when_the_save_is_opened_and_when_it_is_kept() {
+        let scratch = Scratch::new("save-slot-unread-days-log");
+        let path = scratch.0.join("save.ron");
+        write_unread_days(&path);
+
+        let log = log_of_a_start_and_a_save(&scratch, &path);
+
+        let (path, kept) = (path.display(), scratch.0.join("save.bad.ron"));
+        let opened = format!("Home: {path}: {UNREAD_REASON}; the past days begin again today");
+        let kept = format!(
+            "Home: {path} was kept as {}: {UNREAD_REASON}",
+            kept.display()
+        );
+        let times = [&opened, &kept].map(|line| log.matches(line).count());
+        assert_eq!(times, [1, 1], "{log}");
+    }
+
+    #[test]
+    fn a_closed_month_with_unread_days_is_kept_once_when_the_next_month_is_saved() {
+        let scratch = Scratch::new("save-slot-closed-unread-days");
+        let (path, closed) = closed_staged_month(&scratch);
+        write_save_text(&path, &save_text(&with_unread_days(closed.save()))).unwrap();
+        let old = fs::read(&path).unwrap();
+
+        let mut app = home_on_the_screen(&scratch, &path);
+        assert!(!told_of_unread_days(&app));
+        write_the_save(&mut app).unwrap();
+
+        let finished = kept_months(&path);
+        assert_eq!(finished.len(), 1);
+        assert_eq!(fs::read(&finished[0].path).unwrap(), old);
+        assert!(!scratch.0.join("save.bad.ron").exists());
+        assert!(!read_save(&path).unwrap().state.ledger.closed);
+    }
+
+    #[test]
+    fn the_log_names_once_the_line_that_cannot_be_read_when_a_closed_month_is_kept() {
+        let scratch = Scratch::new("save-slot-closed-unread-days-log");
+        let (path, closed) = closed_staged_month(&scratch);
+        write_save_text(&path, &save_text(&with_unread_days(closed.save()))).unwrap();
+
+        let log = log_of_a_start_and_a_save(&scratch, &path);
+
+        let kept = kept_months(&path).remove(0).path;
+        let line = format!(
+            "Home: {} was kept as {}: {UNREAD_REASON}",
+            path.display(),
+            kept.display()
+        );
+        let times = [line.as_str(), UNREAD_REASON].map(|words| log.matches(words).count());
+        assert_eq!(times, [1, 1], "{log}");
+        assert!(!scratch.0.join("save.bad.ron").exists());
+    }
+
     /// The staged `free_use_d46` closed, and the save it is written to.
     fn closed_staged_month(scratch: &Scratch) -> (PathBuf, HomeSim) {
         let path = staged_copy(scratch, "free_use_d46");
@@ -351,20 +546,6 @@ mod tests {
         for _ in 0..count {
             app.update();
         }
-    }
-
-    fn is_on_the_screen(app: &mut App, words: &str) -> bool {
-        let world = app.world_mut();
-        let mut texts = world.query::<(Entity, &Text, &InheritedVisibility)>();
-        let shown = texts
-            .iter(world)
-            .filter(|(_, text, seen)| text.0 == words && seen.get());
-        let shown: Vec<Entity> = shown.map(|(text, ..)| text).collect();
-        let screen = Rect::from_corners(Vec2::ZERO, SCREEN.as_vec2());
-        shown.into_iter().any(|text| {
-            let words = rect_on_screen(app, text);
-            !words.is_empty() && screen.contains(words.min) && screen.contains(words.max)
-        })
     }
 
     /// Live Home started on the save at `path`, on a laid-out screen.

@@ -3434,7 +3434,7 @@ mod tests {
         });
         app.world_mut().write_message(Rebind {
             action: Action::Group9,
-            binding: Binding::Key(KeyCode::KeyN),
+            binding: Binding::Key(KeyCode::KeyJ),
         });
         app.update();
         let bindings = app.world().resource::<Bindings<Action>>();
@@ -3444,7 +3444,7 @@ mod tests {
         );
         assert_eq!(
             bindings.binding(Action::Group9),
-            Binding::Key(KeyCode::KeyN)
+            Binding::Key(KeyCode::KeyJ)
         );
 
         // The old defaults stop working after the settings remap.
@@ -3464,12 +3464,12 @@ mod tests {
         assert_eq!(selection(&app), &[FIRST, SECOND]);
 
         key(&mut app, KeyCode::AltLeft, ButtonState::Pressed);
-        tap(&mut app, KeyCode::KeyN);
+        tap(&mut app, KeyCode::KeyJ);
         key(&mut app, KeyCode::AltLeft, ButtonState::Released);
         start_drag(&mut app, window, Vec2::splat(30.0), Vec2::splat(60.0));
         release_left(&mut app);
         assert!(selection(&app).is_empty());
-        tap(&mut app, KeyCode::KeyN);
+        tap(&mut app, KeyCode::KeyJ);
         assert_eq!(selection(&app), &[FIRST, SECOND]);
         tap(&mut app, KeyCode::Digit1);
         assert_eq!(selection(&app), &[FIRST, SECOND]);
@@ -3777,12 +3777,12 @@ mod tests {
         let mut app = waiting_skeleton(&scratch);
         app.world_mut().write_message(Rebind {
             action: Action::HomeTriple,
-            binding: Binding::Key(KeyCode::KeyN),
+            binding: Binding::Key(KeyCode::KeyJ),
         });
         app.update();
         tap(&mut app, KeyCode::Equal);
         assert_eq!(speed(&app), HomeSpeed::Paused);
-        tap(&mut app, KeyCode::KeyN);
+        tap(&mut app, KeyCode::KeyJ);
         assert_eq!(speed(&app), HomeSpeed::Three);
     }
 

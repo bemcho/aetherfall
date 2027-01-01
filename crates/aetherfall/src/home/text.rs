@@ -462,6 +462,8 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("save.failed", &["error"]),
     ("save.not_kept", &["error"]),
     ("save.set_aside", &["bad"]),
+    ("save.past_days_unread", &[]),
+    ("save.finished_days_unread", &[]),
     ("save.no_next_month", &["error"]),
     ("weighing_not_finished.title", &[]),
     ("weighing_not_finished.button", &[]),
@@ -633,6 +635,118 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("summary_card.quit", &[]),
     ("tallis_speaker", &[]),
     ("tallis", &[]),
+    // The window "The Month".
+    ("month.title", &[]),
+    ("month.date", &["date", "days"]),
+    ("month.aim", &["n"]),
+    ("month.purse", &["n"]),
+    ("month.today", &[]),
+    ("month.key.bench", &[]),
+    ("month.key.battle", &[]),
+    ("month.key.event", &[]),
+    ("month.key.aether", &[]),
+    ("month.key.close", &[]),
+    ("month.just_begun", &[]),
+    ("month.written_from", &["d"]),
+    ("month.days", &["first", "last"]),
+    ("month.quiet_day", &[]),
+    ("month.quiet_days", &[]),
+    ("month.quiet_so_far", &[]),
+    ("month.aether", &["n"]),
+    ("month.parts", &["parts"]),
+    ("month.at_past", &["d", "n", "told"]),
+    ("month.at_today", &["n", "told"]),
+    ("month.at", &["d", "told"]),
+    ("month.not_written", &[]),
+    ("month.nothing_planned", &[]),
+    ("month.closes", &[]),
+    ("month.job.ready_use", &["use"]),
+    ("month.job.ask_question", &[]),
+    ("month.its_bench", &[]),
+    ("month.income_by_event", &["event", "aether"]),
+    ("month.work_begun", &["bench", "job"]),
+    ("month.work_resumed", &["bench", "job"]),
+    ("month.work_stopped", &["bench", "job"]),
+    ("month.work_done", &["bench", "job"]),
+    ("month.bench_away", &["bench", "d"]),
+    ("month.bench_back", &["bench"]),
+    ("month.trial_held", &["job"]),
+    ("month.trial_open", &["topic"]),
+    ("month.trial_closed", &["topic"]),
+    ("month.trial_unanswered", &["topic"]),
+    ("month.leads_drawn", &["names"]),
+    ("month.lead_picked", &["name"]),
+    ("month.lead_unanswered", &["name"]),
+    ("month.shelf_placed", &["plot"]),
+    ("month.shelf_built", &["plot"]),
+    ("month.tender_filed", &["faction", "area"]),
+    ("month.tender_by_keepers", &["area", "faction"]),
+    ("month.went_to_weighing", &[]),
+    ("month.weighed", &["result"]),
+    ("month.say", &["discovery", "area"]),
+    ("month.say_unheld", &["discovery", "area"]),
+    ("month.quiet_say", &["area", "discovery"]),
+    ("month.use_built", &["use"]),
+    ("month.mark_set", &["mark"]),
+    ("month.lamp_out", &[]),
+    ("month.event_answered", &["choice"]),
+    ("month.closed", &[]),
+    ("month.trust", &["faction"]),
+    ("month.part.income", &[]),
+    ("month.part.question", &[]),
+    ("month.part.nets", &[]),
+    ("month.part.trip", &["bench"]),
+    ("month.part.shelf", &[]),
+    ("month.part.weighing", &[]),
+    ("month.part.quiet_say", &[]),
+    ("month.part.other", &[]),
+    ("month.part.event.proof-hall-failure", &[]),
+    ("month.part.event.fever-on-a-terrace", &[]),
+    ("month.part.event.mist-net-tear", &[]),
+    ("month.part.event.cutter-race", &[]),
+    ("month.part.event.cracked-arcade", &[]),
+    ("month.part.event.the-long-night", &[]),
+    // The hint line.
+    ("next.label", &[]),
+    ("next.work", &["bench", "job", "price"]),
+    ("next.work_again", &["bench", "job", "price"]),
+    ("next.ask", &["bench", "tag", "price"]),
+    ("next.ask_again", &["bench", "tag", "price"]),
+    ("next.ready_use", &["use"]),
+    ("next.ask_about", &["tag"]),
+    ("next.build", &["use", "price"]),
+    ("next.shelf", &["plot", "price"]),
+    ("next.or", &["order"]),
+    ("next.or_late", &["bench", "job", "price"]),
+    ("next.price", &["aether"]),
+    ("next.free", &[]),
+    ("next.time_until", &["d"]),
+    ("next.time", &[]),
+    ("next.begin_month", &[]),
+    ("next.why.month_closed", &[]),
+    ("next.why.new_finding", &[]),
+    ("next.why.question_aim", &[]),
+    ("next.why.nets_pay", &["aether"]),
+    ("next.why.short_aim", &["aim", "lacks", "gains"]),
+    ("next.why.clock_waits", &[]),
+    ("next.why.settled_on", &["d"]),
+    ("next.why.settled_by_going", &[]),
+    ("next.why.nothing_open", &[]),
+    ("next.warn.purse_aim", &["n"]),
+    ("next.warn.harm", &["aim", "to", "from"]),
+    ("next.question", &[]),
+    ("next.card.start_card", &[]),
+    ("next.card.tender", &[]),
+    ("next.card.call", &[]),
+    ("next.card.await_result", &[]),
+    ("next.card.say", &[]),
+    ("next.card.event", &["event"]),
+    ("next.card.leads", &[]),
+    ("next.card.echo", &[]),
+    ("next.card.free_use", &[]),
+    ("next.card.close", &[]),
+    ("next.card.quiet_say", &["topic"]),
+    ("next.card.trial", &["topic"]),
 ];
 const HUD_LISTS: &[(&str, usize)] = &[
     ("starting_discoveries", 12),
@@ -772,7 +886,7 @@ impl HomeText {
     }
 
     /// The line of `key`, for a key that the catalog need not have.
-    fn optional_line(&self, key: &str) -> Option<&str> {
+    pub(super) fn optional_line(&self, key: &str) -> Option<&str> {
         self.entries.get(key).map(|entry| entry.text.as_str())
     }
 
@@ -877,7 +991,7 @@ pub fn peg_label(marks: &[PegMark], t: &HomeText, data: &HomeData) -> String {
     }
 }
 
-fn event_words(mark: PegMark, t: &HomeText, data: &HomeData) -> Option<String> {
+pub(super) fn event_words(mark: PegMark, t: &HomeText, data: &HomeData) -> Option<String> {
     let plain = |key: &str| t.line(key).to_owned();
     let words = match mark {
         PegMark::QuietSay => plain("pegs.quiet_say"),
@@ -956,7 +1070,7 @@ pub fn no_cause_line(t: &HomeText) -> String {
     t.line("no_change").to_owned()
 }
 
-fn cause_words(cause: &Cause, t: &HomeText, data: &HomeData) -> String {
+pub(super) fn cause_words(cause: &Cause, t: &HomeText, data: &HomeData) -> String {
     match cause {
         Cause::Shelf { .. } => t.line("cause.shelf").to_owned(),
         Cause::Use { use_id, from } => use_words(use_id, *from, t, data),
@@ -1004,7 +1118,7 @@ fn pattern_name<'a>(id: &str, data: &'a HomeData) -> &'a str {
 }
 
 /// "<event title>: <detail>", the detail being a choice label or "over".
-fn event_cause_words(id: &str, detail: &str, t: &HomeText) -> String {
+pub(super) fn event_cause_words(id: &str, detail: &str, t: &HomeText) -> String {
     format!("{}: {detail}", event_title(id, t))
 }
 
@@ -1018,12 +1132,12 @@ pub fn event_body<'a>(id: &str, t: &'a HomeText) -> &'a str {
     t.line(&format!("events.{id}.text"))
 }
 
-fn choice_words<'a>(event: &str, choice: &str, t: &'a HomeText) -> &'a str {
+pub(super) fn choice_words<'a>(event: &str, choice: &str, t: &'a HomeText) -> &'a str {
     t.line(&format!("events.{event}.{choice}"))
 }
 
 /// A choice's label where its pick is not known: a cause names the choice, not the Bench or job.
-fn unpicked_label(event: &str, choice: &str, t: &HomeText) -> String {
+pub(super) fn unpicked_label(event: &str, choice: &str, t: &HomeText) -> String {
     choice_words(event, choice, t)
         .replace("{bench}", t.line("events.a_bench"))
         .replace("{job}", t.line("events.a_job"))
@@ -5472,6 +5586,10 @@ mod tests {
         assert_eq!(
             set_aside_line(Path::new("/d/save.bad.ron"), &text),
             "Your save could not be read and was kept as /d/save.bad.ron. A new Month has begun."
+        );
+        assert_eq!(
+            text.line("save.past_days_unread"),
+            "The list of past days could not be read. It begins again today."
         );
         for key in [
             "save.failed",
