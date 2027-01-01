@@ -9,13 +9,7 @@ fn empty() -> World {
     world
 }
 
-pub(in super::super) fn pair(
-    world: &mut World,
-    id: u16,
-    sill: Vec3,
-    yaw: f32,
-    scale: f32,
-) -> Vec<Entity> {
+fn pair(world: &mut World, id: u16, sill: Vec3, yaw: f32, scale: f32) -> Vec<Entity> {
     let mut panels = vec![];
     let turn = Quat::from_rotation_y(yaw);
     for (side, sign) in [("left", -1.), ("right", 1.)] {
@@ -37,10 +31,6 @@ pub(in super::super) fn pair(
         }
     }
     panels
-}
-
-pub(in super::super) fn install_into(world: &mut World) {
-    world.run_system_once(install).unwrap();
 }
 
 pub(in super::super) fn advance(world: &mut World, seconds: f32) {

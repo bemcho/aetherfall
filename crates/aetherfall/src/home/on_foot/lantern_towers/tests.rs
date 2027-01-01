@@ -1,14 +1,18 @@
-//! The towers as the walk meets them. `the_player_goes_up_and_down_the_real_tower` needs the city's own
-//! files: a folder with `modules/detail` in `AETHERFALL_CITY_DIR`.
+//! The towers as the walk meets them. `the_player_goes_up_and_down_the_real_towers` needs the city's own
+//! door leaves (`AETHERFALL_CITY_DIR`) and walk cells (`AETHERFALL_WALK_CELLS`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bevy::{camera::visibility::RenderLayers, ecs::system::RunSystemOnce};
-use gt_collision::SolidMesh;
+use bevy::{
+    camera::visibility::RenderLayers,
+    ecs::system::RunSystemOnce,
+    tasks::{AsyncComputeTaskPool, TaskPool, block_on},
+};
 
 use super::{
     super::{
         city_doors,
+        ground::{CityPins, Ground},
         walker::{ANY_VELOCITY, Steering, yaw_of},
     },
     *,
@@ -18,7 +22,10 @@ use crate::home::{layout::builtin_table, text::HomeText};
 const WEST: usize = 0;
 
 fn world() -> World {
-    let mut world = World::new();
+    furnished(World::new())
+}
+
+fn furnished(mut world: World) -> World {
     world.insert_resource(HomeLook {
         table: builtin_table(),
         text: HomeText::builtin().expect("Home's words"),
@@ -195,70 +202,10 @@ fn advance(world: &mut World, time: Duration) {
     world.resource_mut::<Time<Virtual>>().advance_by(time);
 }
 
-/// What stops a body in the city's own file of a tower with the ground about it, both doors left out.
-fn real_stone(tower: usize, root_m: f32) -> SolidMesh {
-    let city = std::env::var_os("AETHERFALL_CITY_DIR").expect("a city with the stairs");
-    let file = ["rc-50-west-stair-lantern", "rc-58-east-stair-lantern"][tower];
-    let path = std::path::Path::new(&city).join(format!("modules/detail/{file}.glb"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let model = bevy::gltf::gltf::Gltf::from_slice_without_validation(&bytes).unwrap();
-    let mut faces: Vec<[Vec3; 3]> = Vec::new();
-    let (mut middle, mut sill) = (None, None);
-    for node in model.nodes() {
-        let part = Part::named(node.name().unwrap());
-        if matches!(
-            part.map(|part| part.piece),
-            Some(Piece::TerraceDoor(_) | Piece::Lamp(_))
-        ) {
-            continue;
-        }
-        let solid = node.mesh().unwrap().primitives().filter(|surface| {
-            let name = surface.material().name().unwrap().to_lowercase();
-            !["water", "glass", "moss"]
-                .iter()
-                .any(|soft| name.contains(soft))
-        });
-        let of_the_node: Vec<_> = solid
-            .flat_map(|surface| triangles(&surface, model.blob.as_deref().unwrap()))
-            .collect();
-        let corners = || of_the_node.iter().flatten().copied();
-        let (low, high) = (
-            corners().fold(Vec3::INFINITY, Vec3::min),
-            corners().fold(Vec3::NEG_INFINITY, Vec3::max),
-        );
-        match part.map(|part| part.piece) {
-            Some(Piece::Column { ring: 5 }) => middle = Some(low.midpoint(high)),
-            Some(Piece::Foot) => sill = Some(high.y),
-            _ => {}
-        }
-        faces.extend(of_the_node);
-    }
-    let axis = middle
-        .expect("a column")
-        .with_y(sill.expect("a floor at the foot"));
-    let to_the_city = in_the_world(tower, root_m, Vec3::ZERO) - axis;
-    for corner in faces.iter_mut().flatten() {
-        *corner += to_the_city;
-    }
-    SolidMesh::new(&faces).expect("a tower is solid")
-}
-
-fn triangles(surface: &bevy::gltf::gltf::Primitive, blob: &[u8]) -> Vec<[Vec3; 3]> {
-    let reader = surface.reader(|_| Some(blob));
-    let places: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
-    let corners: Vec<Vec3> = reader
-        .read_indices()
-        .unwrap()
-        .into_u32()
-        .map(|corner| places[corner as usize])
-        .collect();
-    corners.as_chunks::<3>().0.to_vec()
-}
-
 /// A walk with the keys of a player who looks where they go.
 struct Climb {
     world: World,
-    stone: SolidMesh,
+    ground: Ground,
     tower: usize,
 }
 
@@ -266,15 +213,12 @@ impl Climb {
     const HZ: f32 = 60.;
 
     fn before_the_door(tower: usize) -> Self {
-        let mut world = world();
+        let root_m = builtin_table().root_height_m();
+        let mut world = furnished(city_doors::tests::installed("detail", root_m));
         world.resource_mut::<LanternTowers>().0[tower].is_there = true;
-        let root_m = root_m(&world);
-        let stone = real_stone(tower, root_m);
-        let sill = in_the_world(tower, root_m, Vec3::new(0., 0.01, 1.6));
-        city_doors::tests::pair(&mut world, FOOT_DOORS[tower], sill, 0., 0.74);
-        city_doors::tests::install_into(&mut world);
         let before = in_the_world(tower, root_m, Vec3::new(0., 0., 2.6));
-        let (height, _) = stone
+        let ground = held_at(before, root_m);
+        let (height, _) = ground
             .floor(before, 1.5, 1.5)
             .expect("a floor before the door");
         world.insert_resource(OnFoot {
@@ -283,7 +227,7 @@ impl Climb {
         });
         Self {
             world,
-            stone,
+            ground,
             tower,
         }
     }
@@ -297,11 +241,12 @@ impl Climb {
         city_doors::tests::advance(&mut self.world, 1. / Self::HZ);
         self.world.run_system_once(open_the_terrace_doors).unwrap();
         self.world.run_system_once(cut_open_for_the_player).unwrap();
-        let stone = &self.stone;
+        let ground = &mut self.ground;
         self.world
             .resource_scope(|world, mut solids: Mut<MovingSolids>| {
                 let mut walk = world.resource_mut::<OnFoot>();
-                let solid = solids.around(walk.feet(), stone);
+                ground.hold_around(walk.feet(), way);
+                let solid = solids.around(walk.feet(), &*ground);
                 walk.go_along(&solid);
                 let (rules, yaw) = (walk.rules, yaw_of(way));
                 let keys = Steering {
@@ -333,10 +278,24 @@ impl Climb {
     }
 }
 
+/// The city's own walk cells, once those around this place are read.
+fn held_at(place: Vec3, root_m: f32) -> Ground {
+    let cells = std::env::var_os("AETHERFALL_WALK_CELLS").expect("the cells of a city with stairs");
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let mut ground = block_on(Ground::open(cells.into(), CityPins::installed(), root_m)).unwrap();
+    let begun = Instant::now();
+    while !ground.is_held_at(&[place, place - Vec3::Z * 3. * UNITS_PER_M]) {
+        assert!(begun.elapsed().as_secs() < 30, "the cells do not come");
+        ground.hold_around(place, Vec2::NEG_Y);
+        std::thread::yield_now();
+    }
+    ground
+}
+
 /// Fails if the city's house doors do not take the foot door in, if something stands on the stair, or
 /// if either door does not let the player through.
 #[test]
-#[ignore = "needs a city with the towers' stairs in AETHERFALL_CITY_DIR"]
+#[ignore = "needs a city with the towers' stairs in AETHERFALL_CITY_DIR and AETHERFALL_WALK_CELLS"]
 fn the_player_goes_up_and_down_the_real_towers() {
     const ON_THE_STAIR_M: f32 = 0.65;
     for tower in [0, 1] {
