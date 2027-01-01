@@ -41,6 +41,8 @@ const OVER_A_STOREY_M: f32 = 0.1;
 const WAY_IN: Vec2 = Vec2::new(0., 1.3);
 /// From here to the south its side walls and its lintel are about the player, and no eye has them behind it.
 const WAY_IN_FROM_M: f32 = 0.8;
+/// From this ring up the round wall goes on over the foot door, on the lintel of its passage.
+const OVER_THE_FOOT_DOOR_RING: u8 = 6;
 /// Over which step each lamp hangs, and how high its flame is over that step.
 const LAMP_STEPS: [u8; 3] = [1, 20, 41];
 const FLAME_OVER_STEP_M: f32 = 2.575;
@@ -321,8 +323,16 @@ impl Sight {
     }
 
     fn shows_the_wall(&self, strip: u8, ring: u8) -> bool {
+        let is_over_the_foot_door = ring >= OVER_THE_FOOT_DOOR_RING && matches!(strip, 11 | 0 | 1);
+        // The strip right over the door has only the passage under it and goes with it.
+        let stands_at = if strip == 0 {
+            WAY_IN
+        } else {
+            place(f32::from(strip) * STRIP_TURN, WALL_M)
+        };
         self.is_low(f32::from(ring) * RING_M, HEAD_M)
-            && !self.is_before_the_player(place(f32::from(strip) * STRIP_TURN, WALL_M))
+            && !(is_over_the_foot_door && self.is_in_the_way_in())
+            && !self.is_before_the_player(stands_at)
     }
 
     fn is_low(&self, low_edge_m: f32, over_feet_m: f32) -> bool {
