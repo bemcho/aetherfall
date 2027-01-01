@@ -90,7 +90,7 @@ pub(in super::super) fn installed(tier: &str, root: f32) -> World {
 }
 
 #[test]
-#[ignore = "needs R27's paired leaves in both installed city models"]
+#[ignore = "needs the paired leaves in both installed city models"]
 fn every_installed_house_opens_all_three_levels_and_its_passage() {
     for tier in ["detail", "distance"] {
         let mut world = installed(tier, 0.);
