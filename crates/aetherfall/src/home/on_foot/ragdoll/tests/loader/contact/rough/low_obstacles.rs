@@ -814,7 +814,9 @@ fn who_hangs_before_the_cell_past_the_landing_is_read_gets_over_once_it_is() {
     let (rules, yaw) = (city.rules, walker.facing);
     let mut ground = installed_ground();
     hold(&mut ground, walker.feet);
-    ground.let_go_of_the_stone_at(walker.feet.with_x(east + PAST_THE_LANDING));
+    // Of the same cell, but south of the box where the rooms answer.
+    let past_the_landing = Vec3::new(east + PAST_THE_LANDING, walker.feet.y, RAIL_ENDS[1]);
+    ground.let_go_of_the_stone_at(past_the_landing);
     let mut stone = Stone::City(ground);
     let hangs =
         |walker: &Walker| matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
