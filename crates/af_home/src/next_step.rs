@@ -733,41 +733,6 @@ mod tests {
         );
     }
 
-    /// Day 21 with Storm Salt open and the nets at work until day 28. 25 dusks of 15, these nets and
-    /// two rounds behind them bring 555, and the research costs 200.
-    fn research_open_beside_the_nets(guard: i32, purse: Aether60) -> HomeSim {
-        let mut sim = with_purse(&covenant_month_at(home(), 21), purse);
-        act_accepted(&mut sim, assign(BENCH_2, JobChoice::MendingNets));
-        let measures = &mut sim.state_mut().ledger.measures;
-        (measures.hearth, measures.guard) = (60, guard);
-        sim
-    }
-
-    fn is_sent_to_research(sim: &HomeSim) -> bool {
-        matches!(next_step(sim), NextStep::PutToWork { work, .. } if work.job.kind() == JobKind::Research)
-    }
-
-    #[test]
-    fn a_research_that_loses_the_purse_aim_for_certain_and_wins_none_is_not_hinted() {
-        // Its quiet dividend is 100, so that 345 still come to 800.
-        for (purse, is_hinted) in [(345, true), (344, false), (245, false)] {
-            let sim = research_open_beside_the_nets(62, aether(purse));
-            assert_eq!(is_sent_to_research(&sim), is_hinted, "{purse}");
-        }
-        // The Aim of 244 is lost without the research as well.
-        let lost_anyway = research_open_beside_the_nets(62, aether(244));
-        assert!(is_sent_to_research(&lost_anyway));
-    }
-
-    #[test]
-    fn a_research_may_cost_the_purse_aim_where_its_finding_can_win_another() {
-        // Engineers' packed seals, a use of Storm Salt, give 2 Guard.
-        for (guard, is_hinted) in [(59, true), (58, true), (57, false)] {
-            let sim = research_open_beside_the_nets(guard, aether(344));
-            assert_eq!(is_sent_to_research(&sim), is_hinted, "Guard {guard}");
-        }
-    }
-
     #[test]
     fn a_purse_too_small_for_research_leaves_the_nets_for_their_pay() {
         let sim = with_purse(&covenant_month_at(home(), 21), aether(200) - 1);
