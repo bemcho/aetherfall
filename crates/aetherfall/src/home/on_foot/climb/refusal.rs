@@ -111,7 +111,7 @@ pub(in super::super) enum Refusal {
         gap_m: f32,
         height_m: f32,
     },
-    NotFacingIt {
+    NotTowardsIt {
         dot: f32,
     },
     NoRoomToRise,

@@ -26,6 +26,8 @@ const TURN_RATE: f32 = 2. * TAU;
 const LYING_TURN_RATE: f32 = PI;
 /// Less than this share of a way is what rounding leaves of it.
 const NOISE: f32 = 0.01;
+/// Whoever goes no faster than this, in real metres a second, stands.
+const STANDS_M_S: f32 = 0.5;
 /// In a roll it is turned round before the tumble shows.
 const ROLL_TURN_RATE: f32 = PI / MELT_S;
 /// Crouches beside the key that the player chose for it.
@@ -324,6 +326,7 @@ impl Walker {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         {
             self.balance.forward_held = steering.forward > 0.;
+            self.balance.heading = heading(steering, view_yaw);
             let catching = matches!(self.posture, Posture::InTheAir(jump) if jump.may_grab)
                 || matches!(self.posture, Posture::Climbing(climb) if climb.hanging());
             let auto_pull =
@@ -398,13 +401,9 @@ impl Walker {
         if (steering.jumps || continuing) && self.posture == Posture::Standing {
             if self.has_climb && steering.rolls.is_none() {
                 let direction = heading(steering, view_yaw);
-                let forward = if direction == Vec2::ZERO {
-                    self.velocity_m_s
-                        .try_normalize()
-                        .unwrap_or_else(|| direction_of(self.facing))
-                } else {
-                    direction
-                };
+                let forward = self
+                    .wanted_way(direction)
+                    .unwrap_or_else(|| direction_of(self.facing));
                 let over =
                     Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules);
                 // Only a fresh press may look any further than that.
@@ -446,6 +445,15 @@ impl Walker {
         {
             self.posture = Posture::Rolling(Roll::new(direction, self.facing));
         }
+    }
+
+    /// Where the player wants to go: as the keys lead, or without one as the walker goes. Nothing
+    /// for somebody who stands.
+    pub(super) fn wanted_way(&self, heading: Vec2) -> Option<Vec2> {
+        if heading != Vec2::ZERO {
+            return Some(heading);
+        }
+        (self.velocity_m_s.length() > STANDS_M_S).then(|| self.velocity_m_s.normalize())
     }
 
     /// Down at once, to lie only where the whole length fits. Up again as far as there is room.

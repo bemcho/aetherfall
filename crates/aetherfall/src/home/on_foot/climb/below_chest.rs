@@ -2,7 +2,7 @@
 //! clip of the ordinary climb has no hold, the hands take the lip from where
 //! the walker stands, or from the jump, and the same pull carries the body on
 //! without a hang in between.
-use super::super::walker::{Walker, direction_of};
+use super::super::walker::Walker;
 use super::{
     grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S},
     holds::nearest_face,
@@ -10,12 +10,17 @@ use super::{
 };
 use gt_collision::Stepped;
 
-/// A lip beside the walker is not what they jump at: about 60 degrees.
+/// A lip farther aside than this from the wanted way, about 60 degrees, is not what the player
+/// wants to cross.
 const TOWARDS_IT: f32 = 0.5;
 
-fn is_before(facing: Vec2, forward: Vec3) -> bool {
-    let dot = forward.xz().dot(facing);
-    require(dot >= TOWARDS_IT, || Refusal::NotFacingIt { dot })
+/// Whether the player wants to cross the face across `forward`. Who pushed against a rail has
+/// turned along it, so the facing says nothing: somebody who stands wants any face in reach.
+fn is_wanted(wanted_way: Option<Vec2>, forward: Vec3) -> bool {
+    wanted_way.is_none_or(|way| {
+        let dot = forward.xz().dot(way);
+        require(dot >= TOWARDS_IT, || Refusal::NotTowardsIt { dot })
+    })
 }
 
 /// How high the chest is of somebody who stands on `ground`.
@@ -127,25 +132,30 @@ impl Climb {
         over.can_go_over(solid, rules).then_some(over)
     }
 
-    /// What a jump may do with the lip it met. A high one is held. A low one
-    /// before the walker is gone over at once, and one beside them is let be.
-    pub(super) fn held_or_gone_over(self, facing: Vec2, rules: &WalkRules) -> Option<Self> {
+    /// What a jump may do with the lip it met. A high one is held. A low one is
+    /// gone over at once where the player wants to cross it, and else let be.
+    pub(super) fn held_or_gone_over(
+        self,
+        wanted_way: Option<Vec2>,
+        rules: &WalkRules,
+    ) -> Option<Self> {
         if self.held_lip()?.y >= chest_y(self.from, rules) {
             return Some(self);
         }
-        is_before(facing, self.forward).then(|| self.without_a_hang(PullsFrom::Jump, CATCH_S))
+        is_wanted(wanted_way, self.forward).then(|| self.without_a_hang(PullsFrom::Jump, CATCH_S))
     }
 
     /// Whether the hands of a jump from `ground` look for a lip on the face across
-    /// `forward`. Beside the walker only where one of them can hold from the chest up.
+    /// `forward`. Beside the wanted way only where one of them can hold from the chest up.
     pub(super) fn is_for_the_jump(
         w: &Walker,
+        wanted_way: Option<Vec2>,
         ground: Vec3,
         stone: &Stone,
         forward: Vec3,
         rules: &WalkRules,
     ) -> bool {
-        is_before(direction_of(w.facing), forward)
+        is_wanted(wanted_way, forward)
             || Self::a_hand_holds_above(chest_y(ground, rules), w, stone, forward, rules)
     }
 
