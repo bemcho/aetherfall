@@ -20,7 +20,7 @@ use bevy::{
         },
     },
     prelude::*,
-    text::{Justify, LetterSpacing, LineBreak, LineHeight, TextLayout},
+    text::{ComputedTextBlock, Justify, LetterSpacing, LineBreak, LineHeight, TextLayout},
     transform::TransformSystems,
     ui::{
         ComputedUiRenderTargetInfo, InteractionDisabled, Pressed, UiScale, UiSystems,
@@ -38,7 +38,7 @@ use crate::{
         ButtonLook, ButtonState, CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX,
         CARD_INSET_PX, CARD_TITLE_PX, CONTROL_LABEL_PADDING, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX,
         Elevation, MOTION_QUICK, PRESS_SINK_PX, RADIUS_BUTTON_PX, SECTION_SPACING_PX,
-        SECTION_TEXT_PX, UiFont, UiTheme,
+        SECTION_TEXT_PX, SURFACE_BORDER_PX, UiFont, UiTheme,
     },
 };
 
@@ -458,6 +458,39 @@ pub(crate) fn alert_button<M: Component>(theme: &UiTheme, text: &str, marker: M)
     raised_button(marker, ButtonLook::Brass, face, words)
 }
 
+/// The faces and words of the alert buttons, to size one that has no layout yet.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct AlertFaces<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    faces: Query<'w, 's, &'static Node, (With<LiftVisual>, Without<DragBounds>)>,
+    words: Query<
+        'w,
+        's,
+        (
+            &'static ComputedTextBlock,
+            &'static ComputedUiRenderTargetInfo,
+        ),
+        With<AlertLabel>,
+    >,
+}
+
+impl AlertFaces<'_, '_> {
+    /// The size that the layout will give `button` with its words on one line. It is right between
+    /// `UiSystems::Content`, which measures the words, and the layout.
+    pub(crate) fn size_on_one_line(&self, button: Entity) -> Option<Vec2> {
+        let inner = |entity| self.children.get(entity).ok()?.first().copied();
+        let face = inner(button)?;
+        let (words, screen) = self.words.get(inner(face)?).ok()?;
+        let Val::Px(side) = self.faces.get(face).ok()?.padding.left else {
+            return None;
+        };
+        let words = words.buffer();
+        let words = Vec2::new(words.full_width(), words.height()).ceil() / screen.scale_factor();
+        let frame = Vec2::new(side + SURFACE_BORDER_PX, SURFACE_BORDER_PX) * 2.;
+        Some((words + frame).max(Vec2::splat(ACTION_HEIGHT_PX)))
+    }
+}
+
 /// Leave room for two lines inside a 44 px hit when the HUD only fits one narrow column.
 pub(crate) fn fit_alert_labels(
     bars: Query<&DragBounds>,
@@ -465,6 +498,9 @@ pub(crate) fn fit_alert_labels(
     mut faces: Query<&mut Node, With<LiftVisual>>,
 ) {
     let Ok(bounds) = bars.single() else { return };
+    if bounds.0.is_empty() {
+        return;
+    }
     const COMPACT_ALERT_WIDTH_PX: f32 = 300.;
     let (size, padding) = if bounds.0.width() < COMPACT_ALERT_WIDTH_PX {
         (SMALL_TEXT_PX, UiRect::horizontal(px(ACTION_GAP_PX / 2.)))

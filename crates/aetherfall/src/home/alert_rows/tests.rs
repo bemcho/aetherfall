@@ -3,7 +3,7 @@
 use af_home::time::dusk_of;
 use bevy::{
     input::{ButtonState, mouse::MouseScrollUnit},
-    ui::UiScale,
+    ui::{CalculatedClip, UiScale},
     ui_widgets::ScrollAreaPlugin,
 };
 
@@ -402,31 +402,45 @@ fn rows_px(rows: f32) -> f32 {
 #[test]
 fn a_room_for_one_row_and_a_half_gets_one_row_and_the_count_beside_it() {
     let room = Vec2::new(926., 99.);
-    let fit = BarFit::in_room(&notices_of(&[296., 213., 206., 235.]), room);
-    assert_eq!((fit.shown, fit.more), (3, MoreWords::Beside));
+    let fit = BarFit::in_room(&notices_of(&[296., 213., 206., 235.]), room, 0);
+    assert_eq!((fit.left_out, fit.more), (1, MoreWords::Beside));
     assert_eq!(fit.rows.y, rows_px(1.));
 }
 
 #[test]
 fn a_narrow_room_says_the_count_below_and_does_not_squeeze_the_notices() {
     let room = Vec2::new(220., 180.);
-    let fit = BarFit::in_room(&notices_of(&[190., 170., 180., 150.]), room);
-    assert_eq!((fit.shown, fit.more), (2, MoreWords::Below));
+    let fit = BarFit::in_room(&notices_of(&[190., 170., 180., 150.]), room, 0);
+    assert_eq!((fit.left_out, fit.more), (2, MoreWords::Below));
     assert_eq!(fit.rows, Vec2::new(220. - BAR_FRAME_PX, rows_px(2.)));
 }
 
 #[test]
 fn a_narrow_and_low_room_keeps_its_one_row_and_leaves_the_count_to_the_corner() {
     let room = Vec2::new(220., 90.);
-    let fit = BarFit::in_room(&notices_of(&[190., 170., 180.]), room);
-    assert_eq!((fit.shown, fit.more), (1, MoreWords::Nowhere));
+    let fit = BarFit::in_room(&notices_of(&[190., 170., 180.]), room, 0);
+    assert_eq!((fit.left_out, fit.more), (2, MoreWords::Nowhere));
     assert_eq!(fit.rows.y, rows_px(1.));
 }
 
 #[test]
 fn a_room_for_every_notice_says_no_count() {
     let room = Vec2::new(1000., 400.);
-    let fit = BarFit::in_room(&notices_of(&[500., 500., 500.]), room);
-    assert_eq!((fit.shown, fit.more), (3, MoreWords::Nowhere));
+    let fit = BarFit::in_room(&notices_of(&[500., 500., 500.]), room, 0);
+    assert_eq!((fit.left_out, fit.more), (0, MoreWords::Nowhere));
     assert_eq!(fit.rows.y, rows_px(3.));
+}
+
+/// A notice of three lines stands between two of one line.
+#[test]
+fn rows_of_different_heights_stay_whole_on_every_page() {
+    let mut notices = notices_of(&[190., 190., 190.]);
+    notices[1].y = 62.;
+    let room = Vec2::new(300., BAR_FRAME_PX + 62.);
+    let pages = [(0, 44., 0.), (1, 62., 52.), (2, 44., 122.), (9, 44., 122.)];
+    for (first_row, height, turned_px) in pages {
+        let fit = BarFit::in_room(&notices, room, first_row);
+        assert_eq!((fit.rows.y, fit.turned_px), (height, turned_px));
+        assert_eq!((fit.left_out, fit.last_start), (2, 2));
+    }
 }

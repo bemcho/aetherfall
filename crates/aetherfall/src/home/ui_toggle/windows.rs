@@ -769,7 +769,7 @@ mod tests {
     use af_cards::testkit::test_pack;
     use af_home::{ids::BenchId, sim::HomeSim, testkit::home, time::dusk_of};
     use af_news::date::day_of;
-    use bevy::{picking::hover::HoverMap, ui_widgets::ButtonPlugin};
+    use bevy::{input::mouse::MouseScrollUnit, picking::hover::HoverMap, ui_widgets::ButtonPlugin};
 
     use super::{
         fixtures::{
@@ -811,7 +811,7 @@ mod tests {
             ui_fixtures::{
                 EDGE_TOLERANCE_PX, SCREEN, add_ui_layout, drag, header_of, load_theme_fonts,
                 open_the_screen, point_at, press_at, rect_on_screen, release, resize_view,
-                window_named,
+                wheel_at, window_named,
             },
         },
     };
@@ -1748,7 +1748,7 @@ mod tests {
         }
     }
 
-    fn check_alert_scroll(app: &mut App) {
+    fn check_alert_scroll(app: &mut App, screen: Entity) {
         let bar = window_named(app, UNTITLED_BAR);
         let frame = rect_on_screen(app, bar);
         let rows = single_part::<NoticeRows>(app);
@@ -1769,15 +1769,18 @@ mod tests {
             assert!(rect.min.x - frame.min.x >= ACTION_GAP_PX);
             assert!(frame.max.x - rect.max.x >= ACTION_GAP_PX);
         }
-        app.world_mut().get_mut::<ScrollPosition>(rows).unwrap().y = 10000.;
-        settle(app);
+        let wheel = |app: &mut App, lines| {
+            wheel_at(app, screen, frame.center(), MouseScrollUnit::Line, lines);
+            settle(app);
+        };
+        wheel(app, -10.);
         let end = rect_on_screen(app, last);
         assert!(
             frame.contains(end.min) && frame.contains(end.max),
             "{frame:?} {end:?}"
         );
         assert!(frame.max.y - end.max.y >= ACTION_GAP_PX);
-        app.world_mut().get_mut::<ScrollPosition>(rows).unwrap().y = 0.;
+        wheel(app, 10.);
     }
 
     #[test]
@@ -1791,7 +1794,7 @@ mod tests {
                 resize_view(&mut app, screen, size, 1.);
                 settle(&mut app);
                 check_alert_neighbours(&mut app, size, link, readout, count);
-                check_alert_scroll(&mut app);
+                check_alert_scroll(&mut app, screen);
             }
             if count > 0 {
                 let tray = the_tray(&mut app);

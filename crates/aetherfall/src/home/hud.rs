@@ -18,7 +18,7 @@ use af_home::{
 use bevy::{
     picking::events::PointerClick,
     prelude::*,
-    text::LineBreak,
+    text::{LineBreak, detect_text_needs_rerender},
     ui::{ComputedUiRenderTargetInfo, UiSystems},
     ui_widgets::{Activate, Button},
 };
@@ -26,7 +26,7 @@ use gt_hud::Notice;
 
 use super::{
     HomeLook, HomeScene,
-    alert_rows::{BarFit, BarPlace, Notices, notice_sizes},
+    alert_rows::{BarFit, BarPlace, Notices, WheelTravel},
     driver::{HomeEventMsg, HomeGame, HomeSystems, replaying},
     hud_alerts,
     hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
@@ -529,10 +529,11 @@ pub(crate) fn add_hud(app: &mut App) {
                     .after(reserve_edges)
                     .after(UiSystems::Content)
                     .before(widgets::keep_moved_windows_in_place),
+                widgets::fit_alert_labels.before(detect_text_needs_rerender),
+                // A new notice has no size before its words are measured.
                 fit_alerts
-                    .after(UiSystems::Propagate)
+                    .after(UiSystems::Content)
                     .before(widgets::keep_moved_windows_in_place),
-                widgets::fit_alert_labels.after(fit_alerts),
                 place_stack_below_board.after(reserve_edges),
             )
                 .before(UiSystems::Layout)
@@ -1845,11 +1846,12 @@ pub(super) fn fit_alerts(
     mut bars: Query<(
         &ComputedUiRenderTargetInfo,
         &mut widgets::DragBounds,
+        &WheelTravel,
         &mut BarFit,
         &mut Node,
     )>,
 ) {
-    let Ok((target, mut bounds, mut fit, mut bar)) = bars.single_mut() else {
+    let Ok((target, mut bounds, travel, mut fit, mut bar)) = bars.single_mut() else {
         return;
     };
     let view = target.logical_size();
@@ -1884,7 +1886,7 @@ pub(super) fn fit_alerts(
         return;
     };
     bounds.0 = space;
-    let place = BarPlace::in_space(&notice_sizes(&notices), space, view.x / 2.);
+    let place = BarPlace::in_space(&notices.sizes(), space, view.x / 2., travel.first_row());
     fit.set_if_neq(place.fit);
     let mut fitted = Node {
         display: Display::Flex,

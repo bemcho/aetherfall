@@ -16,7 +16,7 @@ use gt_settings::{Actions, settings_closed};
 
 use super::{
     HomeLook,
-    alert_rows::{BarFit, add_alert_rows, more_notices, notice_rows},
+    alert_rows::{BarFit, add_alert_rows, more_notices, notice_rows, turn_the_rows},
     driver::{HomeEventMsg, HomeGame, HomeSystems},
     hud::{
         BOARD_MEASURES, BoardCause, BoardValue, HomeHud, HudState, fly, sync_board, sync_text,
@@ -305,7 +305,7 @@ fn sync_alerts_bar(
     mut commands: Commands,
     theme: Res<UiTheme>,
     alerts: Res<HomeAlerts>,
-    bars: Query<Entity, With<AlertsBar>>,
+    bars: Query<(Entity, &widgets::DragBounds), With<AlertsBar>>,
     notifications: Query<Entity, With<Notification>>,
     mut shown: Local<Vec<Alert>>,
 ) {
@@ -319,8 +319,9 @@ fn sync_alerts_bar(
     }
     shown.clear();
     shown.extend_from_slice(list);
-    for bar in bars.iter().chain(notifications.iter()) {
-        commands.entity(bar).despawn();
+    let old_bars = bars.iter().map(|(bar, _)| bar);
+    for old in old_bars.chain(notifications.iter()) {
+        commands.entity(old).despawn();
     }
     if !wanted {
         return;
@@ -350,18 +351,21 @@ fn sync_alerts_bar(
             ),
         ),
     ));
+    // The letters keep their size, which goes by the room that the bar had.
+    let bounds = bars.iter().next().map(|(_, bounds)| bounds.0);
     commands
         .spawn((
             HomeHud,
             DespawnOnExit(AppState::Home),
             AlertsBar,
-            widgets::DragBounds::default(),
+            widgets::DragBounds(bounds.unwrap_or_default()),
             BarFit::default(),
             widgets::panel(Corner::AboveStrip),
             Draggable("alerts"),
             // The bar has no title, so the face around its buttons takes hold of it.
             WindowHeader,
         ))
+        .observe(turn_the_rows)
         .with_children(|bar| {
             bar.spawn(notice_rows()).with_children(|rows| {
                 for (index, alert) in list.iter().enumerate() {
@@ -373,7 +377,9 @@ fn sync_alerts_bar(
                     .observe(on_alert_click);
                 }
             });
-            bar.spawn(more_notices(&theme));
+            for left_out in 1..list.len() {
+                bar.spawn(more_notices(&theme, left_out));
+            }
         });
 }
 
