@@ -10,8 +10,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bake_walk_solid import BakeError
-from walk_water import (BODY_HEIGHT, DEEP, FINE, HEIGHT_STEPS, HEIGHTS, PROBE, RIM_OVER_WATER, RIM_UNDER_WATER, RUN,
-                        STEPPING_STONES, WATER_HEADER, WATER_MAGIC, Square, WaterRim, shoreline)
+from walk_water import (BODY_HEIGHT, DEEP, FINE, FOOTING_HEIGHT, FOOTING_REACH, HEIGHT_STEPS, HEIGHTS, PROBE,
+                        RIM_OVER_WATER, RIM_UNDER_WATER, RUN, STEPPING_STONES, WATER_HEADER, WATER_MAGIC, Square,
+                        WaterRim, heights_at, shoreline)
 
 PLAN = Square(0, 0, 64, 64)
 
@@ -123,6 +124,31 @@ class SteppingStones(unittest.TestCase):
 
     def test_the_open_water_beside_the_stones_stays_deep(self):
         self.assertGreater(self.deep_beside_the_way(clear=5), 36 * FINE * 4)
+
+    def test_a_lone_deep_point_at_the_way_is_dry_and_one_elsewhere_is_not(self):
+        def deep_points_with_a_hole(ways):
+            laid = WaterRim([WATER], ways)
+            laid.lay_ground(slab(0, 40, 0, 20, 5.1), PLAN)
+            laid.ground[laid.at(np.array([40]), np.array([21]))] = 4.6
+            return int(laid.is_deep().sum())
+
+        self.assertEqual(deep_points_with_a_hole(self.WAYS), 0)
+        self.assertEqual(deep_points_with_a_hole([]), 1)
+
+    def test_a_foot_finds_level_ground_from_the_first_stone_to_the_last(self):
+        way = (1, 10), (4, 10), (20, 10), (30, 16), (36, 16)
+        footing = WaterRim([WATER], [way]).footing()
+        for middle in np.concatenate([np.linspace(way[1], way[2], 50), np.linspace(way[2], way[3], 50)]):
+            inside, height = heights_at(footing, np.repeat(middle[None], len(footing), 0))
+            self.assertTrue(inside.any(), middle)
+            np.testing.assert_allclose(height[inside], FOOTING_HEIGHT, atol=1e-5)
+        beside = np.array([[12, 10 + FOOTING_REACH + 0.1], [2, 10], [34, 16]])
+        for place in beside:
+            self.assertFalse(heights_at(footing, np.repeat(place[None], len(footing), 0))[0].any(), place)
+
+    def test_a_city_without_water_at_a_way_gets_no_footing(self):
+        self.assertEqual(WaterRim([WATER]).footing().shape, (0, 3, 3))
+        self.assertEqual(WaterRim([]).footing().shape, (0, 3, 3))
 
     def test_the_citys_two_ways_lead_from_the_towers_doors_to_the_bank(self):
         for way, door in zip(STEPPING_STONES, ((-36, 254.8), (41, 253.8)), strict=True):

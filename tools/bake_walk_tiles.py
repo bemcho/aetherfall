@@ -212,7 +212,9 @@ def heap_up(city, parts, heaps, house=None, gardens=None, *, moving_lift=False):
 
 
 def rim_of_the_water(city, heaps):
+    """Lays the footing between the stepping stones too: it is ground for the rim."""
     rim = WaterRim(water_faces(city))
+    heaps.add(rim.footing())
     for cell in sorted(heaps.cells):
         east, south = cell
         rim.lay_ground(heaps.faces(cell), Square(east * CELL, south * CELL, CELL, CELL))
