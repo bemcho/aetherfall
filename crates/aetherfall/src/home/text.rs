@@ -718,7 +718,6 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("next.shelf", &["plot", "price"]),
     ("next.or", &["order"]),
     ("next.or_late", &["bench", "job", "price"]),
-    ("next.or_late_again", &["bench", "job", "price"]),
     ("next.price", &["aether"]),
     ("next.free", &[]),
     ("next.time_until", &["d"]),

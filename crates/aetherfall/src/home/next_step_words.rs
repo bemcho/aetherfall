@@ -263,16 +263,15 @@ impl Words<'_> {
             .replace("{order}", &uncapitalised(order))
     }
 
-    /// Work that ends after the Month is told in fewer words: with the warning for the purse it
-    /// would take a third line.
+    /// Work that ends after the Month is told in fewer words, and not that it was stopped: with the
+    /// warning for the purse it would take a third line.
     fn open_work(&self, work: &Work) -> String {
-        let key = match (work.end, work.start) {
-            (WorkEnd::OnDay(_), _) => return self.or(&self.work(work)),
-            (WorkEnd::AfterTheMonth, WorkStart::Begin) => "next.or_late",
-            (WorkEnd::AfterTheMonth, WorkStart::GoOn) => "next.or_late_again",
-        };
-        self.order_to_a_bench(key, work)
-            .replace("{job}", &self.job(&work.job))
+        match work.end {
+            WorkEnd::OnDay(_) => self.or(&self.work(work)),
+            WorkEnd::AfterTheMonth => self
+                .order_to_a_bench("next.or_late", work)
+                .replace("{job}", &self.job(&work.job)),
+        }
     }
 
     fn shelf(&self, plot: PlotId, price: Aether60) -> String {
@@ -433,10 +432,7 @@ mod tests {
         };
         for (work, why) in [
             (late, "Or Bench 1: Storm Salt, 200 Aether, ends too late."),
-            (
-                stopped,
-                "Or Bench 1 again: Storm Salt, free, ends too late.",
-            ),
+            (stopped, "Or Bench 1: Storm Salt, free, ends too late."),
             (
                 question,
                 "Or Bench 1: ask about climate, 200 Aether, ends too late. \
