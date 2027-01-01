@@ -17,9 +17,9 @@
 // The installed-city test checks the heights, gardens, walking cells and water by SHA-256.
 // The separate furniture inventory is recorded for the next survey.
 // heights.bin 1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b
-// garden-layout.json 6cf82c48a0a6d0f250561aa639d4bfc9ad348732e274800683eca5a210832f73
+// garden-layout.json 0048208a0bcae082208c1a921a9b6fb34751c22992c69c1974dc6e318c6805b3
 // placements-r27.csv 0fc4cec8b3a5d076879b2ee3044a10872e5f1b3a4694dab757150509b6f5964d
-// cells.json 9f77f63e06719eec911da1ea289e43289007300d8bafa471a88c4e914e97b392
+// cells.json cd6f11dcba775347821edd09ed8b6ee3132c05f3cb92f4f8b86e3a4bb4f7710a
 // deep.water 1ddfaf8d69efa04357fd9b89d6b58e5017b2f144adcc0120e4e30d0120bbdad5
 (
     areas: [
