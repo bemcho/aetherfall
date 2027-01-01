@@ -254,10 +254,10 @@ pub(super) fn pose(
             stage.sunk_m = 0.;
         }
         let braced = matches!(posture, Posture::Climbing(c) if c.bracing_feet());
-        let lifts_off = matches!(posture, Posture::Climbing(c) if c.lifts_off_the_ground());
+        let near_ground = matches!(posture, Posture::Climbing(c) if c.is_near_the_ground());
         let panel = matches!(posture, Posture::Climbing(c) if c.against_panel());
         let uphill = matches!(posture, Posture::Climbing(c) if c.swinging_uphill());
-        if (on_stone || reaching || lifts_off || braced || panel || uphill)
+        if (on_stone || reaching || near_ground || braced || panel || uphill)
             && let Some(stone) = view.stone.as_deref()
         {
             let actor = super::super::figure_place(
@@ -269,7 +269,7 @@ pub(super) fn pose(
             if braced {
                 skin.brace_toes(&mut clip, actor, stone);
             }
-            if lifts_off && !on_stone {
+            if near_ground && !on_stone {
                 skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor, None);
             }
             if on_stone {
