@@ -26,6 +26,8 @@ pub(super) struct Rooms {
     /// Where the rooms' file answers: the rooms and the cells' border round them, as the baker writes
     /// it, so that a body at the box's face meets the same stone from both files.
     asked: Extent,
+    /// The rooms themselves, from the front's glass on. Round them both files hold the same stone.
+    behind_the_glass: Extent,
     pub(super) indoors: Indoors,
 }
 
@@ -47,8 +49,10 @@ impl Rooms {
             low: low + Vec3::Y * root,
             high: high + Vec3::Y * root,
         };
+        let to_the_glass = high.with_z(high.z.min(entry.glass_south));
         Ok(Self {
             asked: raised(asked_low, asked_high),
+            behind_the_glass: raised(low, to_the_glass),
             indoors: Indoors::behind(entry.glass_south, raised(low, high)),
         })
     }
@@ -63,19 +67,28 @@ impl Rooms {
     }
 
     /// Whether `body`, on the straight way of its feet, comes into the box where the rooms answer.
-    pub(super) fn are_met_by(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
-        let aside = Vec3::new(body.radius_m, 0., body.radius_m);
-        let for_the_feet = Extent {
-            low: self.asked.low - aside - Vec3::Y * body.height_m,
-            high: self.asked.high + aside,
-        };
-        part_of_way_in(for_the_feet, from, to).is_some()
+    pub(super) fn are_asked_on(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        is_met_by(self.asked, from, to, body)
+    }
+
+    /// Whether `body`, on the straight way of its feet, comes behind the glass of the front.
+    pub(super) fn are_entered_on(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        is_met_by(self.behind_the_glass, from, to, body)
     }
 
     /// From `at` to the box where the rooms answer, 0 inside it.
     pub(super) fn distance(&self, at: Vec3) -> f32 {
         at.distance(at.clamp(self.asked.low, self.asked.high))
     }
+}
+
+fn is_met_by(extent: Extent, from: Vec3, to: Vec3, body: BodySize) -> bool {
+    let aside = Vec3::new(body.radius_m, 0., body.radius_m);
+    let for_the_feet = Extent {
+        low: extent.low - aside - Vec3::Y * body.height_m,
+        high: extent.high + aside,
+    };
+    part_of_way_in(for_the_feet, from, to).is_some()
 }
 
 /// Between which shares of the straight way it leads through `extent`.

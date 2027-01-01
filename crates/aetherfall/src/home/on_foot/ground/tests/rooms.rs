@@ -378,35 +378,74 @@ fn near_the_box_the_rooms_are_read_after_the_cells_under_the_feet_and_ahead() {
     assert_eq!((reads[4], reads.len()), (Tile::Rooms, 10), "{reads:?}");
 }
 
-/// The box where the rooms answer ends at x = 23 and 8 units up.
-#[test]
-fn a_climb_keeps_out_of_the_rooms_box_and_not_out_of_a_ball_round_its_way() {
-    let scratch = baked_house("climb-beside", HOUSE);
+fn covers(ground: &Ground, from: Vec3, to: Vec3) -> bool {
+    let low = from.xz().min(to.xz());
+    let high = from.xz().max(to.xz());
+    ground.covers_climb(low, high, from, to, BODY, ClimbCheck::Launch)
+}
+
+fn house_with_water(test: &str) -> (Scratch, Ground) {
+    let scratch = baked_house(test, HOUSE);
     fs::write(scratch.0.join(water::FILE_NAME), water::water_file(&[])).unwrap();
-    let mut ground = open(&scratch.0).unwrap();
+    let ground = open(&scratch.0).unwrap();
+    (scratch, ground)
+}
+
+/// The rooms end at x = 21, 6 units up and at the glass, z = 20. Their file answers 2 farther.
+#[test]
+fn a_climb_keeps_out_of_the_house_and_not_out_of_the_border_round_it() {
+    let (_scratch, mut ground) = house_with_water("climb-beside");
     settle(&mut ground, at(26., 12.));
-    let covers = |from: Vec3, to: Vec3| {
-        let low = from.xz().min(to.xz());
-        let high = from.xz().max(to.xz());
-        ground.covers_climb(low, high, from, to, BODY, ClimbCheck::Launch)
-    };
+    let covers = |from, to| covers(&ground, from, to);
     let drop = |x: f32, down: f32| {
         let foot = at(x, 12.);
         covers(foot + Vec3::Y * down, foot)
     };
-    let beside = 23. + BODY.radius_m;
+    let beside = 21. + BODY.radius_m;
     for down in [1., 9., 60.] {
-        assert!(drop(beside + 0.05, down), "{down} beside the box");
+        assert!(drop(beside + 0.05, down), "{down} beside the house");
         assert!(!drop(beside - 0.05, down), "{down} with a shoulder in it");
     }
     let across = |y: f32| covers(Vec3::new(26., y, 12.), Vec3::new(16., y, 12.));
-    assert!(across(8.05), "over the roof of the box");
-    assert!(!across(7.95), "through the top of the box");
-    let below = -BODY_HEIGHT - BODY.height_m;
-    assert!(across(below - 0.05), "under the floor of the box");
-    assert!(!across(below + 0.05), "with the head in the box");
-    let past_the_corner = (Vec3::new(26., 1., 23.), Vec3::new(20., 1., 29.));
-    assert!(covers(past_the_corner.0, past_the_corner.1));
+    assert!(across(6.05), "over the roof");
+    assert!(!across(5.95), "through the top of the rooms");
+    let below = -BODY.height_m;
+    assert!(across(below - 0.05), "under the floor");
+    assert!(!across(below + 0.05), "with the head in the rooms");
+}
+
+/// Played by the lead, 01/01/2027: one rail before the front could be climbed at one end only.
+#[test]
+fn before_the_glass_a_climb_goes_as_far_as_the_body_does() {
+    let (_scratch, mut ground) = house_with_water("climb-before");
+    settle(&mut ground, at(16., 26.));
+    let across = |z: f32| covers(&ground, at(20., z), at(17., z));
+    let front = GLASS + BODY.radius_m;
+    for z in [front + 0.05, 22., 23., 24., 25., 26.] {
+        assert!(across(z), "{z}");
+    }
+    assert!(!across(front - 0.05), "with a shoulder behind the glass");
+    assert!(
+        !covers(&ground, at(16., 23.), at(16., 18.)),
+        "through the gateway"
+    );
+}
+
+#[test]
+fn nobody_climbs_where_the_file_of_the_rooms_should_answer_and_cannot() {
+    let (scratch, _) = house_with_water("climb-failed-rooms");
+    let path = scratch.0.join(ROOMS_FILE);
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let mut ground = open(&scratch.0).unwrap();
+    settle(&mut ground, at(16., 30.));
+    settle(&mut ground, at(16., 29.));
+
+    let across = |z: f32| covers(&ground, at(20., z), at(17., z));
+
+    assert!(!across(23.));
+    assert!(across(24. + BODY.radius_m + 0.05));
 }
 
 #[test]
