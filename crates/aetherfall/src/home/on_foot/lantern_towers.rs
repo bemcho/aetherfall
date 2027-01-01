@@ -7,8 +7,8 @@
 //! - **The eye and the tower agree.** What the eye goes through is not drawn between it and the player.
 //!   The floor under them stops it, and all of the tower does when it is as near as their own eyes. The
 //!   tower closes only when nothing of it would stand between the two.
-//! - **The far side of the outside stays**, and all of a storey that lies under the player and the eye,
-//!   so the cut open tower stands in its pond. The lamp room over them is away.
+//! - **The far side of the outside stays**, and all of a storey that lies under the player, so the
+//!   cut open tower stands in its pond. The lamp room over them is away.
 //! - **The outside keeps its shadow** all the time, or the sun would shine on the stair.
 //! - **The doors.** The one at the foot is a house door of the city and moves with those
 //!   (`city_doors.rs`). The one to the terrace is here, with the edge that no fall goes over.

@@ -253,7 +253,8 @@ impl Sight {
         sight
     }
 
-    /// Whether the eye needs this quarter open. What is open stays so a little longer.
+    /// Whether the eye needs this quarter open. What is open stays so a little longer. The floor under the
+    /// feet stops the eye, so it never looks through a storey below them.
     fn looks_through(&self, quarter: Quarter) -> bool {
         let Quarter { storey, side } = quarter;
         let [over_m, faces] = if self.opened.has(quarter) {
@@ -263,7 +264,7 @@ impl Sight {
         };
         let to_the_eye = (self.eye - self.feet).xz().normalize_or_zero();
         let is_about_the_player = !is_inside(self.feet) || side == 0 && self.is_in_the_way_in();
-        self.feet.y.min(self.eye.y) < STOREY_TOPS_M[storey] + over_m
+        self.feet.y < STOREY_TOPS_M[storey] + over_m
             && (is_about_the_player || place(f32::from(side) * 90., 1.).dot(to_the_eye) > faces)
     }
 
@@ -589,13 +590,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_storey_under_the_player_and_the_eye_stands_whole() {
+    fn a_storey_under_the_player_stands_whole() {
         let all = vec![0, 1, 2, 3];
         let far = vec![2, 3];
         for (step, up, [lower, upper]) in [
             (10, -15., [&far, &far]),
             (30, -15., [&all, &far]),
-            (30, 45., [&far, &far]),
+            (30, FARTHEST_UP, [&all, &far]),
         ] {
             let sight = on_step(step, STANDING_M, 45., up);
             assert_eq!(drawn(&sight), [lower.clone(), upper.clone()], "{step} {up}");
