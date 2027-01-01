@@ -181,10 +181,13 @@ struct Try {
     /// The obstacle's top and the end of the try over its start, in real metres.
     top_m: f32,
     ends_m: f32,
-    /// The lip the hands hung from over the start. It can lie behind and above the obstacle's edge.
+    /// The lip the hands hung from, over the ground the surveyor left. It can lie behind and above
+    /// the obstacle's edge.
     hung_m: Option<f32>,
     /// What refused on the picture of the press.
     refused: Vec<ClimbRefusal>,
+    /// What let a lip be that the jump after it met.
+    in_the_air: Vec<ClimbRefusal>,
 }
 
 impl Try {
@@ -221,7 +224,8 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
     };
     let (mut walker, yaw) = (start, start.facing);
     let (mut hung_m, mut left) = (None, false);
-    let mut refused = None;
+    let mut ground = start.feet.y;
+    let (mut refused, mut in_the_air) = (None, Vec::new());
     for frame in 0..LONGEST {
         let hangs = matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
         let steering = if left {
@@ -233,16 +237,24 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
             keys.at(frame)
         };
         take_refusals();
+        if walker.posture == Posture::Standing {
+            ground = walker.feet.y;
+        }
         city.step(&mut walker, steering, yaw, FRAME_S);
         if steering.jumps {
             refused = Some(take_refusals());
+        } else if left {
+            in_the_air.extend(take_refusals().into_iter().filter(|why| {
+                matches!(
+                    why,
+                    ClimbRefusal::NotFacingIt { .. } | ClimbRefusal::NoPull { .. }
+                )
+            }));
         }
         if let Posture::Climbing(climb) = walker.posture
             && climb.hanging()
         {
-            hung_m = climb
-                .held_lip()
-                .map(|lip| rules.scale.real(lip.y - start.feet.y));
+            hung_m = climb.held_lip().map(|lip| rules.scale.real(lip.y - ground));
         }
         let busy = matches!(
             walker.posture,
@@ -268,6 +280,7 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
         ends_m: rules.scale.real(walker.feet.y - start.feet.y),
         hung_m,
         refused: refused.unwrap_or_default(),
+        in_the_air,
     })
 }
 
@@ -286,11 +299,12 @@ fn row(edge: &Obstacle, keys: Keys, tried: &Try) -> String {
         ends_m,
         hung_m,
         refused,
+        in_the_air,
     } = tried;
     let lip = hung_m.map_or(String::new(), |lip_m| format!("{lip_m:.2}"));
-    let refused = counted(refused.clone());
+    let [refused, in_the_air] = [refused, in_the_air].map(|whys| counted(whys.clone()));
     format!(
-        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{lip};{refused:?}"
+        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{lip};{refused:?};{in_the_air:?}"
     )
 }
 

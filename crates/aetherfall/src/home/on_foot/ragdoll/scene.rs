@@ -266,11 +266,11 @@ pub(super) fn pose(
                 walk.walker.slope,
                 walk.rules.scale.metres(1.),
             );
-            if lifts_off && !on_stone {
-                skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor, None);
-            }
             if braced {
                 skin.brace_toes(&mut clip, actor, stone);
+            }
+            if lifts_off && !on_stone {
+                skin.seat_whole_soles(&mut clip, stone, &walk.rules, actor, None);
             }
             if on_stone {
                 let wanted = stage.climbed_to.map_or(0., |_| {

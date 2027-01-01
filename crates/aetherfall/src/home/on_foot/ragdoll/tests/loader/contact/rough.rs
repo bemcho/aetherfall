@@ -620,6 +620,7 @@ impl SkinProbe {
     /// Check the top and the approaching face first. When the point is
     /// inside, cast from the skin to both sides to find a nearer exit.
     fn depth_in_stone(&self, stone: &Stone, p: Vec3) -> f32 {
+        const BACK_M: f32 = 0.02;
         let ground = self.space.origin.y;
         let m = |v| v * self.space.unit;
         // A closed panel can continue above the vertical probe. Check
@@ -651,9 +652,18 @@ impl SkinProbe {
             // With no face ahead, only count a boot below the nearby ground.
             // A coping over empty air can be the highest top on the first ray.
             let low = ground + m(0.3);
-            stone
-                .floor(p.with_y(low), 0., low - below)
-                .map_or(0., |(floor, _)| (floor - p.y) / self.space.unit)
+            let under = |p: Vec3| {
+                stone
+                    .floor(p.with_y(low), 0., low - below)
+                    .map_or(0., |(floor, _)| (floor - p.y) / self.space.unit)
+            };
+            // Just before a kerb floor() finds the kerb's top. Somebody who is
+            // clear a little way back is no deeper than that way.
+            if under(p - self.ahead * m(BACK_M)) > 0. {
+                under(p)
+            } else {
+                under(p).min(BACK_M)
+            }
         } else {
             return 0.;
         };
@@ -690,6 +700,17 @@ fn the_rail_coping_is_not_the_floor_under_a_boot() {
         (depth(-0.05) - 0.05).abs() < 0.0001,
         "boot sunk 5 cm into the paving"
     );
+    // The paving ends a centimetre before a low kerb. A toe over that crack is
+    // not under the kerb's top.
+    let mut kerb = climb::obstacle(0.2, 1., 0.);
+    for corner in kerb.iter_mut().flatten() {
+        if corner.y == 0. && corner.z > -0.795 {
+            corner.z += 0.01;
+        }
+    }
+    let kerb = climb::stone(&kerb);
+    let over_the_crack = Vec3::new(0., 0.05, -0.786);
+    assert!(probe.depth_in_stone(&kerb, over_the_crack) <= 0.02);
     // A real face still counts, even when the point is far below the top.
     let inside = probe.depth_in_stone(&stone, Vec3::new(0., 0.12, -0.84));
     assert!((0.049..0.053).contains(&inside), "{inside}");
