@@ -2,7 +2,8 @@
 
 Coordinates are the city's: east, up, south, 3 to a real metre. Water is as deep as it lies over
 the ground below it. Ground that rises over the water counts as dry, and so does all that hangs over
-it too low for a body to wade below: a low deck, a rail. The rim goes round such a piece and never
+it too low for a body to wade below: a low deck, a rail. So do the narrow gaps between the stones of
+STEPPING_STONES, which a body steps over. The rim goes round such a piece and never
 across it. It stands at most half a unit on the deep side of the true line: less than a body's radius,
 so no body's middle comes into deep water.
 
@@ -49,6 +50,19 @@ LEVEL = 0.9
 PROBE = 0.5137
 ALMOST_UPRIGHT = 0.02
 AT_ONCE = 10_000
+# The ways over the stones in the two ponds, from each lantern tower's door to the bank: east, south.
+STEPPING_STONES = (
+    ((-36, 254.8), (-35.6, 257.3), (-34.5, 258.8), (-33.2, 260.2), (-31.7, 261.5), (-30.2, 262.6),
+     (-28.5, 263.6), (-26.8, 264.5), (-25.1, 265.4), (-23.4, 266.1), (-22.5, 266.5)),
+    ((41, 253.8), (41.1, 256.4), (41.1, 258.4), (40.8, 260.4), (40.1, 262.2), (39.0, 263.9),
+     (37.7, 265.3), (36.1, 266.6), (34.4, 267.6), (32.6, 268.5), (30.7, 269.2), (29.8, 269.5)),
+)
+# How far beside the middle of such a way a gap is still one between its stones.
+WAY_REACH = 2.2
+# Both sides of a gap stand within this of one height.
+LEVEL_STONES = 0.10 * UNITS_PER_M
+# The two neighbours across a point of the grid, the first as (rows, columns) from it.
+ACROSS = ((0, 1), (1, 0), (1, 1), (1, -1))
 FLOW = "water/flow.glb"
 WATER_MAGIC = b"AFWATER1"
 # magic, sum of the city's register, sum of its flowing water, points in a unit, place of a point
@@ -160,7 +174,8 @@ def fine_surfaces(faces, square, steepest):
 class WaterRim:
     """Lay in all water, then the ground below it, then take the rim's faces."""
 
-    def __init__(self, water):
+    def __init__(self, water, ways=STEPPING_STONES):
+        self.ways = ways
         water = list(water)
         if not water:
             self.square = None
@@ -201,7 +216,24 @@ class WaterRim:
         wet = np.isfinite(self.level)
         is_deep = np.zeros(self.level.shape, bool)
         is_deep[wet] = self.level[wet] - self.ground[wet] > DEEP
+        for way in self.ways:
+            is_deep &= ~self.gaps_on(way, is_deep)
         return is_deep
+
+    def gaps_on(self, way, is_deep):
+        """The single deep points between two dry ones of one height, close to the middle of `way`."""
+        row, column = np.nonzero(is_deep)
+        place = np.stack([(column + PROBE) / FINE + self.square.west, (row + PROBE) / FINE + self.square.north], 1)
+        near = distance_to(way, place) <= WAY_REACH
+        row, column = row[near], column[near]
+        is_gap = np.zeros(len(row), bool)
+        for rows, columns in ACROSS:  # The grid is two units wider than the water on each side.
+            one, other = (row + rows, column + columns), (row - rows, column - columns)
+            is_dry = ~is_deep[one] & ~is_deep[other] & np.isfinite(self.ground[one]) & np.isfinite(self.ground[other])
+            is_gap[is_dry] |= np.abs(self.ground[one][is_dry] - self.ground[other][is_dry]) <= LEVEL_STONES
+        gaps = np.zeros(is_deep.shape, bool)
+        gaps[row[is_gap], column[is_gap]] = True
+        return gaps
 
     def deep_water(self, register, flow):
         """The bytes of the file, for the city with these two sums. Nobody comes down where no ground is."""
@@ -237,6 +269,17 @@ class WaterRim:
         (low_a, high_a), (low_b, high_b) = ((end + up * foot, end + up * top) for end in ends)
         return np.concatenate([np.stack([low_a, low_b, high_b], 1),
                                np.stack([low_a, high_b, high_a], 1)]).astype("<f4")
+
+
+def distance_to(line, places):
+    """How far each place is from a line of several straight pieces."""
+    line = np.array(line, float)
+    nearest = np.full(len(places), np.inf)
+    for start, end in zip(line[:-1], line[1:]):
+        ahead = end - start
+        share = np.clip((places - start) @ ahead / (ahead @ ahead), 0, 1)
+        nearest = np.minimum(nearest, np.linalg.norm(places - start - share[:, None] * ahead, axis=1))
+    return nearest
 
 
 def overlap(one, other):

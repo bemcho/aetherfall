@@ -47,6 +47,10 @@ fn through(world: &World, sill: Vec3, inward: Vec3) -> f32 {
         .ball_way(eye - inward * 6., eye + inward * 6., 0.18)
 }
 
+/// The entrances of the registered city: 75 of houses and halls, and the foot doors of the two
+/// lantern towers. No entrance has the number 9.
+const ENTRANCES: usize = 77;
+
 pub(in super::super) fn installed(tier: &str, root: f32) -> World {
     let city = std::env::var_os("AETHERFALL_CITY_DIR").map_or_else(
         || {
@@ -80,19 +84,19 @@ pub(in super::super) fn installed(tier: &str, root: f32) -> World {
         ));
         panels += 1;
     }
-    assert_eq!(panels, 75 * 6, "{tier}");
+    assert_eq!(panels, ENTRANCES * 6, "{tier}");
     world.run_system_once(install).unwrap();
     world
 }
 
 #[test]
-#[ignore = "needs R25 paired leaves in both installed city models"]
+#[ignore = "needs R27's paired leaves in both installed city models"]
 fn every_installed_house_opens_all_three_levels_and_its_passage() {
     for tier in ["detail", "distance"] {
         let mut world = installed(tier, 0.);
         let doors = world.resource::<CityDoors>();
-        assert_eq!(doors.0.len(), 75, "{tier}");
-        for id in (1..=76).filter(|&id| id != 9) {
+        assert_eq!(doors.0.len(), ENTRANCES, "{tier}");
+        for id in (1..=78).filter(|&id| id != 9) {
             let door = doors.0[&id].doorway;
             assert!(through(&world, door.sill, door.inward) < 0.5, "{tier} {id}");
         }
