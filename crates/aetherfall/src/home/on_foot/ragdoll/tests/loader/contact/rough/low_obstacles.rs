@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const APART: f32 = 2.;
 /// One of them is walked to in this many strides.
 const STRIDES: u16 = 5;
+/// Feet this near to an obstacle's top, in real metres, stand on it.
+const ON_TOP_M: f32 = 0.1;
 /// An obstacle is tried once in a stretch this long, in city units.
 const STRETCH: f32 = 9.;
 /// A tile of the walk through the city, so that it reads each cell of stone only a few times.
@@ -265,9 +267,12 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
             break;
         }
     }
+    let top_m = edge.top_m + rules.scale.real(edge.feet.y - start.feet.y);
+    let ends_m = rules.scale.real(walker.feet.y - start.feet.y);
     let front = edge.feet.xz() + edge.heading * m(edge.ahead_m);
     let past = (walker.feet.xz() - front).dot(edge.heading) > 0.;
-    let came_to = match (past, hung_m.is_some(), left) {
+    let on_top = top_m > LOWEST_M && (ends_m - top_m).abs() < ON_TOP_M;
+    let came_to = match (past || on_top, hung_m.is_some(), left) {
         (true, true, _) => Outcome::HangsThenOver,
         (true, false, _) => Outcome::Over,
         (false, true, _) => Outcome::Hangs,
@@ -276,8 +281,8 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
     };
     Some(Try {
         came_to,
-        top_m: edge.top_m + rules.scale.real(edge.feet.y - start.feet.y),
-        ends_m: rules.scale.real(walker.feet.y - start.feet.y),
+        top_m,
+        ends_m,
         hung_m,
         refused: refused.unwrap_or_default(),
         in_the_air,
