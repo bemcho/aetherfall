@@ -605,15 +605,22 @@ fn nobody_who_slides_sideways_at_a_thin_rail_is_thrown_far_down() {
     for (down_m, crosses) in [(FAR_DOWN_M, false), (NOT_FAR_DOWN_M, true)] {
         let on = stone(&obstacle(1., 0.07, down_m));
         for rate in RATES {
-            let mut start = beside_the_wall();
-            start.velocity_m_s = Vec2::NEG_Y;
-            let Press { hung, walker, .. } = press_space(&on, start, rate);
-            assert!(!hung, "{down_m} m at {rate} Hz: {walker:?}");
-            assert_eq!(
-                is_over(&walker),
-                crosses,
-                "{down_m} m at {rate} Hz: {walker:?}"
-            );
+            let rules = WalkRules::in_metres();
+            let dt = 1. / f32::from(rate);
+            let mut w = beside_the_wall();
+            let looks_along = w.facing;
+            w.velocity_m_s = Vec2::NEG_Y;
+            for frame in 0..4 * rate {
+                let keys = Steering {
+                    jumps: frame == 0,
+                    ..default()
+                };
+                next(&mut w, &on, keys, dt);
+                w.follow_the_eyes(looks_along, &on, &rules, dt);
+                assert!(!held(&w), "{down_m} m at {rate} Hz: {w:?}");
+            }
+            assert_eq!(w.posture, Posture::Standing, "{down_m} m at {rate} Hz");
+            assert_eq!(is_over(&w), crosses, "{down_m} m at {rate} Hz: {w:?}");
         }
     }
 }

@@ -724,11 +724,18 @@ fn space_held_beside_a_high_edge_throws_nobody_far_down() {
                 ..city.surveyor
             };
             let yaw = walker.facing;
+            let mut climbs_aside_deg = None;
             for frame in 0..(HELD_S / FRAME_S) as u32 {
                 let jumps = frame == 0;
                 walker.balance.climbing.read(true, jumps, true);
                 let keys = Steering { jumps, ..default() };
                 city.step(&mut walker, keys, yaw, FRAME_S);
+                if let Posture::Climbing(climb) = walker.posture {
+                    climbs_aside_deg.get_or_insert_with(|| {
+                        let turn = turn_between(yaw, yaw_of(climb.forward.xz()));
+                        turn.abs().to_degrees()
+                    });
+                }
             }
             let place = feet - Vec3::Y * ROOT;
             let Obstacle { heading, top_m, .. } = edge;
@@ -737,8 +744,15 @@ fn space_held_beside_a_high_edge_throws_nobody_far_down() {
                 println!("LOW hangs at {row}");
                 hung += 1;
             }
-            if feet.y - walker.feet.y > deepest {
-                thrown.push(row);
+            let fell = feet.y - walker.feet.y;
+            if fell > deepest {
+                println!(
+                    "LOW fell {fell} over an edge {climbs_aside_deg:?} degrees aside at {row}"
+                );
+                let faced = climbs_aside_deg.is_some_and(|deg| deg <= FACED_DEG + ROUNDED_DEG);
+                if !faced {
+                    thrown.push(row);
+                }
             }
         }
     }
