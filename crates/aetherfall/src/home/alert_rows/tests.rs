@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use af_home::time::dusk_of;
+use af_home::{ids::BenchId, time::dusk_of};
 use bevy::{
     input::{ButtonState, mouse::MouseScrollUnit},
     ui::{CalculatedClip, UiScale},
@@ -17,7 +17,9 @@ use crate::{
         hud::GATE_ALERTS,
         hud_alerts::{AlertButton, AlertsBar, HomeAlerts, Notification},
         hud_model::{Alert, AlertKind},
+        layout::Place,
         month_window::OpenTheMonth,
+        pick::HomeSelection,
         table_fixture::{settle, stand, table},
         text::{HomeText, set_aside_line},
     },
@@ -35,6 +37,8 @@ const USUAL: View = (SCREEN, 1.);
 const LOW: View = (UVec2::new(720, 400), 1.);
 /// As much room as in `LOW`.
 const LOW_SCALED: View = (UVec2::new(1080, 600), 1.5);
+/// The lowest window where the bar still stands over the default windows.
+const LOWEST: View = (UVec2::new(720, 350), 1.);
 const LARGE: View = (UVec2::new(2560, 1440), 1.);
 /// The bar has small letters here.
 const NARROW: View = (UVec2::new(300, 900), 1.);
@@ -408,16 +412,16 @@ fn a_press_between_two_notices_drags_the_bar() {
 }
 
 /// A save in a deep folder: its notice is higher than the room at `LOW`.
-const DEEP_SAVE: &str = "/run/media/player/A large disk for games and pictures/Games/Strategy/\
+const DEEP_SAVE: &str = "/run/media/player/A large disk for games and pictures/\
+    Everything from the old computer in the room upstairs/Copies of the last winter/Games/Strategy/\
     Aetherfall/The games of the winter holidays/Played together with the family/\
     A second try with the other Bench first/aetherfall/home/save.bad.ron";
 const TEXT_LINE_PX: f32 = 18.;
 
-/// The newest notice, the part of the bar that holds the notices, and the lines of the notice's
-/// words.
 struct TallNotice {
     button: Entity,
-    room: Rect,
+    /// What is seen of the notices, with the margin for a lifted one.
+    seen: Rect,
     lines: Vec<Rect>,
 }
 
@@ -434,7 +438,7 @@ fn tall_notice(app: &mut App) -> TallNotice {
     };
     TallNotice {
         button,
-        room: rect_on_screen(app, rows),
+        seen: rect_on_screen(app, rows).inflate(ACTION_GAP_PX / 2.),
         lines: (0..count).map(line).collect(),
     }
 }
@@ -446,7 +450,7 @@ fn read_to_the_last_line(app: &mut App, screen: Entity) -> BTreeSet<usize> {
     let lines = tall_notice(app).lines.len();
     for _ in 0..lines {
         let notice = tall_notice(app);
-        let is_read = |&n: &usize| holds(notice.room, notice.lines[n]);
+        let is_read = |&n: &usize| holds(notice.seen, notice.lines[n]);
         read.extend((0..lines).filter(is_read));
         if read.contains(&(lines - 1)) {
             break;
@@ -461,62 +465,84 @@ fn listed_words(app: &App) -> Vec<String> {
     alerts.iter().map(|alert| alert.text.clone()).collect()
 }
 
+fn deep_save_notice() -> String {
+    set_aside_line(Path::new(DEEP_SAVE), &HomeText::builtin().unwrap())
+}
+
+fn space_of_the_bar(app: &mut App) -> Rect {
+    let bar = the_bar(app);
+    app.world().get::<widgets::DragBounds>(bar).unwrap().0
+}
+
+fn assert_read_counted_and_clicked_away(notices: &[&str], view: View) {
+    let scratch = Scratch::new("notices-tall");
+    let (mut app, screen) = home_with_notices(&scratch, notices);
+    see_at(&mut app, screen, view);
+    let space = space_of_the_bar(&mut app);
+    let notice = tall_notice(&mut app);
+    let height = rect_on_screen(&app, notice.button).height();
+    println!(
+        "{view:?}: the first of {} is {height} px high in {space:?}",
+        notices.len()
+    );
+    assert!(height > space.height() - BAR_FRAME_PX, "it fits");
+
+    let read = read_to_the_last_line(&mut app, screen);
+    assert_eq!(read, (0..notice.lines.len()).collect());
+    let others = &notices[1..];
+    match said_count(&mut app) {
+        Some((words, _)) => assert_eq!(words, more_words(others.len())),
+        None => assert_the_corner_tells_of(&mut app, notices.len()),
+    }
+
+    let on_the_notice = tall_notice(&mut app).seen.center();
+    press_at(&mut app, screen, on_the_notice);
+    queue_button(&mut app, screen, ButtonState::Released);
+    app.update();
+    assert_eq!(listed_words(&app), others);
+}
+
 #[test]
 fn a_notice_higher_than_the_room_is_read_by_the_wheel_counted_and_clicked_away() {
-    let text = HomeText::builtin().unwrap();
-    let tall = set_aside_line(Path::new(DEEP_SAVE), &text);
-    for others in [&[][..], &GATE_ALERTS[..4]] {
-        let notices = [&[tall.as_str()], others].concat();
-        let scratch = Scratch::new("notices-tall");
-        let (mut app, screen) = home_with_notices(&scratch, &notices);
-        see_at(&mut app, screen, LOW);
-        let bar = the_bar(&mut app);
-        let space = app.world().get::<widgets::DragBounds>(bar).unwrap().0;
-        let notice = tall_notice(&mut app);
-        let height = rect_on_screen(&app, notice.button).height();
-        println!("{} notices: {height} px high in {space:?}", notices.len());
-        assert!(height > space.height() - BAR_FRAME_PX, "{height}");
-
-        let read = read_to_the_last_line(&mut app, screen);
-        let every_line: BTreeSet<_> = (0..notice.lines.len()).collect();
-        assert_eq!(read, every_line);
-        match said_count(&mut app) {
-            Some((words, _)) => assert_eq!(words, more_words(others.len())),
-            None => assert_the_corner_tells_of(&mut app, notices.len()),
+    let tall = deep_save_notice();
+    for view in [LOW, LOWEST] {
+        for others in [&[][..], &GATE_ALERTS[..4]] {
+            let notices = [&[tall.as_str()], others].concat();
+            assert_read_counted_and_clicked_away(&notices, view);
         }
-
-        let room = tall_notice(&mut app).room;
-        press_at(&mut app, screen, room.center());
-        queue_button(&mut app, screen, ButtonState::Released);
-        app.update();
-        assert_eq!(listed_words(&app), others);
     }
 }
 
 #[test]
 fn the_wheel_goes_on_from_a_tall_notice_to_the_next_and_back() {
-    let text = HomeText::builtin().unwrap();
-    let tall = set_aside_line(Path::new(DEEP_SAVE), &text);
+    let tall = deep_save_notice();
     let scratch = Scratch::new("notices-tall-wheel");
     let (mut app, screen) = home_with_notices(&scratch, &[&tall, GATE_ALERTS[0]]);
     see_at(&mut app, screen, LOW);
-    let at_first = tall_notice(&mut app).lines[0];
     read_to_the_last_line(&mut app, screen);
     turn_over_the_bar(&mut app, screen, MouseScrollUnit::Line, -1.);
     assert_eq!(seen_notices(&mut app), [1]);
     turn_over_the_bar(&mut app, screen, MouseScrollUnit::Line, 20.);
-    assert_eq!(tall_notice(&mut app).lines[0], at_first);
+    let notice = tall_notice(&mut app);
+    assert!(holds(notice.seen, notice.lines[0]));
 }
 
-/// How low the bar's space gets without the player moving a window.
+/// Only a longer notice needs the wheel where the player has moved and opened no window.
 #[test]
-fn the_default_windows_leave_this_much_room_at_720_by_400() {
+fn the_default_windows_at_720_by_400_leave_room_for_a_notice_of_five_lines() {
     let scratch = Scratch::new("notices-default-room");
     let (mut app, screen) = home_with_notices(&scratch, &GATE_ALERTS);
     see_at(&mut app, screen, LOW);
-    let bar = the_bar(&mut app);
-    let space = app.world().get::<widgets::DragBounds>(bar).unwrap().0;
-    println!("room at 720x400: {space:?}");
+    let room = space_of_the_bar(&mut app).height() - BAR_FRAME_PX;
+    assert!(room >= 5. * TEXT_LINE_PX + 2. * SURFACE_BORDER_PX, "{room}");
+    for place in [Place::BenchHall(BenchId(0)), Place::WeighHouse] {
+        app.insert_resource(HomeSelection {
+            benches: vec![],
+            place: Some(place),
+        });
+        settle(&mut app);
+        println!("{place:?} selected: {:?}", space_of_the_bar(&mut app));
+    }
 }
 
 /// Notices of one line, as wide as the long ones of the game.
