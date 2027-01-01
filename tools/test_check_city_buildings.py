@@ -351,7 +351,7 @@ class Pins(unittest.TestCase):
     def test_the_canal_check_reads_the_installed_r27_ktx2_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
         self.assertEqual(canal.placement, "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea")
-        self.assertEqual(canal.register, "e5ed0d2f79e4e8d2628283328f0195c8450cf02188880126516da56b7b66d578")
+        self.assertEqual(canal.register, "0d689eb7137c2da095bbf47b4046898f3df038d23ea2d748e14633351ad40074")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
         self.assertEqual(canal.parts, 206)
         self.assertEqual((canal.flow_bytes, canal.flow),
