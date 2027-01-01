@@ -2,24 +2,28 @@
 //! twice: once it obeys every hint, and once it never gives this one order and obeys the hint in all
 //! else. A step that leaves an Aim missed, which the Month without it meets, is a case.
 //!
-//! Both Months settle their cards by the same rule, and a finding brings a card that the other Month
-//! does not have. So a case can be the fault of that rule: where fewer Aims are met, both are played
-//! again with their cards settled in all the ways tried, and the best of each is told.
+//! A finding moves no measure until the player names its use, and the hint does not say which to
+//! name. So each of the two Months is played with every naming, and its best ends are compared. The
+//! battle, the events and the other cards are the same for both.
 
-use super::{Aims, Month, aims_of_obeying, aims_of_taking};
+mod known_loss;
+
+use super::{Aims, Answers, Month, take};
 use crate::{
     command::Prompt,
     data::JobKind,
     jobs::JobChoice,
     next_step::{
-        NextStep, PurseAim, Work, next_step, open_work, player::copy_of, uses_worth_building,
-        work_worth_doing,
+        NextStep, PurseAim, Work, next_step, open_work,
+        player::{after, answers_to, copy_of},
+        uses_worth_building, work_worth_doing,
     },
     sim::HomeSim,
     summary::Aim,
     time::{Day, HomeTick},
 };
 use af_sim::fixed::{AETHER60_PER_AETHER, Aether60};
+use known_loss::loses_the_purse_aim_for_certain;
 use std::{cmp::Ordering, collections::BTreeMap, fmt};
 
 const CASES_TOLD: usize = 5;
@@ -78,6 +82,48 @@ fn next_step_without(sim: &HomeSim, left_out: &LeftOut) -> NextStep {
         })
 }
 
+/// The ends with the most met Aims of a Month that from `sim` on takes the steps that `step_in`
+/// names, over all namings of its findings.
+fn best_ends(
+    sim: &HomeSim,
+    answers: &Answers,
+    step_in: impl Fn(&HomeSim) -> NextStep,
+) -> Vec<Aims> {
+    let mut best: Vec<Aims> = vec![];
+    let mut in_play = vec![copy_of(sim)];
+    while let Some(mut home) = in_play.pop() {
+        if home.ledger().closed {
+            let aims = Aims::at_the_close(&home);
+            let most = best.first().map_or(0, Aims::met);
+            if aims.met() > most {
+                best.clear();
+            }
+            if aims.met() >= most {
+                best.push(aims);
+            }
+            continue;
+        }
+        let step = step_in(&home);
+        if let Some(card) = card_that_names_a_use(&step) {
+            let namings = answers_to(&home, card, &answers.battle);
+            in_play.extend(namings.into_iter().map(|naming| after(&home, naming)));
+        } else {
+            take(&mut home, &step, answers);
+            in_play.push(home);
+        }
+    }
+    best
+}
+
+fn card_that_names_a_use(step: &NextStep) -> Option<&Prompt> {
+    match step {
+        NextStep::Answer(card) | NextStep::LookAt { card, .. } => {
+            matches!(card, Prompt::Tender | Prompt::QuietSay { .. }).then_some(card)
+        }
+        _ => None,
+    }
+}
+
 fn warns(hint: &NextStep) -> bool {
     match hint {
         NextStep::PutToWork { work, .. } => work.purse_aim != PurseAim::Kept,
@@ -105,52 +151,32 @@ impl Cost {
         Self::TradeWarned,
     ];
 
-    fn of(hint: &NextStep, lost: &[Aim], won: &[Aim]) -> Option<Self> {
-        if lost.is_empty() {
-            return None;
-        }
-        match (lost.len().cmp(&won.len()), warns(hint)) {
-            (Ordering::Greater, false) => Some(Self::Unwarned),
-            (Ordering::Greater, true) => Some(Self::Warned),
+    /// `None` where the best end with the step is as good as the best one without it.
+    fn of(hint: &NextStep, with_it: &[Aims], without_it: &[Aims]) -> Option<Self> {
+        match (with_it[0].met().cmp(&without_it[0].met()), warns(hint)) {
+            (Ordering::Less, false) => Some(Self::Unwarned),
+            (Ordering::Less, true) => Some(Self::Warned),
+            (Ordering::Equal, _) if share_an_end(with_it, without_it) => None,
             (Ordering::Equal, false) => Some(Self::TradeUnwarned),
             (Ordering::Equal, true) => Some(Self::TradeWarned),
-            (Ordering::Less, _) => None,
+            (Ordering::Greater, _) => None,
         }
-    }
-
-    fn meets_fewer_aims(self) -> bool {
-        matches!(self, Self::Unwarned | Self::Warned)
     }
 }
 
-/// The most Aims that are met when the cards are settled in the best way.
-#[derive(Debug)]
-struct MostMet {
-    with_it: usize,
-    without_it: usize,
-}
-
-impl MostMet {
-    fn of(sim: &HomeSim, month: &Month, left_out: &LeftOut) -> Self {
-        let most = |step_in: &dyn Fn(&HomeSim) -> NextStep| {
-            let ways = month.answers.in_all_ways();
-            let met = ways.map(|answers| aims_of_taking(copy_of(sim), &answers, step_in).met());
-            met.max().expect("there are ways to settle the cards")
-        };
-        Self {
-            with_it: most(&next_step),
-            without_it: most(&|sim| next_step_without(sim, left_out)),
-        }
-    }
-
-    fn is_less_with_it(&self) -> bool {
-        self.with_it < self.without_it
-    }
+/// Whether the same Aims are met at one end of each.
+fn share_an_end(ends: &[Aims], others: &[Aims]) -> bool {
+    let mut pairs = ends
+        .iter()
+        .flat_map(|end| others.iter().map(move |other| (end, other)));
+    pairs.any(|(end, other)| end.gained_over(other).is_empty() && other.gained_over(end).is_empty())
 }
 
 /// `Month::of(seed)` plays to it again.
 struct Case {
     cost: Cost,
+    /// Whether the player could know the loss on that day.
+    is_certain: bool,
     seed: u64,
     day: Day,
     tick: HomeTick,
@@ -158,31 +184,24 @@ struct Case {
     hint: NextStep,
     with_it: Aims,
     without_it: Aims,
-    /// Asked only where fewer Aims are met.
-    most_met: Option<MostMet>,
 }
 
 impl Case {
-    fn lost(&self) -> Vec<Aim> {
-        self.without_it.gained_over(&self.with_it)
-    }
-
-    fn won(&self) -> Vec<Aim> {
-        self.with_it.gained_over(&self.without_it)
-    }
-
-    /// Its hint and what it does to the Aims, without particulars.
+    /// The kind of its hint, and what it does to the Aims.
     fn sort(&self) -> String {
         let hint = match &self.hint {
-            NextStep::PutToWork { work, .. } => format!("{:?} {:?}", work.start, work.job),
-            NextStep::BuildUse { use_id, .. } => format!("Build {use_id}"),
+            NextStep::PutToWork { work, .. } => format!("{:?}", work.job.kind()),
+            NextStep::BuildUse { .. } => "BuildUse".to_owned(),
             other => unreachable!("{other:?} is no order"),
         };
-        format!("{hint}: lost {:?}, won {:?}", self.lost(), self.won())
+        format!("{hint}: {}", self.change())
     }
 
-    fn stays_in_all_ways(&self) -> bool {
-        self.most_met.as_ref().is_some_and(MostMet::is_less_with_it)
+    fn change(&self) -> String {
+        let lost = self.without_it.gained_over(&self.with_it);
+        let won = self.with_it.gained_over(&self.without_it);
+        let certain = if self.is_certain { ", certain" } else { "" };
+        format!("lost {lost:?}, won {won:?}{certain}")
     }
 }
 
@@ -196,14 +215,11 @@ impl fmt::Display for Case {
             ..
         } = self;
         let purse = self.purse / AETHER60_PER_AETHER;
-        let (lost, won) = (self.lost(), self.won());
+        let change = self.change();
         writeln!(
             f,
-            "{cost:?}: seed {seed}, day {day}, tick {tick}, purse {purse}: lost {lost:?}, won {won:?}"
+            "{cost:?}: seed {seed}, day {day}, tick {tick}, purse {purse}: {change}"
         )?;
-        if let Some(most_met) = &self.most_met {
-            writeln!(f, "  cards settled in the best way: {most_met:?}")?;
-        }
         writeln!(f, "  hint:    {:?}", self.hint)?;
         writeln!(f, "  with:    {}", self.with_it)?;
         write!(f, "  without: {}", self.without_it)
@@ -218,31 +234,29 @@ pub(super) struct StepsLeftOut {
 }
 
 impl StepsLeftOut {
-    /// `obeyed` are the Aims of the Month that obeys every hint from `sim` on.
+    /// `obeyed` are the Aims of one Month that obeys every hint from `sim` on.
     pub(super) fn look_at(&mut self, sim: &HomeSim, month: &Month, obeyed: &Aims) {
         let hint = next_step(sim);
         let Some(left_out) = LeftOut::named_by(&hint) else {
             return;
         };
         self.steps += 1;
-        let without_it = aims_of_taking(copy_of(sim), &month.answers, |sim| {
-            next_step_without(sim, &left_out)
-        });
-        let lost = without_it.gained_over(obeyed);
-        let won = obeyed.gained_over(&without_it);
-        if let Some(cost) = Cost::of(&hint, &lost, &won) {
+        if obeyed.are_all_met() {
+            return;
+        }
+        let with_it = best_ends(sim, &month.answers, next_step);
+        let without_it = best_ends(sim, &month.answers, |sim| next_step_without(sim, &left_out));
+        if let Some(cost) = Cost::of(&hint, &with_it, &without_it) {
             self.cases.push(Case {
                 cost,
+                is_certain: loses_the_purse_aim_for_certain(sim, &hint),
                 seed: month.random.seed,
                 day: sim.ledger().day,
                 tick: sim.tick(),
                 purse: sim.ledger().aether,
                 hint,
-                with_it: obeyed.clone(),
-                without_it,
-                most_met: cost
-                    .meets_fewer_aims()
-                    .then(|| MostMet::of(sim, month, &left_out)),
+                with_it: with_it[0].clone(),
+                without_it: without_it[0].clone(),
             });
         }
     }
@@ -262,12 +276,9 @@ impl StepsLeftOut {
             self.tell_sorts_of(cost);
             tell_the_first(self.of_cost(cost));
         }
-        let stay = || self.cases.iter().filter(|case| case.stays_in_all_ways());
-        println!(
-            "{:5} meet fewer Aims with the cards settled in the best way too",
-            stay().count()
-        );
-        tell_the_first(stay());
+        let certain = || self.cases.iter().filter(|case| case.is_certain);
+        println!("{:5} certain on their day", certain().count());
+        tell_the_first(certain());
     }
 
     fn tell_sorts_of(&self, cost: Cost) {

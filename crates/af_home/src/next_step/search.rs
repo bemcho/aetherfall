@@ -98,42 +98,22 @@ impl Random {
 }
 
 /// How every copy of a Month settles its cards.
-#[derive(Clone)]
 struct Answers {
     battle: WeighingReport,
     /// Which use of the finding its Tender names.
     tender: usize,
-    /// Which area a quiet Say names.
-    quiet_area: usize,
-    /// Which answer an event gets, counted from its last.
-    event_from_the_last: usize,
 }
-
-/// So many answers to each kind of card are tried.
-const ANSWERS_TRIED: usize = 3;
 
 impl Answers {
     fn settle(&self, sim: &HomeSim, card: &Prompt) -> HomeAction {
         let mut answers = answers_to(sim, card, &self.battle);
         let at = match card {
             Prompt::Tender => self.tender % answers.len(),
-            Prompt::QuietSay { .. } => self.quiet_area % answers.len(),
-            // The last costs neither Aether nor a Bench, so a fuller purse does not answer differently.
-            Prompt::Event { .. } => answers.len() - 1 - self.event_from_the_last % answers.len(),
+            // It costs neither Aether nor a Bench, so a fuller purse does not answer differently.
+            Prompt::Event { .. } => answers.len() - 1,
             _ => 0,
         };
         answers.swap_remove(at)
-    }
-
-    /// The same battle with its cards settled in each way that is tried.
-    fn in_all_ways(&self) -> impl Iterator<Item = Self> {
-        let ways = ANSWERS_TRIED.pow(3);
-        (0..ways).map(|way| Self {
-            tender: way % ANSWERS_TRIED,
-            quiet_area: way / ANSWERS_TRIED % ANSWERS_TRIED,
-            event_from_the_last: way / ANSWERS_TRIED.pow(2),
-            ..self.clone()
-        })
     }
 }
 
@@ -167,8 +147,6 @@ impl Month {
         let answers = Answers {
             battle: random.pick(battles).unwrap(),
             tender: random.below(3),
-            quiet_area: 0,
-            event_from_the_last: 0,
         };
         let mut sim = home_with_the_pack();
         sim.state_mut().ledger.aether = random.purse();
@@ -261,33 +239,37 @@ fn open_orders(sim: &HomeSim) -> Vec<HomeAction> {
     orders
 }
 
-/// The Aims at the close of a Month that obeys every hint from now on.
-fn aims_of_obeying(sim: HomeSim, answers: &Answers) -> Aims {
-    aims_of_taking(sim, answers, next_step)
+/// Does what `step` names, or lets time run where it names no order.
+fn take(sim: &mut HomeSim, step: &NextStep, answers: &Answers) {
+    match obey(sim, step, |sim, card| answers.settle(sim, card)) {
+        Some(action) => give(sim, action),
+        None => run_to_the_next_moment(sim),
+    }
 }
 
-/// The Aims at the close of a Month that from now on takes the steps that `step_in` names.
-fn aims_of_taking(
-    mut sim: HomeSim,
-    answers: &Answers,
-    step_in: impl Fn(&HomeSim) -> NextStep,
-) -> Aims {
+/// The Aims at the close of a Month that obeys every hint from now on.
+fn aims_of_obeying(mut sim: HomeSim, answers: &Answers) -> Aims {
     while !sim.ledger().closed {
-        let step = step_in(&sim);
-        match obey(&sim, &step, |sim, card| answers.settle(sim, card)) {
-            Some(action) => give(&mut sim, action),
-            None => run_to_the_next_moment(&mut sim),
-        }
+        let step = next_step(&sim);
+        take(&mut sim, &step, answers);
     }
-    Aims(sim.summary().expect("the Month is closed").aims)
+    Aims::at_the_close(&sim)
 }
 
 #[derive(Clone)]
 struct Aims(Vec<AimResult>);
 
 impl Aims {
+    fn at_the_close(sim: &HomeSim) -> Self {
+        Self(sim.summary().expect("the Month is closed").aims)
+    }
+
     fn met(&self) -> usize {
         self.0.iter().filter(|aim| aim.met).count()
+    }
+
+    fn are_all_met(&self) -> bool {
+        self.0.iter().all(|aim| aim.met)
     }
 
     /// The Aims met here and missed in `other`.
