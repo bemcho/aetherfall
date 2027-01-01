@@ -75,6 +75,7 @@ fn the_inside_is_drawn_only_when_somebody_can_see_it() {
     assert!(world.get::<NotShadowCaster>(outside[1]).is_none());
     let sight = Sight {
         feet: Vec3::new(-0.5, 0.2, 0.4),
+        head: Vec3::new(-0.5, 1.8, 0.4),
         eye: Vec3::new(0., 2., 5.),
     };
     for (look, wanted) in [
@@ -197,6 +198,13 @@ fn an_eye_as_near_as_the_players_own_does_not_go_into_the_wall() {
     let wall = |_: Vec3, _: Vec3| 0.4;
     assert_eq!(cut_open().way_through(0., [at(0.8), at(1.3)], wall), 0.4);
     assert_eq!(cut_open().way_through(0., [at(0.8), at(1.6)], wall), 1.);
+
+    // Somebody lies by the wall and looks up: the floor lets the eye only 0.5 m far.
+    let lying = at(0.8) - Vec3::Y * 1.25 * UNITS_PER_M;
+    let wanted = lying + Vec3::new(0., -2.3, 4.4) * UNITS_PER_M;
+    let floor_behind_the_wall = |from: Vec3, _: Vec3| if from == lying { 0.06 } else { 0. };
+    let way = cut_open().way_through(0., [lying, wanted], floor_behind_the_wall);
+    assert_eq!(way, 0.06);
 }
 
 fn is_lit(world: &mut World) -> [bool; 2] {
@@ -258,11 +266,15 @@ fn a_tower_stays_open_and_lit_until_nothing_of_it_stands_before_the_eye() {
         assert_eq!(is_lit(&mut world), [is_open, false], "{case}");
     }
 
-    world.run_system_once(cut_open_for_the_player).unwrap();
     world.insert_resource(OnFoot::at(at(0., 0., 0.5), Vec2::ZERO));
     world.run_system_once(cut_open_for_the_player).unwrap();
     world.remove_resource::<OnFoot>();
     world.run_system_once(close_after_the_walk).unwrap();
+    assert_eq!(
+        world.resource::<LanternTowers>().reach_m(),
+        None,
+        "the next walk would begin with an open tower"
+    );
     world.run_system_once(look).unwrap();
     world.run_system_once(lamps::take_down).unwrap();
     assert_eq!(world.resource::<Looks>().0, [Look::Shut; 2]);
@@ -288,7 +300,13 @@ fn a_tower_opens_before_the_eye_is_placed_and_closes_after_it() {
     };
     assert!(with(|_| {}));
     // Each fits only if the two are not in order.
-    let needs: [fn(&mut App); 4] = [
+    let needs: [fn(&mut App); 5] = [
+        |app| {
+            app.add_systems(
+                PostUpdate,
+                between.after(look).before(close_behind_the_player),
+            );
+        },
         |app| {
             app.add_systems(
                 PostUpdate,

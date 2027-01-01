@@ -4,9 +4,9 @@
 //! - **One can look in.** Shut and seen from outside a tower is the city's own and nothing of its
 //!   inside is drawn. Through an open door all of it is. While the player is in it, the eye stays
 //!   behind them and the tower is cut open ([`pieces::Look`]).
-//! - **The eye and the tower agree.** What is cut open does not stop the eye. What is drawn does: the
-//!   floors under the player, and all of it for an eye as near as their own. The tower closes only when
-//!   nothing of it would stand between the two.
+//! - **The eye and the tower agree.** What the eye goes through is not drawn between it and the player.
+//!   The floor under them stops it, and all of the tower does when it is as near as their own eyes. The
+//!   tower closes only when nothing of it would stand between the two.
 //! - **The outside keeps its shadow** all the time, or the sun would shine on the stair.
 //! - **The doors.** The one at the foot is a house door of the city and moves with those
 //!   (`city_doors.rs`). The one to the terrace is here, with the edge that no fall goes over.
@@ -85,16 +85,27 @@ impl LanternTowers {
     }
 
     /// The share of the eye's way that is free if a cut open tower does not count. `way` is the share
-    /// that is free among everything.
+    /// that is free among everything. An eye that ends as near as the player's own sees all of the tower
+    /// and so is stopped by it.
     pub(super) fn way_through(
         &self,
         root_m: f32,
         [from, to]: [Vec3; 2],
         way: impl Fn(Vec3, Vec3) -> f32,
     ) -> f32 {
-        if from.distance(to) < OWN_EYES_M * UNITS_PER_M {
+        let free = self.way_past_the_open_one(root_m, [from, to], &way);
+        if free * from.distance(to) < OWN_EYES_M * UNITS_PER_M {
             return way(from, to);
         }
+        free
+    }
+
+    fn way_past_the_open_one(
+        &self,
+        root_m: f32,
+        [from, to]: [Vec3; 2],
+        way: impl Fn(Vec3, Vec3) -> f32,
+    ) -> f32 {
         let passes = self.0.iter().enumerate().find_map(|(tower, state)| {
             let ends = [from, to].map(|at| about_the_axis(tower, root_m, at));
             crossing(state.cut_open_over_m?, ends)
@@ -337,6 +348,7 @@ fn look(
             } else {
                 Look::CutOpen(Sight {
                     feet: about_the_axis(tower, root_m, walk.feet()),
+                    head: about_the_axis(tower, root_m, Vec3::from_array(camera.0.focus)),
                     eye: about_the_axis(tower, root_m, eye.translation),
                 })
             };

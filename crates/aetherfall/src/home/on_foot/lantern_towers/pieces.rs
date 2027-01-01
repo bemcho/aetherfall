@@ -32,6 +32,10 @@ const FLAME_FROM_AXIS_M: f32 = 0.82;
 const HEAD_M: f32 = 2.;
 /// A floor hides them sooner.
 const FLOOR_OVER_FEET_M: f32 = 1.;
+/// A step or the column hides the player if its middle is nearer than this to the eye's way to them:
+/// half of its own width and half of theirs.
+const STEP_BESIDE_M: f32 = 0.7;
+const COLUMN_BESIDE_M: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
@@ -157,6 +161,8 @@ impl Look {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sight {
     pub(super) feet: Vec3,
+    /// The player's own eyes, where the eye behind them looks.
+    pub(super) head: Vec3,
     pub(super) eye: Vec3,
 }
 
@@ -167,14 +173,21 @@ impl Sight {
             Piece::Foot => true,
             Piece::Terrace | Piece::Landing => {
                 self.is_low(FLOOR_M - LANDING_THICK_M, FLOOR_OVER_FEET_M)
+                    && (self.stands_on_the_terrace() || self.head.y.min(self.eye.y) > FLOOR_M)
             }
             Piece::WayIn | Piece::FootDoor => !self.is_before_the_player(WAY_IN),
             Piece::Step(step) => {
-                self.is_low(f32::from(step) * RISE_M - STEP_THICK_M, HEAD_M)
-                    && !self.hides_who_is_out(place(turn_of(step), STEP_MIDDLE_M))
+                let at = place(turn_of(step), STEP_MIDDLE_M);
+                let top_m = f32::from(step) * RISE_M;
+                self.is_low(top_m - STEP_THICK_M, HEAD_M)
+                    && !self.hides_who_is_out(at)
+                    && !self.hides_the_player(at, STEP_BESIDE_M, top_m)
             }
             Piece::Column { ring } => {
-                self.is_low(f32::from(ring) * RING_M, HEAD_M) && !self.hides_who_is_out(Vec2::ZERO)
+                let low_edge_m = f32::from(ring) * RING_M;
+                self.is_low(low_edge_m, HEAD_M)
+                    && !self.hides_who_is_out(Vec2::ZERO)
+                    && !self.hides_the_player(Vec2::ZERO, COLUMN_BESIDE_M, low_edge_m + RING_M)
             }
             Piece::Wall { strip, ring } => self.shows_the_wall(strip, ring),
             Piece::Lamp(lamp) => {
@@ -199,8 +212,26 @@ impl Sight {
         (at - self.feet.xz()).dot((self.eye - self.feet).xz()) > 0.
     }
 
-    /// Inside, the stair and the column on the eye's side are below the player's middle or beside
-    /// them. From the terrace they stand in the way.
+    fn stands_on_the_terrace(&self) -> bool {
+        self.feet.y > FLOOR_M - RISE_M / 2.
+    }
+
+    /// Whether it rises from below into the eye's view of the player from the middle up.
+    fn hides_the_player(&self, at: Vec2, beside_m: f32, top_m: f32) -> bool {
+        let back = (self.eye - self.feet).xz();
+        let length = back.length();
+        if length == 0. {
+            return false;
+        }
+        let from_the_player = at - self.feet.xz();
+        let behind_m = from_the_player.dot(back / length);
+        let aside_m = from_the_player.perp_dot(back / length).abs();
+        let middle_m = self.feet.y.midpoint(self.head.y);
+        let view_m = middle_m.lerp(self.eye.y, (behind_m / length).min(1.));
+        behind_m > 0. && aside_m < beside_m && top_m > view_m
+    }
+
+    /// From the terrace all of the stair and the column on the eye's side stands in the way.
     fn hides_who_is_out(&self, at: Vec2) -> bool {
         !is_inside(self.feet) && self.is_before_the_player(at)
     }
@@ -249,13 +280,18 @@ pub(super) fn flames() -> [Vec3; 3] {
 mod tests {
     use super::*;
 
+    /// How high somebody's eyes are over their feet.
+    const STANDING_M: f32 = 1.62;
+    const CROUCHED_M: f32 = 1.28;
+
     /// On the thirtieth step, seen from 5 m behind and above.
     fn on_the_stair() -> Sight {
         let at = place(turn_of(30), STEP_MIDDLE_M);
         let feet = Vec3::new(at.x, 30. * RISE_M, at.y);
         let back = place(turn_of(30) - 90., 4.8);
         let eye = feet + Vec3::new(back.x, 3., back.y);
-        Sight { feet, eye }
+        let head = feet + Vec3::Y * STANDING_M;
+        Sight { feet, head, eye }
     }
 
     fn walls_at(ring: u8) -> impl Iterator<Item = Piece> {
@@ -341,11 +377,101 @@ mod tests {
         // Looking out over the pond, the eye behind the lamp room.
         let feet = Vec3::new(0., FLOOR_M, -1.9);
         let eye = feet + Vec3::new(0., 3., 4.8);
-        let sight = Sight { feet, eye };
+        let head = feet + Vec3::Y * STANDING_M;
+        let sight = Sight { feet, head, eye };
         assert!(!is_inside(feet));
         assert!(sight.shows(Piece::Terrace) && sight.shows(Piece::Landing));
         assert!(!sight.shows(Piece::Column { ring: 30 }));
         assert!((1..=60).all(|step| !sight.shows(Piece::Step(step))));
+    }
+
+    /// On a step, `back` the turn of the way to the eye, which looks up by `up` degrees. The floor under
+    /// the feet stops it.
+    fn on_step(step: u8, eyes_m: f32, back: f32, up: f32) -> Sight {
+        let at = place(turn_of(step) + STEP_TURN / 2., STEP_MIDDLE_M);
+        let feet = Vec3::new(at.x, f32::from(step) * RISE_M, at.y);
+        let head = feet + Vec3::Y * eyes_m;
+        let (sin, cos) = up.to_radians().sin_cos();
+        let level = place(back, 5. * cos);
+        let way = Vec3::new(level.x, 0.15 - 5. * sin, level.y);
+        let free = if way.y < 0. {
+            ((eyes_m - 0.12) / -way.y).min(1.)
+        } else {
+            1.
+        };
+        let eye = head + way * free;
+        Sight { feet, head, eye }
+    }
+
+    /// Whether this place, given as its turn, distance from the axis and height, is in the stone.
+    fn is_in(piece: Piece, [turn, from_axis_m, height_m]: [f32; 3]) -> bool {
+        match piece {
+            Piece::Step(step) => {
+                let top_m = f32::from(step) * RISE_M;
+                (0.25..WALL_M).contains(&from_axis_m)
+                    && (turn - turn_of(step)).rem_euclid(360.) < STEP_TURN
+                    && (top_m - STEP_THICK_M..top_m).contains(&height_m)
+            }
+            Piece::Column { ring } => {
+                let low_edge_m = f32::from(ring) * RING_M;
+                from_axis_m < 0.25 && (low_edge_m..low_edge_m + RING_M).contains(&height_m)
+            }
+            Piece::Landing | Piece::Terrace => {
+                let is_over_it = if piece == Piece::Landing {
+                    (0.25..1.18).contains(&from_axis_m) && (146. ..214.).contains(&turn)
+                } else {
+                    (1.18..2.31).contains(&from_axis_m)
+                };
+                is_over_it && (FLOOR_M - LANDING_THICK_M..FLOOR_M).contains(&height_m)
+            }
+            _ => unreachable!("only what one walks on, and the column"),
+        }
+    }
+
+    /// Fails if the eye sees stone in the place of somebody on the stair, wherever it looks from.
+    #[test]
+    fn nothing_that_is_drawn_stands_between_the_eye_and_the_players_head() {
+        let steps = (1..=60).map(Piece::Step);
+        let rings = (0..33).map(|ring| Piece::Column { ring });
+        let pieces: Vec<_> = steps
+            .chain(rings)
+            .chain([Piece::Landing, Piece::Terrace])
+            .collect();
+        for step in 1..=60_u8 {
+            for (back, up) in (0..18_u8).flat_map(|back| (0..=9_u8).map(move |up| (back, up))) {
+                for eyes_m in [STANDING_M, CROUCHED_M] {
+                    let [back, up] = [f32::from(back) * 20., f32::from(up) * 12. - 60.];
+                    let sight = on_step(step, eyes_m, back, up);
+                    let shown: Vec<_> =
+                        pieces.iter().filter(|&&piece| sight.shows(piece)).collect();
+                    for share in 0..=50_u8 {
+                        let at = sight.head.lerp(sight.eye, f32::from(share) / 50.);
+                        let turn = (-at.x).atan2(at.z).to_degrees().rem_euclid(360.);
+                        let at = [turn, at.xz().length(), at.y];
+                        let between = shown.iter().find(|&&&piece| is_in(piece, at));
+                        assert_eq!(between, None, "step {step}, back {back}, {up} up, {eyes_m}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fails if so much is cut away that the player stands in the air.
+    #[test]
+    fn the_steps_at_the_players_feet_are_drawn_from_every_side() {
+        for step in 2..=60_u8 {
+            for back in 0..36_u8 {
+                for up in [-60., -20., 0., 30., 45.] {
+                    let sight = on_step(step, STANDING_M, f32::from(back) * 10., up);
+                    for near in step - 1..=(step + 1).min(60) {
+                        assert!(
+                            sight.shows(Piece::Step(near)),
+                            "{near} seen from {step}, back {back}0, {up} up"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Fails if a lamp stays in the air after its wall has gone, or goes before it.
