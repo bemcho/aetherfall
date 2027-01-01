@@ -567,25 +567,9 @@ pub(crate) mod tests {
     use super::*;
 
     mod pause;
+    mod scratch;
 
-    /// A folder for the files one test writes, removed when the test ends.
-    pub(crate) struct Scratch(pub PathBuf);
-
-    impl Scratch {
-        pub(crate) fn new(test: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("aetherfall-{}-{test}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("a scratch folder");
-            Self(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    pub(crate) use self::scratch::Scratch;
 
     pub(crate) const FRAME: Duration = Duration::from_millis(50);
     pub(crate) const SKELETON_SCENARIO: &str = concat!(

@@ -1719,23 +1719,15 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   whether the name still has its last spot.
 - **Found:** 24/12/2026, agent3. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/vigil-label-alarm/`.
 
-## Save and font tests can exceed 10 s under load
+## The font test can exceed 10 s under load
 
-- **What and how it shows:** `a_save_due_during_a_write_is_written_after_it` in
-  `crates/aetherfall/src/home/driver.rs` failed with "the save writer is still busy" (`WRITER_LIMIT`).
-  Its write goes through the one `IoTaskPool` that all tests of the program share, and to the disk.
-- **Found** on 25/12/2026 while pinning city r9, once in 2,447 `home::` tests (test job
-  `6b5d7651f6e449099fd20f2d64314d19`), with a computer short of memory and a slow disk beside it.
-- **Repeated on 29/12/2026** while checking city r18 at `1bd9f16e`. Gate
-  `a7f2c3e1055a4b9588c22f461eb4a0de` hit the same deadline in four save tests and
-  in `finish_server_load` in `crates/aetherfall/src/widgets.rs` while waiting for
-  Space Grotesk. All five passed together in 1.21 s in `febed6ad2c0d488b802dfaaab5e198ec`.
-  The same revision passed all 5,989 Rust tests in `69d502f1c5244ec0bb40d72e612cfe5f`
-  with much less disk pressure. Neither limit changed. Measure both the pool wait
-  and the time spent reading or writing during a cold run before selecting a fix.
-- **Not known:** whether the disk was slow or another test held the pool's threads.
-- **Suggested fix:** Give the writer's tests a pool of their own or a write that needs no disk, and
-  measure how long the write waits for a thread before raising the limit.
+- **What and how it shows:** `finish_server_load` in `crates/aetherfall/src/widgets.rs` gave up waiting for
+  Space Grotesk after 10 s in gates `a7f2c3e1` and `ef3c7f95` (29/12/2026), beside four save tests.
+- **Known:** the save tests waited for the disk (26.6 s for one save beside a big copy, job `faeb7c6a`), and
+  held the four threads that also load fonts. Since 01/01/2027 the tests' folders are in memory
+  (`crates/aetherfall/src/tests/scratch.rs`), so on Linux saves no longer hold those threads.
+- **Not known:** whether the font test still fails. It reads its file from the disk. Delete this entry when
+  it has stayed green for some weeks.
 
 ## The F3 preview shows black roofs and names without plates for some seconds
 
@@ -1782,6 +1774,16 @@ Of 338,368 reached floors 13 stand in r17 only and 5 in r18 only. No named place
 A cure would measure the edge in units, and judge the slope over a foot's width. The game's own body judges the
 slope by triangle too (`gt_collision`, `sweep.rs`), so a cure of the check alone would part it from the game.
 Before that, count the floors within a degree of the limit.
+
+## Three tool tests run nothing when started as scripts, and say so nowhere
+
+`tools/test_walk_flags.py`, `tools/test_walk_splash.py` and
+`tools/test_walk_table_pilot.py` have no `unittest.main()`. Started as
+`python3 tools/test_walk_flags.py` they run no test and exit 0, which reads as
+green. The gate runs them through `unittest discover`, so it is not affected.
+Found 01/01/2027 in `task/home-three-displays`. Suggested fix: add the usual
+last two lines to the three files, and a small test that every
+`tools/test_*.py` has them.
 
 ## A garden test can count another test's log line
 
