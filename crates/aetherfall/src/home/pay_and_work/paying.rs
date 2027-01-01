@@ -1,6 +1,6 @@
 //! One sound for what the player pays. It follows the day book, never a button, so a refused
 //! payment is silent and a new kind of payment is heard by itself.
-use af_home::day_book::DayBook;
+use af_home::day_book::{DayBook, Fact, Line};
 use bevy::prelude::*;
 use gt_settings::{BaseVolume, VolumeChannel};
 
@@ -60,20 +60,29 @@ fn hear_the_payment(
 
 fn costs_in(book: &DayBook) -> usize {
     let lines = book.pages().iter().flat_map(|page| &page.lines);
-    lines.filter(|line| line.aether < 0).count()
+    lines.filter(|line| is_paid(line)).count()
+}
+
+/// Events can turn a day's income into a loss, which is no payment.
+fn is_paid(line: &Line) -> bool {
+    line.aether < 0 && !matches!(line.fact, Fact::Income { .. })
 }
 
 #[cfg(test)]
 mod tests {
     use af_home::{
         command::HomeAction,
+        data::HomeData,
+        events::Pending,
         ids::{BenchId, PlotId},
         jobs::JobChoice,
+        sim::HomeSetup,
         testkit,
+        time::dusk_of,
     };
 
     use super::*;
-    use crate::home::{driver::HomeSpeed, home_app_mounting};
+    use crate::home::{HomeScratch, driver::ChosenMonth, home_app_mounting};
 
     /// A paused Month on its first day, its start card put away.
     fn month() -> App {
@@ -150,18 +159,43 @@ mod tests {
     }
 
     #[test]
-    fn a_month_that_opens_with_old_payments_is_silent() {
+    fn a_dusk_that_takes_aether_is_no_payment() {
+        let mut state = testkit::state_of(&testkit::home());
+        state.ledger.pending.push(Pending::Income {
+            until_day: 9,
+            aether_per_day: -100,
+            id: "high-storm".into(),
+        });
+        let data = HomeData::builtin().unwrap();
+        let mut sim = testkit::from_state(data, HomeSetup::first_month(1), state);
+        testkit::dismiss_start_card(&mut sim);
+        testkit::run_to_tick(&mut sim, dusk_of(1) + 1);
+        let pages = sim.day_book().pages();
+        let mut lines = pages.iter().flat_map(|page| &page.lines);
+        assert!(lines.any(|line| line.aether < 0));
+        assert_eq!(costs_in(sim.day_book()), 0);
+    }
+
+    #[test]
+    fn a_loaded_month_is_silent_until_its_next_payment() {
         let mut app = month();
         let mut paid = testkit::home();
         testkit::dismiss_start_card(&mut paid);
         testkit::act(&mut paid, GREENHOUSE);
-        let world = app.world_mut();
-        world.resource_mut::<HomeGame>().sim = paid;
-        // As the driver does with each Month it opens.
-        *world.resource_mut::<CostsHeard>() = CostsHeard::default();
+        let path = app.world().resource::<HomeScratch>().0.0.join("slot.ron");
+        app.insert_resource(ChosenMonth::Read {
+            sim: Box::new(paid),
+            path,
+        });
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Home);
+        app.update();
         app.update();
         assert_eq!(costs(&app), 1);
         assert_eq!(sounds(&mut app), 0);
-        assert_eq!(app.world().resource::<HomeGame>().speed, HomeSpeed::Paused);
+        order(&mut app, [HomeAction::PlaceShelf { plot: PlotId(1) }]);
+        assert_eq!(costs(&app), 2);
+        assert_eq!(sounds(&mut app), 1);
     }
 }

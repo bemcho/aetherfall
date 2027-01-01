@@ -18,7 +18,7 @@ use crate::{
         nature::{HeardView, Hearer, Listening},
         scene::plot_top,
     },
-    pause::MatchPhase,
+    pause::{MatchPhase, pause_closed},
 };
 
 const FADE_S: f32 = 1.;
@@ -72,6 +72,11 @@ impl Default for Crews {
 }
 
 impl Crews {
+    /// Forgets where the work rests or is done: taken up again, it is heard at once.
+    fn keep_only(&mut self, at_work: &[Vec3]) {
+        self.places.retain(|place| at_work.contains(&place.at));
+    }
+
     /// The sound that begins at `at` now, if one does. A pause follows each that begins or ends.
     fn next_sound(
         &mut self,
@@ -152,11 +157,7 @@ struct Site<'w> {
 impl Site<'_> {
     /// Where people work within earshot now.
     fn places(&self, hearer: &Hearer, reach: f32) -> Vec<Vec3> {
-        let open = self.settings.is_none()
-            && self
-                .phase
-                .as_ref()
-                .is_none_or(|phase| *phase.get() == MatchPhase::Running);
+        let open = self.settings.is_none() && pause_closed(self.phase.as_ref().map(Res::clone));
         if !open || !hearer.clock_runs || !in_working_hours(hearer.hour, self.sounds.work.hours) {
             return vec![];
         }
@@ -169,64 +170,82 @@ impl Site<'_> {
     }
 }
 
+type Voices<'w, 's> = Query<'w, 's, (Entity, &'static mut AtWork, &'static mut BaseVolume)>;
+
 fn mix(
     mut commands: Commands,
     time: Res<Time<Real>>,
     site: Site,
     clips: Res<WorkClips>,
     mut crews: Local<Crews>,
-    mut voices: Query<(Entity, &mut AtWork, &mut BaseVolume)>,
+    mut voices: Voices,
 ) {
-    let sounds = &site.sounds.work;
     let Some(hearer) = site.listening.hearer() else {
         for (voice, ..) in &voices {
             commands.entity(voice).despawn();
         }
         return;
     };
+    let sounds = &site.sounds.work;
     let reach = site.scale.metres(sounds.reach_m);
     let places = site.places(&hearer, reach);
-    let full = volume_of(sounds.volume_db);
+    crews.keep_only(&places);
     let step = time.delta_secs() / FADE_S;
-    let mut playing = vec![vec![]; places.len()];
-    for (entity, mut voice, mut volume) in &mut voices {
-        let place = places.iter().position(|&at| at == voice.at);
-        let change = if place.is_some() { step } else { -step };
+    fade(&mut commands, &mut voices, &places, step);
+    for (_, voice, mut volume) in &mut voices {
+        let near = loudness(voice.at, &hearer, reach);
+        volume.set_if_neq(BaseVolume(volume_of(sounds.volume_db) * voice.level * near));
+    }
+    let now_s = time.elapsed_secs_f64();
+    for at in places {
+        let here = voices.iter().filter(|(_, voice, _)| voice.at == at);
+        let playing: Vec<usize> = here.map(|(_, voice, _)| voice.clip).collect();
+        if let Some(clip) = crews.next_sound(at, &playing, now_s, sounds) {
+            info!("Home sound: {} at work", sounds.clips[clip]);
+            commands.spawn(voice_of(clip, clips.0[clip].clone(), at, &hearer, reach));
+        }
+    }
+}
+
+/// Brings the sounds of `places` up and lets all others go.
+fn fade(commands: &mut Commands, voices: &mut Voices, places: &[Vec3], step: f32) {
+    for (entity, mut voice, _) in voices {
+        let change = if places.contains(&voice.at) {
+            step
+        } else {
+            -step
+        };
         voice.level = (voice.level + change).clamp(0., 1.);
         if voice.level <= 0. {
             commands.entity(entity).despawn();
-            continue;
-        }
-        volume.set_if_neq(BaseVolume(
-            full * voice.level * loudness(voice.at, &hearer, reach),
-        ));
-        if let Some(place) = place {
-            playing[place].push(voice.clip);
         }
     }
-    let now_s = time.elapsed_secs_f64();
-    for (at, playing) in places.into_iter().zip(playing) {
-        let Some(clip) = crews.next_sound(at, &playing, now_s, sounds) else {
-            continue;
-        };
-        info!("Home sound: {} at work", sounds.clips[clip]);
-        commands.spawn((
-            AtWork {
-                at,
-                clip,
-                level: 0.,
-            },
-            HomeScene,
-            AudioPlayer(clips.0[clip].clone()),
-            // The gain is ours: within reach the scale leaves only the side it comes from.
-            PlaybackSettings::DESPAWN
-                .with_spatial(true)
-                .with_spatial_scale(SpatialScale::new(1. / reach)),
-            VolumeChannel(AMBIENCE.into()),
-            BaseVolume(0.),
-            Transform::from_translation(hearer.root + at),
-        ));
-    }
+}
+
+/// A sound that begins silent: `mix` brings it up.
+fn voice_of(
+    clip: usize,
+    recording: Handle<AudioSource>,
+    at: Vec3,
+    hearer: &Hearer,
+    reach: f32,
+) -> impl Bundle {
+    (
+        AtWork {
+            at,
+            clip,
+            level: 0.,
+        },
+        HomeScene,
+        AudioPlayer(recording),
+        // The gain is ours: within reach the scale leaves only the side it comes from.
+        PlaybackSettings::DESPAWN
+            .with_spatial(true)
+            .with_spatial_scale(SpatialScale::new(1. / reach)),
+        VolumeChannel(AMBIENCE.into()),
+        BaseVolume(0.),
+        Transform::from_translation(hearer.root + at),
+    )
 }
 
 #[cfg(test)]
@@ -361,6 +380,9 @@ mod tests {
             hear_from(&mut app, silence);
             run_for(&mut app, 2);
             assert!(heard(&mut app).is_empty(), "{silence:?}");
+            hear_from(&mut app, day);
+            run_for(&mut app, 1);
+            assert_eq!(heard(&mut app).len(), 1, "at once after {silence:?}");
         }
         hear_from(&mut app, day);
         run_for(&mut app, 10);
