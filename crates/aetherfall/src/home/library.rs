@@ -57,14 +57,10 @@ const LIBRARY_WINDOW: Draggable = Draggable("library");
 const CARD_WIDTH_PX: f32 = 960.0;
 const DIALOG_MAX_PERCENT: f32 = 96.0;
 const COLUMN_GAP_PX: f32 = 20.0;
-// The home cards' height in the stack, above the HUD panels and the key hint chip.
-const CARD_Z: i32 = 10;
 
-// Look values from MOCK Library, with the list wide enough for the classics' pill on one line. The
-// Library covers the leads card when both are open.
+// Look values from MOCK Library, with the list wide enough for the classics' pill on one line.
 const LIBRARY_WIDTH_PX: f32 = 1300.0;
 const LIBRARY_HEIGHT_PERCENT: f32 = 86.0;
-const LIBRARY_Z: i32 = CARD_Z + 1;
 const SHELF_WIDTH_PX: f32 = 360.0;
 const RULE_PX: f32 = 2.0;
 
@@ -319,7 +315,6 @@ fn spawn_leads_card(commands: &mut Commands, look: &CardLook, card: LeadsCard) {
             FirstLine::TITLE,
             widgets::dialog_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
-            GlobalZIndex(CARD_Z),
             LEADS_WINDOW,
             HoldsTheClock,
         ))
@@ -626,7 +621,6 @@ fn spawn_library(commands: &mut Commands, look: &CardLook, panel: LibraryPanel) 
             panel,
             widgets::dialog_at(root),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
-            GlobalZIndex(LIBRARY_Z),
             LIBRARY_WINDOW,
         ))
         .observe(despawn_on_escape)
@@ -1579,8 +1573,12 @@ mod tests {
     const DEFAULT_LINE: &str =
         "If neither is pressed by the next dawn, the first lead (Lead 1) is taken.";
 
+    /// With the widgets, which give the windows their order.
     fn leads_app(sim: HomeSim) -> App {
-        let mut app = home_app_mounting(sim, mount_library);
+        let mut app = home_app_mounting(sim, |app| {
+            widgets::add_widget_behaviour(app);
+            mount_library(app);
+        });
         app.insert_resource(HomePack(Ok(test_pack())));
         app.update();
         app

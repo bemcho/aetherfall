@@ -293,7 +293,7 @@ mod tests {
         HomeSpeed::Two,
         HomeSpeed::Three,
     ];
-    const LOCKED_NOTICE: &str = "3x works from day 16";
+    const LOCKED_NOTICE: &str = "3x works from Day 16 of 45";
     const FIXED_STEP: Duration = Duration::from_millis(50);
 
     /// A new Month in live Home before its first step, on a laid-out screen. Its time stands still,
