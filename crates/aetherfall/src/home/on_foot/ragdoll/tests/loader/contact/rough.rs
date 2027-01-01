@@ -723,6 +723,21 @@ fn the_rail_coping_is_not_the_floor_under_a_boot() {
 }
 
 #[test]
+fn a_boot_on_the_tread_below_a_handrail_is_not_in_the_stone() {
+    let flight = climb::below_chest::low_obstacles()
+        .into_iter()
+        .find(|low| low.name.contains("rises 0.31"))
+        .expect("the handrail of a flight");
+    let rules = WalkRules::in_metres();
+    let probe = SkinProbe::new(&flight.stone, Vec3::ZERO, Vec3::NEG_Z, &rules);
+    let depth = |x, y| probe.depth_in_stone(&flight.stone, Vec3::new(x, y, -0.855));
+    let touches = depth(0.2524, 0.1555);
+    assert!(touches < 0.003, "on the tread at 0.155 m: {touches}");
+    let sunk = depth(0.4, 0.105);
+    assert!((sunk - 0.05).abs() < 0.001, "5 cm in that tread: {sunk}");
+}
+
+#[test]
 fn the_higher_tread_beside_a_boot_does_not_count_as_ground_under_it() {
     // Look along the stair, with the riser on the left. The edge is
     // just within the 5 mm ball used to bridge a crack in the floor.
