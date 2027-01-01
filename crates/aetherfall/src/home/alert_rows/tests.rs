@@ -248,6 +248,8 @@ fn the_notices_keep_clear_of_the_news_row_while_a_bench_is_open() {
             assert!(!news.is_empty());
             assert!(news.intersect(bar).is_empty(), "{news:?} over {bar:?}");
             assert_nothing_is_lost(&mut app, FOUR_NOTICES.len(), view);
+            let has_room = !is_job_panel_open || view == USUAL;
+            assert_eq!(whole_notices(&mut app) > 0, has_room, "{view:?}");
         }
     }
 }

@@ -325,7 +325,10 @@ mod tests {
         ids::{BenchId, ProjectId},
         measures::Measures,
         next_step::next_step,
-        testkit::{act_accepted, home, run_quietly_to_tick, set_measures, with_purse},
+        testkit::{
+            act_accepted, home, run_quietly_to_tick, run_to_tick, set_measures, start_day1,
+            with_purse,
+        },
         time::{dawn_of, dusk_of},
     };
 
@@ -602,6 +605,26 @@ mod tests {
             run_quietly_to_tick(&mut sim, tick);
             let words = hint_words(&step, &sim, &HomeText::builtin().unwrap());
             assert_eq!(words.what, what, "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn on_the_way_to_the_weighing_no_hour_is_named() {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dusk_of(10) + 1);
+        act_accepted(&mut sim, HomeAction::FileTender { area: Area::People });
+        run_to_tick(&mut sim, dawn_of(15) + 1);
+        act_accepted(&mut sim, HomeAction::GoToWeighing);
+        for tick in [sim.tick(), dusk_of(15) + 1] {
+            run_to_tick(&mut sim, tick);
+            assert_eq!(sim.day(), 15);
+            let step = NextStep::LetTimeRun {
+                until: Some(15),
+                open: None,
+            };
+            let words = hint_words(&step, &sim, &HomeText::builtin().unwrap());
+            assert_eq!(words.what, "Let time run.", "tick {tick}");
         }
     }
 
