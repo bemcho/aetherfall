@@ -4,6 +4,7 @@
 use super::{
     super::super::{
         climb::take_refusals,
+        jump::Jump,
         stone::{ClimbCheck, Footing},
         walker::{TURN_RATE, turn_between, yaw_of},
     },
@@ -612,6 +613,31 @@ fn who_hits_a_wall_in_a_jump_along_a_low_rail_is_not_pulled_over_it() {
     }
 }
 
+/// From standing, a key along the rail that is let go again before the hands can reach it.
+#[test]
+fn a_key_let_go_in_the_air_still_says_where_the_player_wanted_to_go() {
+    let on = stone(&obstacle(1.1, THICK_M, 0.));
+    for rate in RATES {
+        let mut w = at(Vec3::Z * -0.3);
+        w.facing = std::f32::consts::FRAC_PI_2;
+        let jump = Jump::new(w.feet, Vec2::ZERO, Vec2::ZERO, &WalkRules::in_metres());
+        w.posture = Posture::InTheAir(jump);
+        for frame in 0..2 * rate {
+            let keys = if frame < rate / 5 {
+                keys_towards(90.)
+            } else {
+                default()
+            };
+            next(&mut w, &on, keys, 1. / f32::from(rate));
+            assert!(
+                !matches!(w.posture, Posture::Climbing(_)),
+                "{rate} Hz: {w:?}"
+            );
+        }
+        assert_eq!(w.posture, Posture::Standing, "{rate} Hz");
+    }
+}
+
 /// The key counts and not the nose, which the way along the rail turns.
 #[test]
 fn a_key_towards_a_low_rail_leads_over_it_from_a_jump_along_it() {
@@ -711,6 +737,8 @@ const OUT_AGAIN_S: f32 = 2.5;
 struct Shut<'a> {
     stone: &'a Stone,
     shuts: fn(Vec3, Vec3) -> bool,
+    /// Deep water has risen over all the ground.
+    flooded: bool,
 }
 
 impl Footing for Shut<'_> {
@@ -736,7 +764,7 @@ impl Footing for Shut<'_> {
     }
 
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
-        self.stone.is_in_deep_water(feet, limits)
+        self.flooded || self.stone.is_in_deep_water(feet, limits)
     }
 
     fn climbing_stone(&self) -> Option<&Stone> {
@@ -763,31 +791,123 @@ fn pressed(on: &Stone, start: Walker, rate: u16, seconds: f32) -> Walker {
 
 #[test]
 fn a_shut_way_keeps_nobody_in_the_movement_for_good() {
-    let on = stone(&obstacle(1., THICK_M, 0.));
-    let shut = Shut {
-        stone: &on,
-        shuts: |_, _| true,
-    };
-    for rate in RATES {
-        let dt = 1. / f32::from(rate);
-        let moments: Vec<_> = (0_u16..)
-            .map(|tenths| f32::from(tenths) * 0.1)
-            .map(|seconds| (seconds, pressed(&on, at(Vec3::ZERO), rate, seconds)))
-            .take_while(|(_, w)| matches!(w.posture, Posture::Climbing(_)))
-            .collect();
-        assert!(moments.len() > 10, "only {} at {rate} Hz", moments.len());
-        for (seconds, mut w) in moments {
-            let mut waited_s = 0.;
-            while w.posture != Posture::Standing {
-                next(&mut w, &shut, default(), dt);
-                waited_s += dt;
-                assert!(!held(&w), "hangs, shut after {seconds} s at {rate} Hz");
+    for (name, on, begin) in movements_over() {
+        let shut = shut_for_good(&on);
+        for rate in RATES {
+            for (seconds, w) in moments_of(begin(&on, rate), &on, rate) {
+                let out = out_of_it(w, &shut, rate);
                 assert!(
-                    waited_s < OUT_AGAIN_S,
-                    "shut after {seconds} s at {rate} Hz: {w:?}"
+                    out.is_some(),
+                    "{name}, shut after {seconds:.1} s at {rate} Hz: {w:?}"
                 );
             }
-            assert!(on.is_clear(w.feet, WalkRules::in_metres().body()), "{w:?}");
+        }
+    }
+}
+
+fn shut_for_good(on: &Stone) -> Shut<'_> {
+    Shut {
+        stone: on,
+        shuts: |_, _| true,
+        flooded: false,
+    }
+}
+
+type Begins = fn(&Stone, u16) -> Walker;
+
+/// The ways over an obstacle that the player cannot let go of, each just begun.
+fn movements_over() -> [(&'static str, Stone, Begins); 3] {
+    let from_standing: Begins = |on, rate| pressed(on, at(Vec3::ZERO), rate, 0.);
+    [
+        (
+            "without a hang",
+            stone(&obstacle(1., THICK_M, 0.)),
+            from_standing,
+        ),
+        (
+            "the fitted vault",
+            stone(&obstacle(1., 0.07, 0.)),
+            from_standing,
+        ),
+        (
+            "the pull out of a hang",
+            stone(&obstacle(2.3, 3., 0.)),
+            pulls_out_of_a_hang,
+        ),
+    ]
+}
+
+fn pulls_out_of_a_hang(on: &Stone, rate: u16) -> Walker {
+    let mut w = pressed(on, at(Vec3::Z * -0.44), rate, 1.);
+    assert!(held(&w), "{rate} Hz: {w:?}");
+    let forward = Steering {
+        forward: 1.,
+        ..default()
+    };
+    for _ in 0..rate {
+        next(&mut w, on, forward, 1. / f32::from(rate));
+        if !held(&w) {
+            return w;
+        }
+    }
+    panic!("still hangs at {rate} Hz: {w:?}");
+}
+
+/// The movement that `w` has begun, at each tenth of a second until it ends.
+fn moments_of(mut w: Walker, on: &Stone, rate: u16) -> Vec<(f32, Walker)> {
+    let dt = 1. / f32::from(rate);
+    let mut moments = vec![];
+    for frame in 0..5 * rate {
+        if !matches!(w.posture, Posture::Climbing(_)) {
+            break;
+        }
+        if frame % (rate / 10) == 0 {
+            moments.push((f32::from(frame) * dt, w));
+        }
+        next(&mut w, on, default(), dt);
+    }
+    assert!(moments.len() > 10, "only {} at {rate} Hz", moments.len());
+    moments
+}
+
+/// Where the walker stands again, no key pressed. Nothing for who is kept too long.
+fn out_of_it(mut w: Walker, shut: &Shut, rate: u16) -> Option<Walker> {
+    for _ in 0..(OUT_AGAIN_S * f32::from(rate)) as u16 {
+        next(&mut w, shut, default(), 1. / f32::from(rate));
+        assert!(!held(&w), "hangs at {rate} Hz: {w:?}");
+        assert!(
+            shut.is_clear(w.feet, WalkRules::in_metres().body()),
+            "{rate} Hz: {w:?}"
+        );
+        if w.posture == Posture::Standing {
+            return Some(w);
+        }
+    }
+    None
+}
+
+/// The fall would end in the water. So who is over it stands where the climb began.
+#[test]
+fn nobody_falls_into_deep_water_where_the_way_is_shut() {
+    for (name, on, begin) in movements_over() {
+        let flooded = Shut {
+            flooded: true,
+            ..shut_for_good(&on)
+        };
+        for rate in RATES {
+            let (_, mut w) = moments_of(begin(&on, rate), &on, rate)[10];
+            let Posture::Climbing(climb) = w.posture else {
+                panic!("{name}: {w:?}");
+            };
+            for _ in 0..2 * rate {
+                next(&mut w, &flooded, default(), 1. / f32::from(rate));
+                assert!(
+                    !matches!(w.posture, Posture::InTheAir(_)),
+                    "{name}, {rate} Hz: {w:?}"
+                );
+            }
+            assert_eq!(w.posture, Posture::Standing, "{name}, {rate} Hz");
+            assert_eq!(w.feet, climb.from, "{name}, {rate} Hz");
         }
     }
 }
@@ -839,6 +959,7 @@ fn what_hangs_over_the_end_of_the_swing_is_met_at_the_press() {
             let share = (AT - from.z) / (to.z - from.z);
             (0. ..=1.).contains(&share) && from.y.lerp(to.y, share) > LOWEST_M
         },
+        flooded: false,
     };
     for rate in RATES {
         let mut w = at(Vec3::Z * -0.44);
@@ -884,6 +1005,7 @@ fn a_hang_is_not_left_for_a_swing_that_is_shut() {
     let shut_past_the_landing = Shut {
         stone: &on,
         shuts: |from, to| from.z.min(to.z) < -2.,
+        flooded: false,
     };
     let forward = Steering {
         forward: 1.,
