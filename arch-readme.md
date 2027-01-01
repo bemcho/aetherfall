@@ -126,7 +126,7 @@ The [Home driver](crates/aetherfall/src/home/driver.rs) advances the shared
 `HomeGame` at 4 Hz at normal speed and suspends the clock during battle. Both
 Rock City panels read that game, and F5 advances it by up to one day. The
 [speed controls](crates/aetherfall/src/home/input.rs) bind Space to pause or
-resume, Minus to 1× and Equal to 3× once unlocked. The driver resolves the
+resume, 0 to 1×, Minus to 2× and Equal to 3×. The driver resolves the
 [save path](crates/af_home/src/save.rs) from `--home-save`, defaulting to
 `aetherfall/home/save.ron` under the user's data directory.
 `--home-record FILE` records Home commands, including actions applied at a

@@ -2154,7 +2154,7 @@ fn without_its_rooms_nobody_walks_through_the_shut_gate() {
 struct ClockRow {
     buttons: ClockButtons,
     date: Rect,
-    /// Pause/play, 2x and 3x.
+    /// Pause, play, 2x and 3x.
     time_buttons: [Rect; 4],
 }
 
@@ -2230,11 +2230,11 @@ fn the_walk_button_stands_after_3x_and_moves_neither_the_date_nor_a_time_button(
 fn at_1280_by_720_the_time_buttons_are_where_the_walks_click_them() {
     let (row, walk, _) = with_and_without_the_walk_button(SCREEN);
     let middles = row.time_buttons.map(|button| button.center());
-    for (middle, x) in middles.into_iter().zip([750., 786., 830., 882.]) {
+    for (middle, x) in middles.into_iter().zip([759., 789., 827., 873.]) {
         assert!(middle.distance(Vec2::new(x, 28.)) <= 1., "{middle}");
     }
     assert!(
-        walk.center().distance(Vec2::new(930., 28.)) <= 1.,
+        walk.center().distance(Vec2::new(918., 28.)) <= 1.,
         "{walk:?}"
     );
 }

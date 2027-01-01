@@ -66,19 +66,19 @@ pub(super) struct ClockHolds<'w, 's> {
 }
 
 impl ClockHolds<'_, '_> {
-    /// The first thing that holds the clock. A replay reads no keys, the Pause menu and Settings
-    /// hold the clock, a closed Month takes no step, the Bench panel pauses it every frame, and
-    /// under a blocking card it takes no step.
+    /// The first thing that holds the clock. A closed Month takes no step ever again, whatever lies
+    /// over it. A replay reads no keys, the Pause menu and Settings hold the clock, the Bench panel
+    /// pauses it every frame, and under a blocking card it takes no step.
     pub(super) fn hold(&self, game: &HomeGame) -> Option<ClockHold> {
         let menu_open = self
             .phase
             .as_ref()
             .is_some_and(|phase| *phase.get() == MatchPhase::PauseMenu);
         [
+            (game.sim.ledger().closed, ClockHold::ClosedMonth),
             (self.replay.is_some(), ClockHold::Replay),
             (menu_open, ClockHold::PauseMenu),
             (self.settings.is_some(), ClockHold::Settings),
-            (game.sim.ledger().closed, ClockHold::ClosedMonth),
             (!self.bench_panels.is_empty(), ClockHold::BenchPanel),
             (game.sim.blocked(), ClockHold::Card),
         ]
@@ -697,6 +697,11 @@ mod tests {
         stand(&mut app, closed, HomeSpeed::One);
         assert_eq!(grey(&mut app), TimeButton::ALL);
         assert!(going_on(&mut app).is_empty(), "nothing goes on");
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(MatchPhase::PauseMenu);
+        settle(&mut app);
+        assert!(going_on(&mut app).is_empty(), "nor behind a menu");
     }
 
     #[test]
@@ -711,6 +716,8 @@ mod tests {
         settle(&mut app);
         assert_eq!(grey(&mut app), TimeButton::ALL);
         assert_eq!(going_on(&mut app), [Double]);
+        let light = ButtonLook::BrassInDimmed.ink();
+        assert_eq!(inks_of(&mut app, Double), (light, light, None));
         app.world_mut()
             .resource_mut::<NextState<MatchPhase>>()
             .set(MatchPhase::Running);

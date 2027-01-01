@@ -47,9 +47,9 @@ bench_1_idle=640:219
 # Bench 2's first option once its list is scrolled to the end.
 bench_2_idle=640:214
 assign_benches=640:619
-pause=750:28
-two_times=830:28
-three_times=882:28
+pause=759:28
+two_times=827:28
+three_times=873:28
 close_the_month=640:517
 # The lit button at the foot of the closing page.
 start_a_new_month=640:549

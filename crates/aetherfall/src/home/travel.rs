@@ -23,6 +23,7 @@ use super::{
     cards::LoadedAtTheGate,
     driver::{self, HomeEventMsg, HomeGame, HomeLook, SaveWriter, write_the_save_now},
     hud_alerts::HomeAlerts,
+    input::{PreviousSpeed, set_speed},
     text::{HomeText, faction_name, result_name_text},
     watch::WatchView,
 };
@@ -279,10 +280,9 @@ fn leave_on_the_card(
 }
 
 /// Home again: the Month goes on by itself.
-fn come_home(mut game: ResMut<HomeGame>) {
+fn come_home(mut game: ResMut<HomeGame>, mut previous: ResMut<PreviousSpeed>) {
     if game.speed == HomeSpeed::Paused {
-        game.speed = HomeSpeed::One;
-        info!("Home speed: 1x");
+        set_speed(&mut game, &mut previous, HomeSpeed::One);
     }
 }
 
@@ -997,6 +997,22 @@ mod tests {
         lose_and_come_home(&mut app);
 
         assert_the_month_goes_on(&mut app);
+    }
+
+    #[test]
+    fn after_the_battle_space_resumes_the_speed_home_ran_at_since() {
+        let scratch = Scratch::new("travel-speed-after");
+        let mut app = gone_to_the_battle_past_the_trial(&scratch);
+        home_mut(&mut app).speed = HomeSpeed::Paused;
+        app.insert_resource(PreviousSpeed(HomeSpeed::Three));
+
+        lose_and_come_home(&mut app);
+        assert_eq!(home(&app).speed, HomeSpeed::One);
+        // As the Bench panel does it.
+        home_mut(&mut app).speed = HomeSpeed::Paused;
+        tap(&mut app, KeyCode::Space);
+
+        assert_eq!(home(&app).speed, HomeSpeed::One);
     }
 
     #[test]

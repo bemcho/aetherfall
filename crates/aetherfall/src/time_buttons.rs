@@ -12,19 +12,16 @@ use crate::{
 
 pub(crate) const BUTTON_PX: f32 = 40.0;
 /// Room for the arrow, the number and the same margin on both sides.
-const NUMBERED_BUTTON_WIDTH_PX: f32 = 48.0;
-/// A sign alone needs less, so that four buttons stand beside the date at 1280 px.
-const SIGN_BUTTON_WIDTH_PX: f32 = 32.0;
-/// The same two on a low window.
-const COMPACT_NUMBERED_WIDTH_PX: f32 = 42.0;
-const COMPACT_SIGN_WIDTH_PX: f32 = 26.0;
+const NUMBERED_BUTTON_WIDTH_PX: f32 = 42.0;
+/// A sign alone needs less, so that four buttons and Walk stand beside the date at 1280 px.
+const SIGN_BUTTON_WIDTH_PX: f32 = 26.0;
 /// The heading font at this size: thinner strokes fade on gold.
 const NUMBER_PX: f32 = 16.0;
 /// Text is blended in linear light, so the thin strokes of a dark number look pale on gold beside the
 /// solid arrows of the same ink. Drawing the ink again this far to the side gives them its weight.
 const THICKEN_ON_GOLD: Vec2 = Vec2::new(0.5, 0.0);
 /// Room for the number without its arrow.
-const SLIM_BUTTON_WIDTH_PX: f32 = 28.0;
+const SLIM_BUTTON_WIDTH_PX: f32 = 25.0;
 /// On a low window the top line has less room, so the buttons are lower there.
 pub(crate) const COMPACT_BUTTON_HEIGHT_PX: f32 = 20.0;
 const SIGN_PX: f32 = 18.0;
@@ -67,10 +64,8 @@ impl TimeButton {
     pub(crate) const fn width(self, room: ButtonRoom) -> f32 {
         match (room, self) {
             (ButtonRoom::Slim, _) => SLIM_BUTTON_WIDTH_PX,
-            (ButtonRoom::Full, Self::Pause | Self::Play) => SIGN_BUTTON_WIDTH_PX,
-            (ButtonRoom::Full, Self::Double | Self::Triple) => NUMBERED_BUTTON_WIDTH_PX,
-            (ButtonRoom::Compact, Self::Pause | Self::Play) => COMPACT_SIGN_WIDTH_PX,
-            (ButtonRoom::Compact, Self::Double | Self::Triple) => COMPACT_NUMBERED_WIDTH_PX,
+            (_, Self::Pause | Self::Play) => SIGN_BUTTON_WIDTH_PX,
+            (_, Self::Double | Self::Triple) => NUMBERED_BUTTON_WIDTH_PX,
         }
     }
 
