@@ -60,12 +60,13 @@ const CEILINGS: [(Kind, usize); 6] = [
     (Kind::Shelf, 308),
 ];
 
-/// The steps in `FEW_MONTHS` that lose an Aim which the Month without them meets.
+/// The steps in `FEW_MONTHS` that lose an Aim which the Month without them meets. No rule of the
+/// hint is against them.
 const COSTLY_STEPS: [(Cost, usize); 4] = [
-    (Cost::Unwarned, 0),
-    (Cost::Warned, 0),
-    (Cost::TradeUnwarned, 0),
-    (Cost::TradeWarned, 0),
+    (Cost::Unwarned, 4),
+    (Cost::Warned, 9),
+    (Cost::TradeUnwarned, 106),
+    (Cost::TradeWarned, 75),
 ];
 
 /// The same row of numbers for the same seed.
@@ -97,22 +98,42 @@ impl Random {
 }
 
 /// How every copy of a Month settles its cards.
+#[derive(Clone)]
 struct Answers {
     battle: WeighingReport,
     /// Which use of the finding its Tender names.
     tender: usize,
+    /// Which area a quiet Say names.
+    quiet_area: usize,
+    /// Which answer an event gets, counted from its last.
+    event_from_the_last: usize,
 }
+
+/// So many answers to each kind of card are tried.
+const ANSWERS_TRIED: usize = 3;
 
 impl Answers {
     fn settle(&self, sim: &HomeSim, card: &Prompt) -> HomeAction {
         let mut answers = answers_to(sim, card, &self.battle);
         let at = match card {
             Prompt::Tender => self.tender % answers.len(),
-            // It costs neither Aether nor a Bench, so a fuller purse does not answer differently.
-            Prompt::Event { .. } => answers.len() - 1,
+            Prompt::QuietSay { .. } => self.quiet_area % answers.len(),
+            // The last costs neither Aether nor a Bench, so a fuller purse does not answer differently.
+            Prompt::Event { .. } => answers.len() - 1 - self.event_from_the_last % answers.len(),
             _ => 0,
         };
         answers.swap_remove(at)
+    }
+
+    /// The same battle with its cards settled in each way that is tried.
+    fn in_all_ways(&self) -> impl Iterator<Item = Self> {
+        let ways = ANSWERS_TRIED.pow(3);
+        (0..ways).map(|way| Self {
+            tender: way % ANSWERS_TRIED,
+            quiet_area: way / ANSWERS_TRIED % ANSWERS_TRIED,
+            event_from_the_last: way / ANSWERS_TRIED.pow(2),
+            ..self.clone()
+        })
     }
 }
 
@@ -146,6 +167,8 @@ impl Month {
         let answers = Answers {
             battle: random.pick(battles).unwrap(),
             tender: random.below(3),
+            quiet_area: 0,
+            event_from_the_last: 0,
         };
         let mut sim = home_with_the_pack();
         sim.state_mut().ledger.aether = random.purse();

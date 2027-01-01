@@ -1,6 +1,10 @@
 //! The hint held against doing without it. Where it names work or a use, the Month is played on
 //! twice: once it obeys every hint, and once it never gives this one order and obeys the hint in all
 //! else. A step that leaves an Aim missed, which the Month without it meets, is a case.
+//!
+//! Both Months settle their cards by the same rule, and a finding brings a card that the other Month
+//! does not have. So a case can be the fault of that rule: where fewer Aims are met, both are played
+//! again with their cards settled in all the ways tried, and the best of each is told.
 
 use super::{Aims, Month, aims_of_obeying, aims_of_taking};
 use crate::{
@@ -16,7 +20,7 @@ use crate::{
     time::{Day, HomeTick},
 };
 use af_sim::fixed::{AETHER60_PER_AETHER, Aether60};
-use std::{cmp::Ordering, fmt};
+use std::{cmp::Ordering, collections::BTreeMap, fmt};
 
 const CASES_TOLD: usize = 5;
 
@@ -113,6 +117,35 @@ impl Cost {
             (Ordering::Less, _) => None,
         }
     }
+
+    fn meets_fewer_aims(self) -> bool {
+        matches!(self, Self::Unwarned | Self::Warned)
+    }
+}
+
+/// The most Aims that are met when the cards are settled in the best way.
+#[derive(Debug)]
+struct MostMet {
+    with_it: usize,
+    without_it: usize,
+}
+
+impl MostMet {
+    fn of(sim: &HomeSim, month: &Month, left_out: &LeftOut) -> Self {
+        let most = |step_in: &dyn Fn(&HomeSim) -> NextStep| {
+            let ways = month.answers.in_all_ways();
+            let met = ways.map(|answers| aims_of_taking(copy_of(sim), &answers, step_in).met());
+            met.max().expect("there are ways to settle the cards")
+        };
+        Self {
+            with_it: most(&next_step),
+            without_it: most(&|sim| next_step_without(sim, left_out)),
+        }
+    }
+
+    fn is_less_with_it(&self) -> bool {
+        self.with_it < self.without_it
+    }
 }
 
 /// `Month::of(seed)` plays to it again.
@@ -125,6 +158,32 @@ struct Case {
     hint: NextStep,
     with_it: Aims,
     without_it: Aims,
+    /// Asked only where fewer Aims are met.
+    most_met: Option<MostMet>,
+}
+
+impl Case {
+    fn lost(&self) -> Vec<Aim> {
+        self.without_it.gained_over(&self.with_it)
+    }
+
+    fn won(&self) -> Vec<Aim> {
+        self.with_it.gained_over(&self.without_it)
+    }
+
+    /// Its hint and what it does to the Aims, without particulars.
+    fn sort(&self) -> String {
+        let hint = match &self.hint {
+            NextStep::PutToWork { work, .. } => format!("{:?} {:?}", work.start, work.job),
+            NextStep::BuildUse { use_id, .. } => format!("Build {use_id}"),
+            other => unreachable!("{other:?} is no order"),
+        };
+        format!("{hint}: lost {:?}, won {:?}", self.lost(), self.won())
+    }
+
+    fn stays_in_all_ways(&self) -> bool {
+        self.most_met.as_ref().is_some_and(MostMet::is_less_with_it)
+    }
 }
 
 impl fmt::Display for Case {
@@ -137,12 +196,14 @@ impl fmt::Display for Case {
             ..
         } = self;
         let purse = self.purse / AETHER60_PER_AETHER;
-        let lost = self.without_it.gained_over(&self.with_it);
-        let won = self.with_it.gained_over(&self.without_it);
+        let (lost, won) = (self.lost(), self.won());
         writeln!(
             f,
             "{cost:?}: seed {seed}, day {day}, tick {tick}, purse {purse}: lost {lost:?}, won {won:?}"
         )?;
+        if let Some(most_met) = &self.most_met {
+            writeln!(f, "  cards settled in the best way: {most_met:?}")?;
+        }
         writeln!(f, "  hint:    {:?}", self.hint)?;
         writeln!(f, "  with:    {}", self.with_it)?;
         write!(f, "  without: {}", self.without_it)
@@ -179,6 +240,9 @@ impl StepsLeftOut {
                 hint,
                 with_it: obeyed.clone(),
                 without_it,
+                most_met: cost
+                    .meets_fewer_aims()
+                    .then(|| MostMet::of(sim, month, &left_out)),
             });
         }
     }
@@ -195,10 +259,31 @@ impl StepsLeftOut {
         println!("{} steps left out", self.steps);
         for cost in Cost::ALL {
             println!("{:5} {cost:?}", self.count(cost));
-            for case in self.of_cost(cost).take(CASES_TOLD) {
-                println!("{case}");
-            }
+            self.tell_sorts_of(cost);
+            tell_the_first(self.of_cost(cost));
         }
+        let stay = || self.cases.iter().filter(|case| case.stays_in_all_ways());
+        println!(
+            "{:5} meet fewer Aims with the cards settled in the best way too",
+            stay().count()
+        );
+        tell_the_first(stay());
+    }
+
+    fn tell_sorts_of(&self, cost: Cost) {
+        let mut sorts = BTreeMap::<String, usize>::new();
+        for case in self.of_cost(cost) {
+            *sorts.entry(case.sort()).or_default() += 1;
+        }
+        for (sort, count) in sorts {
+            println!("{count:11} {sort}");
+        }
+    }
+}
+
+fn tell_the_first<'a>(cases: impl Iterator<Item = &'a Case>) {
+    for case in cases.take(CASES_TOLD) {
+        println!("{case}");
     }
 }
 
