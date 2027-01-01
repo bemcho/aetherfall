@@ -43,11 +43,11 @@ impl Ground {
             }
             ClimbCheck::Crossing | ClimbCheck::AfterCrowdWait => self.held.contains_key(&tile),
         };
-        if self.rooms.as_ref().is_some_and(|rooms| {
-            rooms.are_entered_on(from, to, body)
-                || rooms.are_asked_on(from, to, body) && !is_ready(Tile::Rooms)
-        }) {
-            return false;
+        if let Some(rooms) = &self.rooms {
+            let is_unknown = rooms.are_asked_on(from, to, body) && !is_ready(Tile::Rooms);
+            if is_unknown || rooms.are_entered_on(from, to, body) {
+                return false;
+            }
         }
         let cell = |p: Vec2| self.cell_of(Vec3::new(p.x, 0., p.y));
         let (Some(first), Some(last)) = (cell(low), cell(high)) else {

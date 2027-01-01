@@ -26,7 +26,7 @@ pub(super) struct Rooms {
     /// Where the rooms' file answers: the rooms and the cells' border round them, as the baker writes
     /// it, so that a body at the box's face meets the same stone from both files.
     asked: Extent,
-    /// The rooms themselves, from the front's glass on. Round them both files hold the same stone.
+    /// The rooms themselves, from the front's glass on. Nobody climbs in there.
     behind_the_glass: Extent,
     pub(super) indoors: Indoors,
 }

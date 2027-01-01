@@ -551,7 +551,7 @@ impl Ground {
     }
 
     /// As it is until their file is read.
-    #[cfg(all(test, feature = "walk-ragdoll"))]
+    #[cfg(test)]
     pub(super) fn let_go_of_the_rooms(&mut self) {
         self.held.remove(&Tile::Rooms).expect("rooms that are held");
     }

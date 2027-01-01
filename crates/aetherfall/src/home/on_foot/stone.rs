@@ -16,7 +16,7 @@ use super::{
     ground::{self, CityPins, Ground, GroundState},
     indoors::Indoors,
     solid::{self, SolidError, Square},
-    walker::{ANY_VELOCITY, Posture, WalkRules},
+    walker::{ANY_VELOCITY, WalkRules, Walker},
 };
 use crate::home::{
     art::greenhouse::StandingHouse,
@@ -349,12 +349,14 @@ impl Stone {
         can_begin.then_some(feet)
     }
 
-    /// Read and release the stone around the whole body without waiting.
-    fn hold_around(&mut self, walk: &OnFoot) {
+    /// Read and release the stone around the whole body without waiting. Under a climb on its checked
+    /// way nothing changes: no new greenhouse and no tile let go until the feet are down.
+    pub(super) fn hold_around(&mut self, walker: &Walker, rules: &WalkRules) {
         // The square is all there from the start.
-        if let Self::City(ground) = self {
-            let walker = &walk.walker;
-            ground.hold_for_walker(walker.feet, walker.velocity_m_s, walker.reach(&walk.rules));
+        if let Self::City(ground) = self
+            && !walker.is_on_a_checked_way()
+        {
+            ground.hold_for_walker(walker.feet, walker.velocity_m_s, walker.reach(rules));
         }
     }
 
@@ -438,11 +440,7 @@ pub(super) fn hold(
         return;
     };
     if let Some(walk) = walk {
-        // The entire route was loaded and swept at takeoff. Delay swapping
-        // in a new greenhouse or evicting tiles until the feet are down.
-        if !matches!(walk.walker.posture, Posture::Climbing(_)) {
-            stone.hold_around(&walk);
-        }
+        stone.hold_around(&walk.walker, &walk.rules);
         return;
     }
     if trial.mark.is_none() {

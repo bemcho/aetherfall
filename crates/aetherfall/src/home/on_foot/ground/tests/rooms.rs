@@ -449,6 +449,26 @@ fn nobody_climbs_where_the_file_of_the_rooms_should_answer_and_cannot() {
 }
 
 #[test]
+fn no_part_of_a_climb_goes_on_where_the_file_of_the_rooms_is_not_held() {
+    let (_scratch, mut ground) = house_with_water("climb-without-rooms");
+    settle(&mut ground, at(16., 26.));
+    let (from, to) = (at(20., 23.), at(17., 23.));
+    let covered = |ground: &Ground| {
+        [
+            ClimbCheck::Launch,
+            ClimbCheck::Crossing,
+            ClimbCheck::AfterCrowdWait,
+        ]
+        .map(|check| ground.covers_climb(to.xz(), from.xz(), from, to, BODY, check))
+    };
+    assert_eq!(covered(&ground), [true; 3]);
+
+    ground.let_go_of_the_rooms();
+
+    assert_eq!(covered(&ground), [false; 3]);
+}
+
+#[test]
 fn failed_rooms_stop_the_body_at_their_box_and_the_city_still_works() {
     let scratch = baked_house("failed-rooms", HOUSE);
     let path = scratch.0.join(ROOMS_FILE);
