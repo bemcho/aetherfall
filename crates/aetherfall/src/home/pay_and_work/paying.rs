@@ -82,7 +82,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::home::{HomeScratch, driver::ChosenMonth, home_app_mounting};
+    use crate::{
+        GameFlags,
+        home::{HomeScratch, driver::ChosenMonth, home_app_mounting},
+    };
 
     /// A paused Month on its first day, its start card put away.
     fn month() -> App {
@@ -182,11 +185,14 @@ mod tests {
         let mut paid = testkit::home();
         testkit::dismiss_start_card(&mut paid);
         testkit::act(&mut paid, GREENHOUSE);
-        let path = app.world().resource::<HomeScratch>().0.0.join("slot.ron");
-        app.insert_resource(ChosenMonth::Read {
-            sim: Box::new(paid),
-            path,
-        });
+        let folder = app.world().resource::<HomeScratch>().0.0.clone();
+        let mut flags = crate::args::parse(&["--new".to_owned()]).unwrap();
+        flags.home_save = Some(folder.join("home-save.ron"));
+        app.insert_resource(GameFlags(flags))
+            .insert_resource(ChosenMonth::Read {
+                sim: Box::new(paid),
+                path: folder.join("slot.ron"),
+            });
         app.world_mut()
             .resource_mut::<NextState<AppState>>()
             .set(AppState::Home);
