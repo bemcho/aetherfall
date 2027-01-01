@@ -6,6 +6,8 @@ const TERRACE: &str = "the north-east terrace";
 /// The longest rest anybody plans there, and the two looks for a way that may follow it: who stands
 /// longer waits for a free way.
 const STANDS_S: u16 = 20 + 2 * 2;
+/// West of this the narrow ways begin. Who waits there waits for the very way that leads to the bench.
+const BENCH_SIDE_FROM_EAST: f32 = 341.0;
 const FOUR_HOURS_S: u16 = 4 * 3_600;
 
 /// How the people of one area who may sit spend their stays.
@@ -14,7 +16,7 @@ struct Stays {
     /// How often a party sat down.
     seated: usize,
     longest_seat_s: u16,
-    /// How often a party stood for longer than it should although nobody had the bench.
+    /// How often a party on the bench's side stood for longer than it should although nobody had it.
     stood_beside_a_free_bench: usize,
     longest_stand_s: u16,
 }
@@ -42,7 +44,11 @@ fn parties_that_may_sit(life: &StreetLife, area: &str) -> Vec<WalkerId> {
         .collect()
 }
 
-fn stays_in_four_hours(life: &mut StreetLife, area: &str) -> Stays {
+fn stays_in_four_hours(
+    life: &mut StreetLife,
+    area: &str,
+    is_on_the_benchs_side: impl Fn(Point) -> bool,
+) -> Stays {
     let people = parties_that_may_sit(life, area);
     assert!(!people.is_empty(), "nobody of {area} may sit");
     let mut stays = Stays::default();
@@ -71,6 +77,9 @@ fn stays_in_four_hours(life: &mut StreetLife, area: &str) -> Stays {
                 stays.longest_seat_s = stays.longest_seat_s.max(for_s);
                 continue;
             }
+            if !is_on_the_benchs_side(moment.at) {
+                continue;
+            }
             stays.longest_stand_s = stays.longest_stand_s.max(for_s);
             if is_free && for_s == STANDS_S + 1 {
                 stays.stood_beside_a_free_bench += 1;
@@ -85,7 +94,7 @@ fn whoever_waits_long_for_a_free_way_on_the_north_east_terrace_sits_down() {
     let Some(mut life) = shipped_life() else {
         return;
     };
-    let stays = stays_in_four_hours(&mut life, TERRACE);
+    let stays = stays_in_four_hours(&mut life, TERRACE, |[east, _]| east > BENCH_SIDE_FROM_EAST);
     say(&format!("four hours of {TERRACE}: {stays:?}"));
     assert!(stays.seated > 0, "nobody sat down: {stays:?}");
     assert_eq!(stays.stood_beside_a_free_bench, 0, "{stays:?}");
