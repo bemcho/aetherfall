@@ -6,6 +6,7 @@ use super::super::{
     walker::{Posture, Walker, direction_of},
 };
 use super::{
+    below_chest::WayToTheHold,
     holds::{FIRST_PALM_M, Finish, Pull, finish, nearest_face, palm},
     *,
 };
@@ -48,6 +49,17 @@ impl Default for ArmReach {
     }
 }
 
+/// Where the body is when the hands begin to pull.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PullsFrom {
+    /// Hanging, until W or a tap asks for it.
+    TheHang,
+    /// On foot before the lip, and the boots walk there.
+    TheGround(WayToTheHold),
+    /// In the jump that met the lip.
+    TheJump,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Grip {
     edge: Vec3,
@@ -57,6 +69,7 @@ pub(super) struct Grip {
     back_first: bool,
     crouch_m: f32,
     pull: Pull,
+    pub(super) pulls_from: PullsFrom,
     age: f32,
     pulling: bool,
     wait_for_w: bool,
@@ -94,7 +107,8 @@ impl Grip {
         self.caught
     }
 
-    pub(super) fn pull_at_once(&mut self) {
+    pub(super) fn pull_at_once(&mut self, from: PullsFrom) {
+        self.pulls_from = from;
         self.pulling = true;
     }
 }
@@ -335,8 +349,12 @@ impl Climb {
             if w.velocity_m_s.dot(ahead) < -0.5 {
                 continue;
             }
-            if let Some(grab) = Self::at_wall(w, jump.from, stone, ahead.extend(0.).xzy(), rules)
-                && let Some(grab) = grab.held_or_gone_over(facing, rules)
+            let Some(forward) = Self::face_ahead(w, stone, ahead.extend(0.).xzy(), rules) else {
+                continue;
+            };
+            let low = Self::lowest_lip(jump.from, forward, facing, rules);
+            if let Some(grab) = Self::at_face(w, jump.from, stone, forward, low, rules)
+                && let Some(grab) = grab.held_or_gone_over(rules)
                 && grab.can_go_over(solid, rules)
             {
                 return Some(grab);
@@ -451,22 +469,33 @@ impl Climb {
         direction: Vec3,
         rules: &WalkRules,
     ) -> Option<Self> {
-        let scale = rules.scale;
-        let m = |v| scale.metres(v);
+        let forward = Self::face_ahead(w, stone, direction, rules)?;
+        let low = takeoff.y + rules.limits().up_m;
+        Self::at_face(w, takeoff, stone, forward, low, rules)
+    }
+
+    /// The highest that the hands reach from `w`, and how far ahead.
+    fn hands_reach(w: &Walker, rules: &WalkRules) -> Option<(f32, f32)> {
+        let m = |v| rules.scale.metres(v);
         let reach = w.balance.reach;
-        let close = scale.real(rules.body().radius_m) + 0.025;
+        let close = rules.scale.real(rules.body().radius_m) + 0.025;
         let most = reach
             .hanging_height(close)
             .or_else(|| refuse(|| Refusal::ArmsShort { gap_m: close }))?;
-        let high = w.feet.y + m(most);
         let range = m(rules
             .climb
             .grip_distance_m
             .max(reach.length_m + WRIST_BEHIND_M));
+        Some((w.feet.y + m(most), range))
+    }
+
+    /// The way straight into the stone in `direction`.
+    fn face_ahead(w: &Walker, stone: &Stone, direction: Vec3, rules: &WalkRules) -> Option<Vec3> {
+        let (high, range) = Self::hands_reach(w, rules)?;
         // Use the two central columns to resolve an oblique face. A gap
         // between the hands can leave either column in air.
         let face = |aside: f32| {
-            let from = w.feet + Vec3::Y.cross(direction) * m(aside);
+            let from = w.feet + Vec3::Y.cross(direction) * rules.scale.metres(aside);
             nearest_face(stone, from, direction, high, range, rules)
         };
         let forward = match (face(-FACING_M), face(FACING_M)) {
@@ -476,12 +505,21 @@ impl Climb {
                 .or_else(|| refuse(|| Refusal::NoFaceDirection))?,
             _ => direction,
         };
-        if forward.dot(direction) <= 0. {
-            return refuse(|| Refusal::Askew {
-                dot: forward.dot(direction),
-            });
-        }
-        let low = takeoff.y + rules.limits().up_m;
+        let dot = forward.dot(direction);
+        require(dot > 0., || Refusal::Askew { dot }).then_some(forward)
+    }
+
+    /// The grip straight ahead on a lip no lower than `low`.
+    fn at_face(
+        w: &Walker,
+        takeoff: Vec3,
+        stone: &Stone,
+        forward: Vec3,
+        low: f32,
+        rules: &WalkRules,
+    ) -> Option<Self> {
+        let (high, range) = Self::hands_reach(w, rules)?;
+        let reach = w.balance.reach;
         let hand = |sign| reach.holds(stone, w.feet, forward, sign, (low, high), rules);
         let mut left = hand(1.);
         let mut right = hand(-1.);
@@ -622,6 +660,7 @@ impl Climb {
                 caught: w.feet,
                 crouch_m,
                 back_first,
+                pulls_from: PullsFrom::TheHang,
                 age: 0.,
                 pulling: false,
                 wait_for_w: w.balance.forward_held,

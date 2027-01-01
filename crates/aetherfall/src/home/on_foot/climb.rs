@@ -24,7 +24,7 @@ use super::{
     jump::Jump,
     roll::MELT_S,
     stone::{ClimbCheck, Footing, Stone},
-    walker::WalkRules,
+    walker::{Posture, WalkRules},
 };
 
 #[derive(Clone, Copy, Deserialize)]
@@ -100,6 +100,14 @@ pub(super) struct Climb {
     waiting_s: f32,
     down_m_s: f32,
     landed_s: Option<f32>,
+}
+
+/// What a picture of a climb comes to.
+pub(super) enum Progress {
+    /// The feet are there now, or wait there.
+    On(Vec3),
+    /// Nobody climbs any more.
+    Ends { at: Vec3, posture: Posture },
 }
 
 impl Climb {
@@ -314,9 +322,20 @@ impl Climb {
             }
             from = self.takeoff;
         }
+        self.swing_is_clear(from, solid, rules, check)
+    }
+
+    /// From there over the top, past the landing and down to it.
+    fn swing_is_clear(
+        &self,
+        from: Vec3,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        check: ClimbCheck,
+    ) -> bool {
         // The back of the wider check starts at the back of the capsule.
         // Rechecking the original takeoff would let a passer-by pull us back.
-        let inset = self.crossing_body(rules).radius_m - body.radius_m;
+        let inset = self.crossing_body(rules).radius_m - rules.body().radius_m;
         // A short foot-led step ends at the far check. Near its end the
         // shoulder inset can otherwise point *past* the checked exit and
         // ask for an unloaded tile the actual path will never enter.
@@ -512,40 +531,49 @@ impl Climb {
     }
 
     /// Advance the clock only with actual movement. If both ways are closed
-    /// hold this exact pose and try again next picture. None means a checked
-    /// retreat to the start, which is never taken from the far side.
+    /// hold this exact pose and try again next picture. A checked retreat to
+    /// the start is never taken from the far side.
     pub(super) fn advance(
         &mut self,
         feet: Vec3,
         solid: &impl Footing,
         rules: &WalkRules,
         seconds: f32,
-    ) -> Option<Vec3> {
+    ) -> Progress {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if self.hanging() {
-            return Some(self.hold(feet, solid, rules, seconds));
+            return Progress::On(self.hold(feet, solid, rules, seconds));
         }
         if let Some(s) = &mut self.landed_s {
             *s += seconds;
-            return Some(feet);
+            return Progress::On(feet);
         }
         let mut next = *self;
-        if self.remaining_clear(feet, solid, rules)
-            && let Some(here) = next.move_on(feet, solid, rules, seconds)
-        {
+        let clear = self.remaining_clear(feet, solid, rules);
+        if clear && let Some(here) = next.move_on(feet, solid, rules, seconds) {
             // Once committed after the wait, finish the stride without
             // making the same bystander stop each subsequent picture.
             if self.waiting_s < rules.climb.crowd_wait_s {
                 next.waiting_s = 0.;
             }
             *self = next;
-            return Some(here);
+            return Progress::On(here);
         }
         if self.can_return(feet, solid, rules) {
-            return None;
+            return Progress::Ends {
+                at: self.from,
+                posture: Posture::Standing,
+            };
+        }
+        // People and gates get a while to clear the way. Stone never does.
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if (clear || self.waiting_s >= rules.climb.crowd_wait_s)
+            && let Some(posture) = self.ends_without_a_hang(feet, rules)
+        {
+            return Progress::Ends { at: feet, posture };
         }
         self.waiting_s = (self.waiting_s + seconds).min(rules.climb.crowd_wait_s);
-        Some(feet)
+        Progress::On(feet)
     }
 
     /// Carry the time left at the crest into a real fall. Only the contact
@@ -564,7 +592,7 @@ impl Climb {
         self.close_the_hands();
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if self.walks_to_the_hold() {
-            return self.next_stride(feet, solid, rules);
+            return self.walk_on(solid, rules);
         }
         if self.elapsed_s < end_s {
             let here = self.on_the_way(rules);

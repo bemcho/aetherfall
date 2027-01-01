@@ -2,11 +2,12 @@
 //! without a hang by the hands. The fitted clip takes a level rail. These are
 //! the places where it has no hold.
 use super::{
-    super::super::climb::take_refusals,
+    super::super::{climb::take_refusals, stone::Footing},
     grab::{held, next},
     shapes::{bar, climbing_bar, extruded, level, upright},
     *,
 };
+use gt_collision::{BodySize, Flown, StepLimits, Stepped};
 
 const RATES: [u16; 3] = [20, 60, 144];
 /// 0.76 of the body's 1.74 m.
@@ -360,4 +361,105 @@ fn only_a_fresh_press_looks_for_the_way_straight_over() {
     };
     next(&mut w, &on, fresh, 1. / 60.);
     assert!(matches!(w.posture, Posture::Climbing(_)), "{w:?}");
+}
+
+/// A shut way keeps nobody longer: the wait for people and gates, and a fall.
+const OUT_AGAIN_S: f32 = 2.5;
+
+/// The stone as it is, but a gate or a box has the whole way over it.
+struct Shut<'a>(&'a Stone);
+
+impl Footing for Shut<'_> {
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        self.0.step(feet, along, body, limits)
+    }
+
+    fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        self.0
+            .step_in_air(feet, velocity, gravity, seconds, body, limits)
+    }
+
+    fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
+        self.0.is_clear(feet, body)
+    }
+
+    fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
+        self.0.is_in_deep_water(feet, limits)
+    }
+
+    fn climbing_stone(&self) -> Option<&Stone> {
+        Some(self.0)
+    }
+}
+
+/// A fresh press before `on`, and the pictures of `seconds` after it.
+fn pressed(on: &Stone, start: Walker, rate: u16, seconds: f32) -> Walker {
+    let mut w = start;
+    for frame in 0..=(seconds * f32::from(rate)).round() as u32 {
+        let keys = Steering {
+            jumps: frame == 0,
+            ..default()
+        };
+        next(&mut w, on, keys, 1. / f32::from(rate));
+    }
+    w
+}
+
+#[test]
+fn a_shut_way_keeps_nobody_in_the_movement_for_good() {
+    let on = stone(&obstacle(1., THICK_M, 0.));
+    let shut = Shut(&on);
+    for rate in RATES {
+        let dt = 1. / f32::from(rate);
+        let moments = (0_u16..)
+            .map(|tenths| f32::from(tenths) * 0.1)
+            .map(|seconds| (seconds, pressed(&on, at(Vec3::ZERO), rate, seconds)))
+            .take_while(|(_, w)| matches!(w.posture, Posture::Climbing(_)));
+        let mut tried = 0;
+        for (seconds, mut w) in moments {
+            tried += 1;
+            let mut waited_s = 0.;
+            while w.posture != Posture::Standing {
+                next(&mut w, &shut, default(), dt);
+                waited_s += dt;
+                assert!(!held(&w), "hangs, shut after {seconds} s at {rate} Hz");
+                assert!(
+                    waited_s < OUT_AGAIN_S,
+                    "shut after {seconds} s at {rate} Hz: {w:?}"
+                );
+            }
+            assert!(on.is_clear(w.feet, WalkRules::in_metres().body()), "{w:?}");
+        }
+        assert!(tried > 10, "only {tried} moments at {rate} Hz");
+    }
+}
+
+#[test]
+fn a_refused_stride_leaves_the_walker_standing_where_they_are() {
+    let on = stone(&obstacle(1., THICK_M, 0.));
+    let mut faces = obstacle(1., THICK_M, 0.);
+    faces.extend(wall(0.45, 0., 4.));
+    let walled_up = stone(&faces);
+    for rate in RATES {
+        let mut w = pressed(&on, at(Vec3::ZERO), rate, 0.);
+        let mut reached = w.feet;
+        for _ in 0..rate / 2 {
+            reached = w.feet;
+            next(&mut w, &walled_up, default(), 1. / f32::from(rate));
+            if w.posture == Posture::Standing {
+                break;
+            }
+        }
+        assert_eq!(w.posture, Posture::Standing, "{rate} Hz");
+        assert_eq!(w.feet, reached, "{rate} Hz");
+        assert!(w.feet.z < 0. && w.feet.y.abs() < 0.01, "{rate} Hz: {w:?}");
+    }
 }

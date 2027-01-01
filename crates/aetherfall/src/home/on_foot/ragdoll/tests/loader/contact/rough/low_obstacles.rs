@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const APART: f32 = 2.;
 /// One of them is walked to in this many strides.
 const STRIDES: u16 = 5;
-/// Feet this near to an obstacle's top, in real metres, stand on it.
+/// Feet no deeper than this under an obstacle's top, in real metres, stand on it.
 const ON_TOP_M: f32 = 0.1;
 /// An obstacle is tried once in a stretch this long, in city units.
 const STRETCH: f32 = 9.;
@@ -273,7 +273,7 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
     let ends_m = rules.scale.real(walker.feet.y - start.feet.y);
     let front = edge.feet.xz() + edge.heading * m(edge.ahead_m);
     let past = (walker.feet.xz() - front).dot(edge.heading) > 0.;
-    let on_top = top_m > LOWEST_M && (ends_m - top_m).abs() < ON_TOP_M;
+    let on_top = top_m > LOWEST_M && ends_m > top_m - ON_TOP_M;
     let stuck = matches!(walker.posture, Posture::Climbing(climb) if !climb.hanging());
     let came_to = match (past || on_top, hung_m.is_some(), left) {
         _ if stuck => Outcome::Stuck,
