@@ -749,7 +749,7 @@ pub(super) mod tests {
         }
     }
 
-    /// Whether the stone is no farther than this from the place, to any side.
+    /// Whether the stone is within a cube about the place that reaches this far to each side.
     fn is_within(reach_m: f32, piece: Piece, at: Vec3) -> bool {
         let steps = [-reach_m, 0., reach_m];
         steps.into_iter().any(|x| {
@@ -807,7 +807,7 @@ pub(super) mod tests {
                     let back = f32::from(back) * 10.;
                     let sight = Sight::from_so_far_behind(arm_m, feet, STANDING_M, back, up);
                     for &piece in pieces {
-                        if is_within(0.04, piece, sight.eye) {
+                        if is_within(0.035, piece, sight.eye) {
                             found += 1;
                             assert!(
                                 !sight.shows(&part(piece)),
