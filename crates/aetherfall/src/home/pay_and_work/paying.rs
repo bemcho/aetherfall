@@ -1,6 +1,6 @@
 //! One sound for what the player pays, and another one each time. It follows the day book, never a button, so a refused
 //! payment is silent and a new kind of payment is heard by itself.
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use af_home::day_book::{DayBook, Fact, Line};
 use bevy::prelude::*;
@@ -19,7 +19,7 @@ struct PaySound;
 
 /// All of them stay loaded: a payment is heard at once.
 #[derive(Resource)]
-struct PayClips(Vec<Handle<AudioSource>>);
+struct PayClips(HashMap<String, Handle<AudioSource>>);
 
 /// Draws the sound of each payment, never the one before. The order differs from start to start and
 /// is no business of the simulation.
@@ -49,7 +49,7 @@ pub(super) fn add(app: &mut App) {
     let server = app.world().resource::<AssetServer>();
     let clips = clips
         .iter()
-        .map(|clip| server.load(path_of(clip)))
+        .map(|clip| (clip.clone(), server.load(path_of(clip))))
         .collect();
     app.insert_resource(PayClips(clips))
         .init_resource::<CostsHeard>()
@@ -66,7 +66,7 @@ fn hear_the_payment(
     mut commands: Commands,
     game: Res<HomeGame>,
     time: Res<Time<Real>>,
-    server: Res<AssetServer>,
+    clips: Res<PayClips>,
     sounds: Res<PayAndWork>,
     mut turns: Local<Turns>,
     mut heard: ResMut<CostsHeard>,
@@ -83,7 +83,7 @@ fn hear_the_payment(
     commands.spawn((
         PaySound,
         HomeScene,
-        AudioPlayer::<AudioSource>(server.load(path_of(&clip))),
+        AudioPlayer(clips.0[&clip].clone()),
         PlaybackSettings::DESPAWN,
         VolumeChannel(UI.into()),
         BaseVolume(volume_of(sounds.pay.volume_db)),
