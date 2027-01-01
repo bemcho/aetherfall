@@ -11,7 +11,7 @@ SPEED = Path(__file__).resolve().parent
 SCRIPT = SPEED / "frames.sh"
 WALK = SPEED.parent / "walk_home_frames.sh"
 SETTINGS = "display.mode = windowed\ndisplay.size = 1920x1080\ndisplay.vsync = off\ngame.gardens = off\ngame.clouds = off\n"\
-           "game.tooltips = off\n"
+           "game.tooltips = off\ngame.next_step = off\n"
 VIEW_STEPS = [
     r"waitlog:Home\sview:\slive\sHome\sat\stick\s:30",
     r"waitlog:Home\s0:\sPromptOpened\(StartCard\):30", "sleep:1", "key:Return:0.1",

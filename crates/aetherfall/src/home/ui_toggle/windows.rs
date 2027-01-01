@@ -791,6 +791,7 @@ mod tests {
             hud_model::{Alert, AlertKind},
             layout::Place,
             library::{OpenLibrary, fixtures::mount_library, question_homes::at_the_trial},
+            month_window::{OpenTheMonth, add_month_window},
             news::{
                 self,
                 fixtures::{WORLD_FIXTURE_IDS, staged_cache},
@@ -826,12 +827,13 @@ mod tests {
     }
 
     /// Homes that open every window between them.
-    const HOMES: [fn(Controls) -> App; 5] = [
+    const HOMES: [fn(Controls) -> App; 6] = [
         after_the_say,
         at_the_tender,
         with_the_leads,
         with_the_free_use,
         at_the_science_bench,
+        with_the_month,
     ];
 
     fn after_the_say(controls: Controls) -> App {
@@ -871,6 +873,16 @@ mod tests {
 
     fn with_the_free_use(controls: Controls) -> App {
         home_on_screen(free_use_sim(), controls).0
+    }
+
+    fn with_the_month(controls: Controls) -> App {
+        let (mut app, _) = home_on_screen(staged_at(dusk_of(10) + 1), |app| {
+            add_month_window(app);
+            controls(app);
+        });
+        app.world_mut().trigger(OpenTheMonth);
+        settle(&mut app);
+        app
     }
 
     /// Live Home with the Science Bench that F8 opens.
@@ -954,7 +966,7 @@ mod tests {
             .into_iter()
             .flat_map(|file| {
                 let source = fs::read_to_string(file).unwrap();
-                let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+                let code = source.split("#[cfg(test)]\nmod tests {").next().unwrap();
                 code.split("Draggable(\"")
                     .skip(1)
                     .map(|rest| rest.split('"').next().unwrap().to_owned())
@@ -1794,8 +1806,9 @@ mod tests {
         let scrolling: Vec<Entity> = family(app.world(), window)
             .into_iter()
             .filter(|&part| {
-                let node = app.world().get::<Node>(part).unwrap();
-                node.overflow.y == OverflowAxis::Scroll
+                // A scrollbar's thumb has no `Node`.
+                let node = app.world().get::<Node>(part);
+                node.is_some_and(|node| node.overflow.y == OverflowAxis::Scroll)
             })
             .collect();
         for &part in &scrolling {

@@ -31,6 +31,8 @@ use super::{
     hud_model::{Arrow, HudModel, PegKind, ProvedLine, hud_model},
     layout::{Place, TableLayout},
     library::OpenLibrary,
+    month_window::OpenTheMonth,
+    next_step_line::HintRoom,
     pick::HomeSelection,
     refusal::home_refusal_line,
     text::{HomeText, clock_line, measure_name, month_begins_lines},
@@ -45,7 +47,7 @@ use crate::{
         ACTION_GAP_PX, ACTION_HEIGHT_PX, DIALOG_INSET_PX, DISABLED_TEXT, FOCUS_RING_PX, FirstLine,
         RADIUS_BUTTON_PX, UiFont, UiTheme, card_spec, surface,
     },
-    widgets::{self, Corner, Draggable, MODAL_LAYER, WindowHeader},
+    widgets::{self, Corner, Draggable, Dragged, MODAL_LAYER, WindowHeader, ui_rect},
 };
 
 pub(super) const BOARD_MEASURES: [Measure; 3] = [Measure::Hearth, Measure::Guard, Measure::Accord];
@@ -253,6 +255,10 @@ struct StackBar;
 /// The Docket strip's panel.
 #[derive(Component)]
 struct DocketPanel;
+
+/// The Docket's name, which opens The Month.
+#[derive(Component)]
+pub(super) struct DocketTitle;
 
 /// The Docket strip's `n days` header.
 #[derive(Component)]
@@ -831,22 +837,21 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
         ))
         .id();
     commands.entity(panel).with_children(|body| {
-        body.spawn((
-            HomeHud,
-            WindowHeader,
-            widgets::row(),
-            children![
-                (
+        body.spawn((HomeHud, WindowHeader, widgets::row()))
+            .observe(open_the_month_on_a_click_on_the_title)
+            .with_children(|header| {
+                header.spawn((
                     HomeHud,
+                    DocketTitle,
                     widgets::label(
                         theme,
                         text.line("docket.title"),
                         widgets::TEXT_PX,
                         UiFont::Heading,
-                        UiTheme::PRIMARY_TEXT
-                    )
-                ),
-                (
+                        UiTheme::PRIMARY_TEXT,
+                    ),
+                ));
+                header.spawn((
                     HomeHud,
                     DocketDays,
                     widgets::label(
@@ -854,13 +859,27 @@ fn spawn_docket(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
                         "",
                         widgets::SMALL_TEXT_PX,
                         UiFont::Mono,
-                        UiTheme::SECONDARY_TEXT
-                    )
-                ),
-            ],
-        ));
+                        UiTheme::SECONDARY_TEXT,
+                    ),
+                ));
+            });
         body.spawn((HomeHud, DocketRows, widgets::column()));
     });
+}
+
+/// The header takes the click, as it takes the press that drags the Docket: its title lets the
+/// pointer through. The click that ends a drag opens nothing.
+fn open_the_month_on_a_click_on_the_title(
+    click: On<PointerClick>,
+    title: Single<(&ComputedNode, &UiGlobalTransform), With<DocketTitle>>,
+    dragged: Query<(), With<Dragged>>,
+    mut commands: Commands,
+) {
+    let (node, centre) = *title;
+    let is_on_the_title = ui_rect(node, centre).contains(click.pointer.position);
+    if click.button == PointerButton::Primary && is_on_the_title && dragged.is_empty() {
+        commands.trigger(OpenTheMonth);
+    }
 }
 
 fn spawn_stack(commands: &mut Commands, theme: &UiTheme, text: &HomeText) {
@@ -1466,7 +1485,7 @@ type BottomRows<'w, 's> = Query<
     )>,
 >;
 
-fn height_px(node: &ComputedNode) -> f32 {
+pub(super) fn height_px(node: &ComputedNode) -> f32 {
     (node.size().y * node.inverse_scale_factor()).ceil()
 }
 
@@ -1582,13 +1601,26 @@ fn fit_centred(node: &mut Node, original: Val, view: Vec2, height: f32, top: f32
     }
 }
 
+/// Where the purse, the board or the Docket stands, unless the player has moved it.
+fn own_top(window: &Draggable, node: &Node, purse_top: f32) -> Option<f32> {
+    let is_at_the_left = node.left == px(widgets::PANEL_MARGIN_PX);
+    match window.0 {
+        "aether" if is_at_the_left => Some(purse_top),
+        "docket" if is_at_the_left => Some(widgets::DOCKET_TOP_PX),
+        "board" if node.right != Val::Auto => Some(crate::frame_rate::BELOW_READOUT_PX),
+        _ => None,
+    }
+}
+
 fn fit_windows(
     mut commands: Commands,
     edges: Res<widgets::HudEdges>,
     button_rows: Query<&ComputedNode, With<ClockButtonRow>>,
     beside: Query<(), With<time_buttons::BesideTheTimeButtons>>,
+    hint: Option<Res<HintRoom>>,
     mut windows: FittedWindows,
 ) {
+    let hint_px = hint.map_or(0., |room| room.above_panels_px);
     let row_px = button_rows
         .single()
         .ok()
@@ -1599,6 +1631,11 @@ fn fit_windows(
         let view = target.logical_size();
         let place = clock_place_for(view, edges.clock, row_px, beside_px);
         let compact = place.buttons == ClockButtons::Compact;
+        let purse_top = if compact {
+            crate::frame_rate::BELOW_READOUT_PX
+        } else {
+            widgets::PANEL_MARGIN_PX
+        };
         let mut fitted = node.clone();
         if clock {
             let frame = if buttons.is_some() {
@@ -1613,13 +1650,8 @@ fn fit_windows(
                 buttons.set_if_neq(place.buttons);
                 fitted.margin.left = px(place.shift_px);
             }
-        } else if window == Some(&Draggable("aether")) && node.left == px(widgets::PANEL_MARGIN_PX)
-        {
-            fitted.top = px(if compact {
-                crate::frame_rate::BELOW_READOUT_PX
-            } else {
-                widgets::PANEL_MARGIN_PX
-            });
+        } else if let Some(top) = window.and_then(|window| own_top(window, &node, purse_top)) {
+            fitted.top = px(top + hint_px);
         } else if window == Some(&hud_alerts::SELECTION_WINDOW) && node.bottom != Val::Auto {
             let bottom = edges.bottom.max(hud_alerts::panel_bottom_px());
             fitted.bottom = px(bottom.min((view.y - clock_bottom - height_px(size)).max(0.)));
@@ -1671,6 +1703,7 @@ type StackPeriods<'w, 's> =
 fn place_stack_below_board(
     edges: Res<widgets::HudEdges>,
     board: Query<(&Node, &ComputedNode), With<BoardPanel>>,
+    hint: Option<Res<HintRoom>>,
     mut stack: StackBelowBoard,
     sizes: Query<&ComputedNode>,
     mut periods: StackPeriods,
@@ -1689,8 +1722,9 @@ fn place_stack_below_board(
     let mut top = if board.right == Val::Auto {
         STACK_TOP_PX
     } else {
-        let bottom =
-            crate::frame_rate::BELOW_READOUT_PX + size.size().y * size.inverse_scale_factor();
+        let bottom = crate::frame_rate::BELOW_READOUT_PX
+            + hint.map_or(0., |room| room.above_panels_px)
+            + size.size().y * size.inverse_scale_factor();
         STACK_TOP_PX.max(bottom + ACTION_GAP_PX)
     };
     // When the tray fills the space under the Board, use the other column.

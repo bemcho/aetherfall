@@ -27,9 +27,9 @@ use crate::{
         driver::{HomeGame, HomeLook, HomeSpeed, HomeSystems, SaveWriter},
         event_cards::{ChoiceButton, DismissEchoButton, EchoLine, EventCard},
         hud::{
-            BoardCause, BoardLine, BoardValue, DateText, DocketDays, DocketPeg, HomeNotice,
-            HudState, PlaceholderBegin, ProvedLineButton, PurseAether, PurseBenches, PurseHeadroom,
-            PurseIncome, StackRowButton, StartCardPlaceholder,
+            BoardCause, BoardLine, BoardValue, DateText, DocketDays, DocketPeg, DocketTitle,
+            HomeNotice, HudState, PlaceholderBegin, ProvedLineButton, PurseAether, PurseBenches,
+            PurseHeadroom, PurseIncome, StackRowButton, StartCardPlaceholder,
         },
         hud_alerts::{
             AlertButton, BenchBar, BoardFixedLine, FactionCardText, FlyToButton, Notification,
@@ -42,7 +42,9 @@ use crate::{
             AbstractToggle, CloseLeads, CloseLibrary, LabelPill, LibraryMarker, PickButton,
             ShelfItem, SourceLink,
         },
+        month_window::{CloseTheMonth, DayCell},
         news_panel::{NewsButton, NewsClose, NewsOpen, NewsSwitchButton},
+        next_step_line::NextStepLine,
         on_foot::{WALK_KEY, WalkButton},
         reading::LabelPillKind,
         saved_games::SlotWindow,
@@ -174,6 +176,10 @@ fn add_fixed_words(app: &mut App) {
     fixed_on_parent::<FactionCardText>(app, Tip::BoardFaction);
     fixed::<StartingDiscovery>(app, Tip::BoardDiscovery);
     fixed::<DocketDays>(app, Tip::DocketDays);
+    keyed::<DocketTitle>(app, Tip::DocketTitle, Action::HomeMonth);
+    fixed::<DayCell>(app, Tip::CalendarDay);
+    keyed::<CloseTheMonth>(app, Tip::CalendarClose, Action::HomeMonth);
+    keyed::<NextStepLine>(app, Tip::NextStep, Action::HomeNextStep);
 
     fixed::<Notification>(app, Tip::AlertLatest);
     fixed::<SelFaction>(app, Tip::SelectionFaction);
@@ -267,6 +273,19 @@ pub(crate) fn fixed_pair<M: Component>(app: &mut App, about: Tip, detail: Tip) {
     );
 }
 
+/// [`fixed`] with a second line that names the key of `action`, which the player can change.
+fn keyed<M: Component>(app: &mut App, about: Tip, action: Action) {
+    app.add_systems(
+        Update,
+        move |mut pen: Pen, nodes: Query<Entity, With<M>>| {
+            for node in &nodes {
+                let words = pen.keyed(pen.about(about), Tip::KeyPress, action);
+                pen.put(node, words);
+            }
+        },
+    );
+}
+
 /// [`fixed`] for the node above each one marked `M`, which holds it and its neighbours.
 fn fixed_on_parent<M: Component>(app: &mut App, about: Tip) {
     app.add_systems(
@@ -308,6 +327,7 @@ fn window_tip(window: &Draggable) -> Option<Tip> {
         "tender" => Tip::TenderWindow,
         "free_use" => Tip::FreeUseWindow,
         "bench_panel" => Tip::BenchesWindow,
+        "month" => Tip::CalendarWindow,
         _ => return None,
     })
 }

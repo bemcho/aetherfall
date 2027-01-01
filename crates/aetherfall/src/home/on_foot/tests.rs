@@ -34,6 +34,7 @@ mod at_the_bench;
 pub(super) mod climb;
 mod in_the_city;
 mod looking_out;
+mod next_step;
 mod people;
 
 #[test]
@@ -729,7 +730,7 @@ fn losing_balance_is_rebindable_and_a_missing_rig_keeps_walking() {
 }
 
 /// What a settings file from before the walk's keys holds, with the default keys.
-const CITY_KEYS: [(&str, Action, KeyCode); 21] = [
+const CITY_KEYS: [(&str, Action, KeyCode); 23] = [
     ("settings", Action::Pause, KeyCode::Escape),
     ("stop", Action::Stop, KeyCode::KeyS),
     ("attack_move", Action::AttackMove, KeyCode::KeyA),
@@ -755,6 +756,8 @@ const CITY_KEYS: [(&str, Action, KeyCode); 21] = [
     ("home_slower", Action::HomeDouble, KeyCode::Minus),
     ("home_faster", Action::HomeTriple, KeyCode::Equal),
     ("watch_stair", Action::WatchStair, KeyCode::KeyV),
+    ("home_month", Action::HomeMonth, KeyCode::KeyM),
+    ("home_next_step", Action::HomeNextStep, KeyCode::KeyN),
 ];
 
 #[test]
@@ -1078,7 +1081,7 @@ fn the_crawl_key_does_nothing_else_while_walking() {
     let scratch = Scratch::new("foot-crawl-key");
     let (mut app, _) = trial(&scratch);
     for (action, code) in [
-        (Action::GroupModifier, KeyCode::KeyM),
+        (Action::GroupModifier, KeyCode::KeyJ),
         (Action::HomeDouble, KeyCode::ControlLeft),
     ] {
         let binding = Binding::Key(code);
