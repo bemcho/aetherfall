@@ -2,13 +2,14 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process,
     sync::Once,
 };
 
 /// A folder kept in memory, where Linux has it. A save syncs its file, and on a busy disk that
-/// took up to 27 s.
+/// took up to 27 s. A test fails aloud if that memory is full or may not be written.
 const IN_MEMORY: &str = "/dev/shm";
 const PREFIX: &str = "aetherfall-";
 
@@ -17,8 +18,13 @@ pub(crate) struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub(crate) fn new(test: &str) -> Self {
-        let path = root().join(format!("{PREFIX}{}-{test}", process::id()));
-        let _ = fs::remove_dir_all(&path);
+        static SWEPT: Once = Once::new();
+        let root = root();
+        if root == Path::new(IN_MEMORY) {
+            SWEPT.call_once(|| remove_folders_of_ended_programs(&root));
+        }
+        let path = root.join(format!("{PREFIX}{}-{test}", process::id()));
+        remove(&path);
         fs::create_dir_all(&path).expect("a scratch folder");
         Self(path)
     }
@@ -26,18 +32,26 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        remove(&self.0);
+    }
+}
+
+/// Says what it could not remove. A panic here would hide why the test failed.
+fn remove(folder: &Path) {
+    if let Err(error) = fs::remove_dir_all(folder)
+        && error.kind() != ErrorKind::NotFound
+    {
+        eprintln!("the scratch folder {} stays: {error}", folder.display());
     }
 }
 
 fn root() -> PathBuf {
     let memory = Path::new(IN_MEMORY);
-    if !memory.is_dir() {
-        return std::env::temp_dir();
+    if memory.is_dir() {
+        memory.to_owned()
+    } else {
+        std::env::temp_dir()
     }
-    static SWEPT: Once = Once::new();
-    SWEPT.call_once(|| remove_folders_of_ended_programs(memory));
-    memory.to_owned()
 }
 
 /// A test program that was killed has removed nothing, and what is in memory would stay there
@@ -46,7 +60,7 @@ fn remove_folders_of_ended_programs(root: &Path) {
     for folder in fs::read_dir(root).into_iter().flatten().flatten() {
         let name = folder.file_name();
         if name.to_str().and_then(program_of).is_some_and(has_ended) {
-            let _ = fs::remove_dir_all(folder.path());
+            remove(&folder.path());
         }
     }
 }

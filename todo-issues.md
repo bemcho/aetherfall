@@ -1712,7 +1712,7 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   Space Grotesk after 10 s in gates `a7f2c3e1` and `ef3c7f95` (29/12/2026), beside four save tests.
 - **Known:** the save tests waited for the disk (26.6 s for one save beside a big copy, job `faeb7c6a`), and
   held the four threads that also load fonts. Since 01/01/2027 the tests' folders are in memory
-  (`crates/aetherfall/src/tests/scratch.rs`), so saves no longer hold those threads.
+  (`crates/aetherfall/src/tests/scratch.rs`), so on Linux saves no longer hold those threads.
 - **Not known:** whether the font test still fails. It reads its file from the disk. Delete this entry when
   it has stayed green for some weeks.
 
