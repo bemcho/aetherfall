@@ -61,7 +61,8 @@ impl WayToTheHold {
 
     /// The feet at the end, right over or under it.
     fn end(mut self, stone: &Stone, rules: &WalkRules) -> Option<Vec3> {
-        let fits = |feet: &Vec3| feet.xz().distance(self.to.xz()) <= rules.scale.metres(FIT_M);
+        let to = self.to.xz();
+        let fits = |feet: &Vec3| feet.xz().distance(to) <= rules.scale.metres(FIT_M);
         self.walked(1., stone, rules).filter(fits).or_else(|| {
             refuse(|| Refusal::PathObstructed {
                 leg: "to the obstacle",
