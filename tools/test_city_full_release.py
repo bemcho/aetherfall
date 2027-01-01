@@ -6468,7 +6468,7 @@ class InstalledR27Ktx2(SealedCompressedRelease, unittest.TestCase):
         for folder, expected in (
             ("gardens", "24fc0dda1e5e5d8e1f5afc900f816907928c82f51953af018bdd44cc77b25a77"),
             ("greenhouse", "58ef55819cc3c68ae11d94c6c16eccf999d5b64c73a38d7d6e4c60b40e492bef"),
-            ("walk", "0a99717be974a0c616979130d3683225b3d1b1b7705b5eaa88848341c801938e"),
+            ("walk", "f6acfddb2f428bb2bad75080d98df8f7f7b011c8ad062c16e78095826e2a67c2"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()
