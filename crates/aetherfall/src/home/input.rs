@@ -7,7 +7,6 @@
 use af_home::{
     command::{HomeAction, Prompt},
     ids::PlotId,
-    sim::HomeSim,
 };
 use bevy::{
     diagnostic::FrameCount,
@@ -39,7 +38,6 @@ use super::{
     layout::Place,
     pick::{HomeSelection, Solid, TableSolids, is_click},
     scene::{DrawnCase, PlaceLabel, show_armed_plots, show_selected_halls},
-    text::HomeText,
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
     watch::WatchView,

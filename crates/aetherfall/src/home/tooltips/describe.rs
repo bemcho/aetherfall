@@ -52,7 +52,7 @@ use crate::{
         scene::{
             LampPlate, PlaceLabel, PropLabel, SilhouetteLabel, TallyName, TallyWallLine, VaultCard,
         },
-        text::{HomeText, Pick, faction_name},
+        text::{Pick, faction_name},
         time_buttons::{ClockHold, ClockHolds, TimeButton},
         travel::ResultCard,
         tree_wall::{CloseTreeWall, FieldColumn, HallTarget, QuestionTile, TagButton, TreeCard},

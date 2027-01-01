@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     cards::BenchPanelCard,
-    driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
+    driver::{HomeGame, HomeLook, HomeReplay, HomeSystems},
     hud::{self, ClockButtonRow, ClockButtons, ClockPanel, DateText, HomeHud},
     input::{PreviousSpeed, set_speed, toggle_pause},
     text::{longest_clock_line, speed_label},
@@ -224,6 +224,7 @@ mod tests {
     use crate::{
         home::{
             covenant_scene::say_homes::staged_save,
+            driver::HomeSpeed,
             hud_alerts::HomeAlerts,
             hud_model::{Alert, AlertKind},
             live_home_app, live_home_playtest_app,

@@ -17,7 +17,7 @@ use gt_settings::{TOOLTIP_Z, Tooltip};
 use crate::{
     AppState, MatchSystems,
     args::Flags,
-    driver::{BattlePace, Match},
+    driver::Match,
     home::tooltips::{Pen, Tip, add_tooltips, fixed, fixed_pair, time_about, time_key},
     hud::{
         self, AttackMoveHintText, BattleTimeButton, CountdownBadge, CoverLabel, FloodBadge,
@@ -113,7 +113,7 @@ fn add_fixed_words(app: &mut App) {
 /// too, but lies over them, so no box shows there.
 fn describe_time_buttons(
     mut pen: Pen,
-    (game, pace): (Res<Match>, Res<BattlePace>),
+    game: Res<Match>,
     buttons: Query<(Entity, &BattleTimeButton)>,
 ) {
     let over = game.sim.outcome().is_some();

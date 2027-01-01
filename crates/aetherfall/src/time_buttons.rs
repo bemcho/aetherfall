@@ -306,7 +306,7 @@ pub(crate) struct TimeButtonNodes<'w, 's> {
 
 impl TimeButtonNodes<'_, '_> {
     /// Gives `button`, the entity `entity`, its size in `room`.
-    pub(crate) fn fit(&mut self, entity: Entity, button: TimeButton, skin: Skin, room: ButtonRoom) {
+    pub(crate) fn fit(&mut self, entity: Entity, button: TimeButton, room: ButtonRoom) {
         self.resize(entity, button.width(room), room.height());
         // Where there is no room for both, the number tells more than its arrows.
         let has_both = matches!(button, TimeButton::Double | TimeButton::Triple);

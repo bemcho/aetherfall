@@ -2,7 +2,6 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use af_home::rate::HomeSpeed;
 use af_sim::{
     Cover, IslandId, Layer, Place, Pos3, SectionId, Sim, SimEvent, Squad, SquadId, TICK_HZ, Target,
     Tick, map::SectionState, tide,
@@ -2152,9 +2151,9 @@ fn set_world_text_position(
 
 #[cfg(test)]
 mod tests {
-    use crate::ui_feedback::Skin;
     use std::time::Duration;
 
+    use af_home::rate::HomeSpeed;
     use af_sim::{
         Action, AnchorId, Cell, Command, Dest, Layer, Order, Refusal, Seat, Sim, data::GameData,
         trace::SquadSpawn,
@@ -2184,6 +2183,7 @@ mod tests {
         sight_scenario, tap,
     };
     use crate::time_buttons::{BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX, row_px};
+    use crate::ui_feedback::Skin;
     use crate::ui_theme::ButtonLook;
     use crate::widgets::{
         WorldAnchorExclusion,
