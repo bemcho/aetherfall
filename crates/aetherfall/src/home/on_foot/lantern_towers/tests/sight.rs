@@ -28,6 +28,13 @@ fn city() -> PathBuf {
         .into()
 }
 
+fn the_file_of(tower: &str) -> PathBuf {
+    city()
+        .join("modules/detail")
+        .join(tower)
+        .with_extension("glb")
+}
+
 fn faces(node: &Node, blob: &[u8]) -> Vec<[Vec3; 3]> {
     surfaces(node, blob).concat()
 }
@@ -115,11 +122,7 @@ fn real_pieces(file: &Path) -> Vec<RealPiece> {
 /// Looks at somebody at each of these places from all round and by each of these degrees up.
 fn assert_that_the_head_is_seen(places: &[Vec3], ups: &[f32]) {
     for file in FILES {
-        let path = city()
-            .join("modules/detail")
-            .join(file)
-            .with_extension("glb");
-        let pieces = real_pieces(&path);
+        let pieces = real_pieces(&the_file_of(file));
         assert!(pieces.len() > 400, "{file}: {} pieces", pieces.len());
         for &feet in places {
             for (turn, &up) in (0..24_u8).flat_map(|turn| ups.iter().map(move |up| (turn, up))) {
@@ -174,12 +177,17 @@ fn the_outer_wall_that_stays_leaves_whoever_climbs_in_sight() {
     const SHOULDER_M: f32 = 0.24;
     const SHOULDERS_UNDER_THE_EYES_M: f32 = 0.25;
     for file in FILES {
-        let path = city()
-            .join("modules/detail")
-            .join(file)
-            .with_extension("glb");
-        let mut walls = real_pieces(&path);
+        let mut walls = real_pieces(&the_file_of(file));
         walls.retain(|piece| matches!(piece.part.piece, Piece::Panel(_)));
+        let has_a_wall = |panel| {
+            walls
+                .iter()
+                .any(|wall| wall.part.piece == Piece::Panel(panel))
+        };
+        assert!(
+            pieces::tests::panels().all(has_a_wall),
+            "{file}: a panel has no wall"
+        );
         let (mut looks, mut covered) = (0, 0);
         for step in (1..=58_u8).step_by(3) {
             for from_axis_m in [0.5, 0.65, 0.8] {
@@ -212,7 +220,7 @@ fn the_outer_wall_that_stays_leaves_whoever_climbs_in_sight() {
         }
         println!("{file}: {covered} of {looks} shoulders covered");
         assert!(
-            covered * 50 <= looks,
+            covered * 200 <= looks,
             "{file}: {covered} of {looks} shoulders covered"
         );
     }

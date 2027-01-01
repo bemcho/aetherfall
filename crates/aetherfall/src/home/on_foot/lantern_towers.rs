@@ -196,12 +196,13 @@ pub(super) fn add(app: &mut App) {
 
 /// A drawn piece is a child of its node and can carry the same name: only the node counts.
 type NewNode = (Added<Name>, Without<Mesh3d>);
+type Surfaces<'w, 's> = Query<'w, 's, Option<&'static Aabb>, With<Mesh3d>>;
 
 fn know_the_pieces(
     mut commands: Commands,
     nodes: Query<(Entity, &Name), NewNode>,
     children: Query<&Children>,
-    surfaces: Query<&Aabb, With<Mesh3d>>,
+    surfaces: Surfaces,
     places: TransformHelper,
     look: Res<HomeLook>,
     mut towers: ResMut<LanternTowers>,
@@ -209,25 +210,16 @@ fn know_the_pieces(
     for (node, name) in &nodes {
         let height_m = children
             .iter_descendants(node)
-            .filter_map(|surface| surfaces.get(surface).ok())
+            .filter_map(|surface| surfaces.get(surface).ok().flatten())
             .map(|size| 2. * size.half_extents.y / UNITS_PER_M)
             .fold(0., f32::max);
         let Some(part) = Part::named(name, height_m) else {
             continue;
         };
         if part.piece == Piece::Outside {
+            let descendants = children.iter_descendants(node);
             let root_m = look.table.root_height_m();
-            for surface in children.iter_descendants(node) {
-                let (Ok(size), Ok(place)) = (
-                    surfaces.get(surface),
-                    places.compute_global_transform(surface),
-                ) else {
-                    continue;
-                };
-                let middle = place.transform_point(size.center.into());
-                let piece = Piece::of_the_outside(about_the_axis(part.tower, root_m, middle));
-                commands.entity(surface).insert(Part { piece, ..part });
-            }
+            sort_the_outside(&mut commands, part, descendants, &surfaces, &places, root_m);
             continue;
         }
         commands.entity(node).insert(part);
@@ -241,6 +233,31 @@ fn know_the_pieces(
                 commands.entity(surface).insert(NotShadowCaster);
             }
         }
+    }
+}
+
+/// Gives each surface of the outside the panel or the lamp room that it belongs to.
+fn sort_the_outside(
+    commands: &mut Commands,
+    outside: Part,
+    descendants: impl Iterator<Item = Entity>,
+    surfaces: &Surfaces,
+    places: &TransformHelper,
+    root_m: f32,
+) {
+    for surface in descendants {
+        let Ok(size) = surfaces.get(surface) else {
+            continue;
+        };
+        let (Some(size), Ok(place)) = (size, places.compute_global_transform(surface)) else {
+            warn!(
+                "Lantern towers: {surface} of the outer wall has no size or place, so it never opens"
+            );
+            continue;
+        };
+        let middle = place.transform_point(size.center.into());
+        let piece = Piece::of_the_outside(about_the_axis(outside.tower, root_m, middle));
+        commands.entity(surface).insert(Part { piece, ..outside });
     }
 }
 

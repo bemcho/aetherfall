@@ -34,7 +34,7 @@ const LAMP_ROOM_FROM_M: f32 = 9.8;
 /// The highest place of each storey.
 const STOREY_TOPS_M: [f32; 2] = [4.43, 9.78];
 /// A panel opens when its middle comes within 80 degrees of the way to the eye, and closes at 90: no
-/// place on the stair has one between the player and the eye from there on. This is the cosine.
+/// place on the stair has one before the player's head from there on. This is the cosine.
 const FACES_THE_EYE: f32 = 0.174;
 /// A storey closes only this far over its top, so it does not flicker there.
 const OVER_A_STOREY_M: f32 = 0.1;
@@ -536,7 +536,7 @@ pub(super) mod tests {
         assert!(!sight.shows(&part(Piece::Outside)) && !sight.shows(&part(Piece::Terrace)));
     }
 
-    fn panels() -> impl Iterator<Item = Panel> {
+    pub(in super::super) fn panels() -> impl Iterator<Item = Panel> {
         (0..2).flat_map(|storey| (0..PANELS).map(move |side| Panel { storey, side }))
     }
 
@@ -621,6 +621,30 @@ pub(super) mod tests {
         let feet = Vec3::new(0., FLOOR_M, -1.9);
         let sight = Sight::from_behind(feet, STANDING_M, 180., -15.);
         assert_eq!(drawn(&sight), [all.clone(), all]);
+    }
+
+    /// Fails if a storey blinks while the feet are about its top, or stays open under whoever is on the terrace.
+    #[test]
+    fn a_storey_closes_a_little_over_its_top() {
+        for (storey, top_m) in STOREY_TOPS_M.into_iter().enumerate() {
+            let at = place(0., STEP_MIDDLE_M);
+            let open_from = |feet_m: f32, opened| {
+                let feet = Vec3::new(at.x, feet_m, at.y);
+                let Sight { head, eye, .. } = Sight::from_behind(feet, STANDING_M, 0., -15.);
+                Sight::new([feet, head, eye], opened).opened
+            };
+            let front = Panel { storey, side: 0 };
+            let below = open_from(top_m - 0.02, Opened::default());
+            assert!(below.has(front));
+            assert!(open_from(top_m + 0.02, below).has(front));
+            assert!(!open_from(top_m + 0.02, Opened::default()).has(front));
+            assert!(!open_from(top_m + OVER_A_STOREY_M + 0.01, below).has(front));
+        }
+        let feet = Vec3::new(0., FLOOR_M, -1.9);
+        let Sight { head, eye, .. } = Sight::from_behind(feet, STANDING_M, 180., -15.);
+        let all_open = Opened([[true; PANELS as usize]; 2]);
+        let closed = Sight::new([feet, head, eye], all_open).opened;
+        assert_eq!(closed, Opened::default());
     }
 
     /// Fails if the door's own wall hides somebody in it from an eye beside them.
