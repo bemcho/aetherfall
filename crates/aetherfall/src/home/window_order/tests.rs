@@ -1,0 +1,200 @@
+//! Windows over one another in the live game as it is launched, with their real keys and drags.
+
+use af_home::{sim::HomeSim, time::dusk_of};
+use bevy::{prelude::*, ui::ComputedStackIndex};
+
+use crate::{
+    home::{
+        cards::{OpenBenchPanel, card_homes::staged_at},
+        driver::{HomeGame, HomeSpeed},
+        month_window::{MONTH_WINDOW, OpenTheMonth},
+        table_fixture::{settle, stand, table},
+        tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
+        trial_card::{TrialCard, trial_homes::trial_sim},
+        ui_toggle::{
+            OpenInFull,
+            fixtures::{hide, press_the_chip_of},
+        },
+    },
+    tests::{Scratch, tap},
+    widgets::{
+        Draggable,
+        ui_fixtures::{SCREEN, drag, header_of, rect_on_screen, window_named},
+    },
+};
+
+const MONTH: &str = MONTH_WINDOW.0;
+const BENCH_CARD: &str = "bench_panel";
+
+/// Day 13, when a Bench is idle and may be given work on the Bench card.
+fn with_an_idle_bench() -> HomeSim {
+    staged_at(dusk_of(12) + 1)
+}
+
+fn paused_in(app: &mut App, sim: HomeSim) {
+    app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
+    stand(app, sim);
+}
+
+fn at_an_open_bench_card(scratch: &Scratch) -> (App, Entity) {
+    let (mut app, screen) = table(scratch);
+    paused_in(&mut app, with_an_idle_bench());
+    open_the_bench_card(&mut app);
+    (app, screen)
+}
+
+fn open_the_bench_card(app: &mut App) {
+    app.world_mut().trigger(OpenBenchPanel);
+    settle(app);
+    assert!(is_open(app, BENCH_CARD));
+}
+
+fn press(app: &mut App, key: KeyCode) {
+    tap(app, key);
+    settle(app);
+}
+
+fn is_open(app: &mut App, name: &str) -> bool {
+    let world = app.world_mut();
+    let mut windows = world.query::<&Draggable>();
+    windows.iter(world).any(|window| window.0 == name)
+}
+
+fn is_drawn_over(app: &App, upper: Entity, lower: Entity) -> bool {
+    let drawn_at = |window| app.world().get::<ComputedStackIndex>(window).unwrap().0;
+    drawn_at(upper) > drawn_at(lower)
+}
+
+fn stands_before(app: &mut App, upper: &str, lower: &str) -> bool {
+    let [upper, lower] = [upper, lower].map(|name| window_named(app, name));
+    is_drawn_over(app, upper, lower)
+}
+
+/// Whether Enter gave the order of the Bench card, which then closes.
+fn enter_assigns_the_benches(app: &mut App) -> bool {
+    press(app, KeyCode::Enter);
+    !is_open(app, BENCH_CARD)
+}
+
+#[test]
+fn m_opens_the_month_before_an_open_bench_card_and_escape_closes_it_first() {
+    let scratch = Scratch::new("order-month-bench");
+    let (mut app, _) = at_an_open_bench_card(&scratch);
+
+    press(&mut app, KeyCode::KeyM);
+    assert!(stands_before(&mut app, MONTH, BENCH_CARD));
+
+    press(&mut app, KeyCode::Escape);
+    assert!(!is_open(&mut app, MONTH) && is_open(&mut app, BENCH_CARD));
+}
+
+#[test]
+fn m_opens_the_month_before_a_card_that_is_no_window_to_drag() {
+    let scratch = Scratch::new("order-month-trial");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, trial_sim());
+
+    press(&mut app, KeyCode::KeyM);
+
+    let month = window_named(&mut app, MONTH);
+    let world = app.world_mut();
+    let card = world
+        .query_filtered::<Entity, With<TrialCard>>()
+        .single(world)
+        .unwrap();
+    assert!(is_drawn_over(&app, month, card));
+}
+
+#[test]
+fn a_card_that_opens_later_stands_before_the_month() {
+    let scratch = Scratch::new("order-card-later");
+    let (mut app, _) = at_an_open_bench_card(&scratch);
+    press(&mut app, KeyCode::KeyM);
+    let card = window_named(&mut app, BENCH_CARD);
+    app.world_mut().entity_mut(card).despawn();
+
+    open_the_bench_card(&mut app);
+
+    assert!(stands_before(&mut app, BENCH_CARD, MONTH));
+    assert!(enter_assigns_the_benches(&mut app));
+}
+
+#[test]
+fn a_window_that_comes_back_from_the_tray_stands_in_front_and_escape_closes_it_first() {
+    let scratch = Scratch::new("order-tray");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, with_an_idle_bench());
+    app.world_mut().trigger(OpenTheMonth);
+    settle(&mut app);
+    hide(&mut app, MONTH);
+    open_the_bench_card(&mut app);
+
+    press_the_chip_of(&mut app, MONTH);
+    settle(&mut app);
+    assert!(stands_before(&mut app, MONTH, BENCH_CARD));
+
+    press(&mut app, KeyCode::Escape);
+    assert!(!is_open(&mut app, MONTH) && is_open(&mut app, BENCH_CARD));
+}
+
+#[test]
+fn enter_gives_no_order_on_a_card_under_the_month_and_works_once_it_is_closed() {
+    let scratch = Scratch::new("order-enter-month");
+    let (mut app, _) = at_an_open_bench_card(&scratch);
+    press(&mut app, KeyCode::KeyM);
+
+    assert!(!enter_assigns_the_benches(&mut app));
+
+    press(&mut app, KeyCode::KeyM);
+    assert!(enter_assigns_the_benches(&mut app));
+}
+
+#[test]
+fn enter_gives_no_order_on_a_card_under_the_tree_wall_and_works_once_it_is_closed() {
+    let scratch = Scratch::new("order-enter-tree-wall");
+    let (mut app, _) = at_an_open_bench_card(&scratch);
+    app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+    app.world_mut().trigger(OpenInFull(TREE_WALL_WINDOW));
+    settle(&mut app);
+    assert!(stands_before(&mut app, TREE_WALL_WINDOW.0, BENCH_CARD));
+
+    assert!(!enter_assigns_the_benches(&mut app));
+
+    app.world_mut().resource_mut::<TreeWallOpen>().0 = false;
+    settle(&mut app);
+    assert!(enter_assigns_the_benches(&mut app));
+}
+
+/// The board cannot be closed, so it must not take Enter for good.
+#[test]
+fn a_panel_dragged_over_a_card_takes_enter_until_it_is_dragged_off() {
+    let scratch = Scratch::new("order-enter-board");
+    let (mut app, screen) = at_an_open_bench_card(&scratch);
+    let board = window_named(&mut app, "board");
+    let header = header_of(&mut app, board);
+    let start = rect_on_screen(&app, header).center();
+    let onto_the_card = SCREEN.as_vec2() / 2. - start;
+
+    drag(&mut app, screen, start, onto_the_card);
+    settle(&mut app);
+    assert!(!enter_assigns_the_benches(&mut app));
+
+    let on_the_card = rect_on_screen(&app, header).center();
+    drag(&mut app, screen, on_the_card, start - on_the_card);
+    settle(&mut app);
+    assert!(enter_assigns_the_benches(&mut app));
+}
+
+/// What the player asks for again stands in front again, though the window over it stays open.
+#[test]
+fn asking_for_the_bench_card_again_gives_it_enter_back() {
+    let scratch = Scratch::new("order-enter-again");
+    let (mut app, _) = at_an_open_bench_card(&scratch);
+    press(&mut app, KeyCode::KeyM);
+
+    open_the_bench_card(&mut app);
+
+    assert!(stands_before(&mut app, BENCH_CARD, MONTH));
+    assert!(enter_assigns_the_benches(&mut app));
+    assert!(is_open(&mut app, MONTH));
+}

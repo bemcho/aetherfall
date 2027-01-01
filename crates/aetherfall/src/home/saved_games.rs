@@ -1481,7 +1481,7 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         assert_eq!(
             row(&mut app, FIRST).detail,
-            "Month 2, day 16, Dawn, just now"
+            "Month 2: Day 1 of 45, Dawn, just now"
         );
     }
 
@@ -1502,7 +1502,7 @@ mod tests {
         );
         let saved = row(&mut app, FIRST);
         assert_eq!(saved.name, "Slot 1");
-        assert_eq!(saved.detail, "Month 1, day 5, Night, just now");
+        assert_eq!(saved.detail, "Month 1: Day 5 of 45, Night, just now");
         assert_eq!(row(&mut app, SECOND).detail, "Empty");
         assert!(!autosave_path(&scratch).exists());
     }
@@ -1880,7 +1880,7 @@ mod tests {
         open(&mut app, SlotList::Load);
         assert_eq!(
             row(&mut app, Slot::Autosave).detail,
-            "Month 1, day 8, Commons, just now"
+            "Month 1: Day 8 of 45, Commons, just now"
         );
         load_from_the_open_window(&mut app, Slot::Autosave);
         assert_eq!(game(&app).sim.tick(), staged("board_day8").state.tick);
@@ -1971,7 +1971,7 @@ mod tests {
         assert!(shown.enabled);
         assert_eq!(
             shown.detail,
-            "Month 1, day 8, Commons, just now, with earlier rules"
+            "Month 1: Day 8 of 45, Commons, just now, with earlier rules"
         );
         load_from_the_open_window(&mut app, FIRST);
         assert_eq!(game(&app).sim.tick(), file.state.tick);
@@ -2918,7 +2918,7 @@ mod tests {
             open_fully(&mut app, SlotList::Load);
             assert_eq!(
                 row(&mut app, FIRST).detail,
-                "Month 2, day 15, Commons, 59 minutes ago, with earlier rules"
+                "Month 1: Day 45 of 45, Commons, 59 minutes ago, with earlier rules"
             );
             let drawn = Drawn::of(&mut app);
             drawn.assert_rows(&app, count);

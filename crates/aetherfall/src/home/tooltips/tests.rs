@@ -336,8 +336,22 @@ fn a_grey_triple_names_its_day() {
 
     assert_eq!(
         detail_of(&mut app, TimeButton::Triple).as_deref(),
-        Some("3x works from day 16.")
+        Some("3x works from Day 16 of 45.")
     );
+}
+
+/// The clock has the story's date; its words name the day as The Month counts it.
+#[test]
+fn the_words_of_the_date_count_the_day_as_the_month_does() {
+    let scratch = Scratch::new("tooltips-date");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+    settle(&mut app);
+
+    let world = app.world_mut();
+    let mut dates = world.query_filtered::<&Tooltip, With<DateText>>();
+    let words = dates.single(world).expect("one date with words");
+    assert_eq!(words.detail.as_deref(), Some("The Month: Day 8 of 45."));
 }
 
 #[test]

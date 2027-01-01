@@ -150,6 +150,7 @@ mod ui_toggle;
 mod unread_days;
 mod walkers;
 mod watch;
+mod window_order;
 
 use bevy::{input::keyboard::KeyboardInput, input_focus::InputFocus, prelude::*};
 use gt_camera::OrbitCamera;

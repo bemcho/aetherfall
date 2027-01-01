@@ -887,7 +887,7 @@ mod tests {
     use crate::{
         home::{
             KeyHint,
-            cards::card_homes::quiet_say_sim,
+            cards::card_homes::{quiet_say_sim, staged_at},
             home_app_mounting,
             hud::{add_hud, fly_line, fly_to},
             input::isolate_walk_events,
@@ -1148,6 +1148,54 @@ mod tests {
     fn alert_words(app: &App) -> Vec<String> {
         let alerts = app.world().resource::<HomeAlerts>().0.list();
         alerts.iter().map(|alert| alert.text.clone()).collect()
+    }
+
+    /// Day 13, when Bench 1 is idle.
+    fn with_a_free_bench_on_the_bar() -> App {
+        let mut app = alert_app_on(staged_at(dusk_of(12) + 1));
+        app.update();
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert!(sim.ledger().benches[0].project.is_none());
+        let tick = sim.tick();
+        for event in [
+            HomeEvent::ShelfBuilt { plot: PlotId(0) },
+            HomeEvent::BenchFree { bench: BenchId(0) },
+        ] {
+            app.world_mut().write_message(HomeEventMsg { tick, event });
+        }
+        app.update();
+        app.update();
+        assert_eq!(alert_words(&app)[0], "Bench 1 is free, day 13");
+        app
+    }
+
+    #[test]
+    fn a_bench_that_has_work_again_takes_its_notice_off_the_bar_and_leaves_the_others() {
+        let mut app = with_a_free_bench_on_the_bar();
+        let job = app.world().resource::<HomeGame>().sim.offers(BenchId(0))[0].clone();
+        let bench = BenchId(0);
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::Assign { bench, job });
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert!(sim.ledger().benches[0].project.is_some());
+        let words = alert_words(&app);
+        assert_eq!(words.len(), 1, "{words:?}");
+        assert!(!words[0].contains("is free"), "{words:?}");
+    }
+
+    #[test]
+    fn a_notice_of_a_free_bench_stays_while_the_bench_is_idle() {
+        let mut app = with_a_free_bench_on_the_bar();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(alert_words(&app)[0], "Bench 1 is free, day 13");
     }
 
     #[test]
