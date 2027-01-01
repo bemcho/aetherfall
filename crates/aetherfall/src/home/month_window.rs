@@ -80,12 +80,20 @@ pub(super) struct MonthView {
     is_open: bool,
     chosen: Option<Day>,
     pointed: Option<Day>,
+    /// The chosen day, until the list has gone to it.
+    goes_to: Option<Day>,
 }
 
 impl MonthView {
     /// The day whose words stand over the axis.
     fn told_day(&self) -> Option<Day> {
         self.pointed.or(self.chosen)
+    }
+
+    /// The list goes to `day`, also where it was chosen before.
+    fn choose(&mut self, day: Day) {
+        self.chosen = Some(day);
+        self.goes_to = Some(day);
     }
 }
 
@@ -227,13 +235,14 @@ fn choose_with_the_arrows(
         return;
     };
     let from = view.chosen.unwrap_or(game.sim.day());
-    view.chosen = Some(day_beside(from, by, game.sim.data().clock.month_days));
+    view.choose(day_beside(from, by, game.sim.data().clock.month_days));
     // The pointer still rests where it was; the key speaks last.
     view.pointed = None;
 }
 
+/// A Month at its close stands at the dawn after `last`.
 fn day_beside(from: Day, by: i16, last: Day) -> Day {
-    from.min(last).saturating_add_signed(by).clamp(1, last)
+    from.saturating_add_signed(by).clamp(1, last)
 }
 
 /// The view in UI pixels, from the primary window: the root of a window that is about to open has no
@@ -564,7 +573,7 @@ fn choose_a_day(click: On<PointerClick>, cells: Query<&DayCell>, mut view: ResMu
         return;
     }
     if let Ok(cell) = cells.get(click.original_event_target()) {
-        view.chosen = Some(cell.0);
+        view.choose(cell.0);
     }
 }
 
@@ -633,18 +642,15 @@ fn mark_the_day(
 
 /// Scrolls the list to the day that has just been chosen. A day to come has no row.
 fn bring_the_chosen_day_into_view(
-    view: Res<MonthView>,
-    mut gone_to: Local<Option<Day>>,
+    mut view: ResMut<MonthView>,
     rows: Query<(&ListedDay, &ComputedNode, &UiGlobalTransform)>,
     mut lists: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition), With<DayList>>,
 ) {
-    if *gone_to == view.chosen {
+    let Some(day) = view.goes_to else {
         return;
-    }
-    *gone_to = view.chosen;
-    let row = view
-        .chosen
-        .and_then(|day| rows.iter().find(|(row, ..)| row.holds(day)));
+    };
+    view.goes_to = None;
+    let row = rows.iter().find(|(row, ..)| row.holds(day));
     let (Some((_, row, row_centre)), Ok((list, list_centre, mut scroll))) =
         (row, lists.single_mut())
     else {

@@ -183,7 +183,7 @@ pub fn next_marked_day(docket: &[DocketDay], tick: HomeTick) -> Option<Day> {
 
 /// Whether `peg`, which stands on today, has not come true at `tick`. The step of the dawn tick
 /// brings most of them, and they stay on the day after it.
-fn is_ahead_today(peg: &PegMark, tick: HomeTick) -> bool {
+pub fn is_ahead_today(peg: &PegMark, tick: HomeTick) -> bool {
     match peg {
         PegMark::JobDone { .. } | PegMark::NetsPay { .. } | PegMark::Weighing => true,
         PegMark::LampOut

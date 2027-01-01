@@ -53,7 +53,10 @@ const TOP_PX: f32 = BELOW_TOP_ROW_PX + GAP_PX;
 const COMPACT_TOP_PX: f32 = BELOW_READOUT_PX;
 /// As much as a window 720 wide has between its margins. A longer hint takes a second line.
 const MAX_WIDTH_PX: f32 = 704.0;
-const PADDING: UiRect = UiRect::axes(Val::Px(11.0), Val::Px(4.0));
+const PADDING: UiRect = UiRect::axes(Val::Px(11.0), Val::ZERO);
+/// One line of words has room over and under it. A second one takes that room, and so still ends
+/// over the window "The Month".
+const MIN_HEIGHT_PX: f32 = 27.0;
 /// Over the panels that stand at the screen's edges, under every window that opens.
 const LAYER: i32 = 1;
 
@@ -73,7 +76,8 @@ pub(super) struct Hint {
     asked_at: Option<Moment>,
 }
 
-/// A step moves the tick and a command makes the log longer, so no two states of a Month share one.
+/// A step moves the tick and a command makes the log longer. Only the gate of the Weighing opens
+/// without either, and `run_to_gate` takes its steps in the same frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Moment {
     tick: HomeTick,
@@ -209,8 +213,10 @@ fn spawn_an_empty_line(commands: &mut Commands) -> Entity {
         left: percent(50),
         top: px(TOP_PX),
         max_width: px(MAX_WIDTH_PX),
+        min_height: px(MIN_HEIGHT_PX),
         padding: PADDING,
         align_items: AlignItems::Baseline,
+        align_content: AlignContent::Center,
         justify_content: JustifyContent::Center,
         flex_wrap: FlexWrap::Wrap,
         column_gap: px(ACTION_GAP_PX),

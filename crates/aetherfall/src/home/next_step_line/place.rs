@@ -15,9 +15,10 @@ use crate::{
         bench::nets_are_fixed,
         cards::{OpenBenchPanel, OpenTenderCard},
         driver::HomeLook,
-        hud::fly,
+        hud::{HomeNotice, fly, show_in_notice},
         layout::Place,
         month_window::OpenTheMonth,
+        on_foot::OnFoot,
         pick::HomeSelection,
         tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
         trial_card::ShowTheTrial,
@@ -105,6 +106,8 @@ pub(super) struct Ways<'w, 's> {
     selection: ResMut<'w, HomeSelection>,
     tenders: MessageWriter<'w, OpenTenderCard>,
     looks: MessageWriter<'w, LookAt>,
+    walk: Option<Res<'w, OnFoot>>,
+    notices: Query<'w, 's, &'static mut Text, With<HomeNotice>>,
 }
 
 impl Ways<'_, '_> {
@@ -126,9 +129,19 @@ impl Ways<'_, '_> {
                 self.commands.trigger(OpenInFull(TREE_WALL_WINDOW));
             }
             StepPlace::BenchPanel => self.commands.trigger(OpenBenchPanel),
-            StepPlace::Lamp => fly(&self.look.table, Place::CovenantLamp, &mut self.looks),
-            StepPlace::Plot(plot) => fly(&self.look.table, Place::Plot(plot), &mut self.looks),
+            StepPlace::Lamp => self.show_from_above(Place::CovenantLamp),
+            StepPlace::Plot(plot) => self.show_from_above(Place::Plot(plot)),
             StepPlace::TheMonth => self.commands.trigger(OpenTheMonth),
+        }
+    }
+
+    /// On foot the view is the walker's own, and no flight moves it.
+    fn show_from_above(&mut self, place: Place) {
+        if self.walk.is_some() {
+            let words = self.look.text.line("next.seen_from_above");
+            show_in_notice(&mut self.notices, words);
+        } else {
+            fly(&self.look.table, place, &mut self.looks);
         }
     }
 }

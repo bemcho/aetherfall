@@ -2,8 +2,9 @@
 //! days, and what a day of the calendar says when it is pointed at. Nothing here reckons.
 
 use af_home::{
-    calendar::{CalendarDay, DayTime, ListEntry, day_list},
+    calendar::{CalendarDay, DayTime, ListEntry, day_list, is_ahead_today},
     day_book::{AetherSource, ChoiceTarget, EventIncome, Fact, Line, Page},
+    docket::PegMark,
     ids::{BenchId, PlotId},
     ledger::{Job, TrialManner},
     measures::Cause,
@@ -424,7 +425,34 @@ impl Words<'_> {
                     .replace("{faction}", faction_name(*faction, self.t));
                 Some(Change::of(&name, *delta))
             }
-            _ => None,
+            Fact::Income { .. }
+            | Fact::EventIncomeEnded { .. }
+            | Fact::JobPaid { .. }
+            | Fact::WorkBegun { .. }
+            | Fact::WorkResumed { .. }
+            | Fact::WorkStopped { .. }
+            | Fact::WorkDone { .. }
+            | Fact::BenchAway { .. }
+            | Fact::BenchBack { .. }
+            | Fact::TrialHeld { .. }
+            | Fact::TrialChosen { .. }
+            | Fact::LeadsDrawn { .. }
+            | Fact::LeadPicked { .. }
+            | Fact::ShelfPlaced { .. }
+            | Fact::ShelfBuilt { .. }
+            | Fact::TenderFiled { .. }
+            | Fact::WentToWeighing
+            | Fact::Weighed { .. }
+            | Fact::SayRead { .. }
+            | Fact::QuietSayNamed { .. }
+            | Fact::UseBuilt { .. }
+            | Fact::MarkSet { .. }
+            | Fact::AetherBanked { .. }
+            | Fact::LampOut
+            | Fact::EchoFired
+            | Fact::EventOpened { .. }
+            | Fact::EventAnswered { .. }
+            | Fact::MonthClosed => None,
         };
         page.lines.iter().filter_map(change).collect()
     }
@@ -462,16 +490,19 @@ impl Words<'_> {
 
     fn told_and_to_come(&self, today: &CalendarDay) -> String {
         let told = self.told_on(today.day);
-        if today.pegs.is_empty() {
+        let tick = self.sim.tick();
+        let ahead = today.pegs.iter().filter(|peg| is_ahead_today(peg, tick));
+        let to_come = self.peg_words(ahead);
+        if to_come.is_empty() {
             return told;
         }
-        format!("{told} {}", self.peg_words(today))
+        format!("{told} {to_come}")
     }
 
     fn to_come(&self, day: &CalendarDay) -> String {
         let closes = day.day == self.sim.data().clock.month_days;
         let words: Vec<String> = [
-            (!day.pegs.is_empty()).then(|| self.peg_words(day)),
+            (!day.pegs.is_empty()).then(|| self.peg_words(day.pegs.iter())),
             closes.then(|| self.t.line("month.closes").to_owned()),
         ]
         .into_iter()
@@ -483,8 +514,7 @@ impl Words<'_> {
         words.join(" ")
     }
 
-    fn peg_words(&self, day: &CalendarDay) -> String {
-        let pegs = day.pegs.iter();
+    fn peg_words<'p>(&self, pegs: impl Iterator<Item = &'p PegMark>) -> String {
         let words: Vec<String> = pegs
             .filter_map(|&peg| event_words(peg, self.t, self.sim.data()))
             .map(|words| as_a_sentence(&words))

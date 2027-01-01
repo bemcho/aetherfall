@@ -4,7 +4,7 @@
 //! hint from the start, that is a case.
 //!
 //! The hint has a rule against two kinds of case, and of those none may be left. It is no perfect
-//! player: of each other kind there may be as many as there were when its rules were chosen.
+//! player: of each other kind there may be as many as `CEILINGS` counts.
 //!
 //! The hint names no answer to a card, so all copies of a Month answer their cards by the same rule.
 //! To stop a job is no open order (`OpenOrder`), and is not tried; the Months themselves do stop jobs.
