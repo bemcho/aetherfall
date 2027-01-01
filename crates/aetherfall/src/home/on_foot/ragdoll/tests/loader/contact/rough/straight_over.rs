@@ -10,8 +10,9 @@ const DEEPEST_M: f32 = 0.035;
 /// Enough of the skin to find the worst pictures, which are then measured whole.
 const SAMPLED: usize = 8_000;
 const WORST_PICTURES: usize = 6;
-/// At 0.31 m, where a walk into it ends, the arm of who only stands there is 3 cm in the stone already.
 const STANDS_BESIDE_M: [f32; 2] = [0.35, 0.45];
+/// Where a walk into it ends. The arm of who only stands there is in the stone already.
+const WALKED_INTO_M: f32 = 0.31;
 
 /// Where the skin goes deepest into the stone on one crossing.
 struct Deepest {
@@ -34,17 +35,19 @@ struct Start {
 struct Crossing {
     hung: bool,
     walker: Walker,
+    /// How deep the skin is in the stone in the last picture before the press.
+    stood_m: f32,
     deepest: Deepest,
 }
 
 impl Crossing {
-    /// Over it at once with the skin out of the stone.
-    fn is_clean(&self, start: &Vec3, heading: Vec2, rules: &WalkRules) -> bool {
+    /// Over it at once, with the skin nowhere deeper in the stone than `most_m`.
+    fn is_clean(&self, start: &Vec3, heading: Vec2, rules: &WalkRules, most_m: f32) -> bool {
         let went = (self.walker.feet - start).xz().dot(heading);
         !self.hung
             && self.walker.posture == Posture::Standing
             && rules.scale.real(went) > 0.6
-            && self.deepest.depth_m <= DEEPEST_M
+            && self.deepest.depth_m <= most_m
     }
 }
 
@@ -86,6 +89,7 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
     };
     let press = usize::from(rate) / 4;
     let (mut hung, mut climbed) = (false, false);
+    let mut stood_m = 0.;
     let mut worst: Vec<(f32, usize, Vec<Mat4>)> = Vec::new();
     for tick in 0..press + usize::from(rate) * 4 {
         let keys = Steering {
@@ -97,6 +101,9 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
         let walk = world.resource::<OnFoot>();
         hung |= crate::home::on_foot::hanging(walk);
         if tick < press {
+            if tick + 1 == press {
+                stood_m = deepest_of(world, &whole, whole.palette(world)).0;
+            }
             continue;
         }
         // A free fall after the climb and the standing after it are no part of it.
@@ -122,6 +129,7 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
     Crossing {
         hung,
         walker: world.resource::<OnFoot>().walker,
+        stood_m,
         deepest: Deepest {
             depth_m,
             seconds: tick as f32 / f32::from(rate),
@@ -131,8 +139,9 @@ fn cross(app: &mut App, start: Start, rate: u16) -> Crossing {
     }
 }
 
-/// Every start that does not lead cleanly over, at each picture rate.
-fn unclean(starts: impl Fn() -> Vec<Start>) -> Vec<String> {
+/// Every start that does not lead cleanly over, at each picture rate. `most_m` says how deep the
+/// skin may go on that crossing.
+fn unclean(starts: impl Fn() -> Vec<Start>, most_m: impl Fn(&Crossing) -> f32) -> Vec<String> {
     let (mut app, _file) = loaded(Source::Tidewarden);
     let mut found = Vec::new();
     for rate in [20, 60, 144] {
@@ -143,16 +152,17 @@ fn unclean(starts: impl Fn() -> Vec<Start>) -> Vec<String> {
             let Crossing {
                 hung,
                 walker,
+                stood_m,
                 deepest,
             } = &crossing;
             let went = (walker.feet - feet) / rules.scale.metres(1.);
             let line = format!(
-                "{name} at {rate} Hz: hung {hung}, {:.4} m deep after {:.2} s at {:.3} with {}, \
+                "{name} at {rate} Hz: hung {hung}, stood {stood_m:.4} m deep, {:.4} m deep after {:.2} s at {:.3} with {}, \
                  went {went:.2}, {:?}",
                 deepest.depth_m, deepest.seconds, deepest.at, deepest.joint, walker.posture
             );
             println!("SKIN {line}");
-            if !crossing.is_clean(&feet, heading, &rules) {
+            if !crossing.is_clean(&feet, heading, &rules, most_m(&crossing)) {
                 found.push(line);
             }
         }
@@ -160,24 +170,30 @@ fn unclean(starts: impl Fn() -> Vec<Start>) -> Vec<String> {
     found
 }
 
+/// So far before each of the low obstacles, turned to `facing`. All of them lie to the north.
+fn before_low_obstacles(distances_m: &[f32], facing: Vec2) -> Vec<Start> {
+    distances_m
+        .iter()
+        .flat_map(|&before_m| {
+            low_obstacles().into_iter().map(move |low| Start {
+                name: format!("{}, {before_m} m from it", low.name),
+                feet: rests_before(&low, before_m),
+                stone: low.stone,
+                rules: WalkRules::in_metres(),
+                heading: Vec2::NEG_Y,
+                facing,
+            })
+        })
+        .collect()
+}
+
 #[test]
 #[ignore = "opens the installed surveyor"]
 fn the_surveyors_skin_stays_out_of_a_low_obstacle_on_the_way_over() {
-    let failures = unclean(|| {
-        [0.35, 0.65]
-            .into_iter()
-            .flat_map(|before_m| {
-                low_obstacles().into_iter().map(move |low| Start {
-                    name: format!("{}, {before_m} m before it", low.name),
-                    feet: rests_before(&low, before_m),
-                    stone: low.stone,
-                    rules: WalkRules::in_metres(),
-                    heading: Vec2::NEG_Y,
-                    facing: Vec2::NEG_Y,
-                })
-            })
-            .collect()
-    });
+    let failures = unclean(
+        || before_low_obstacles(&[0.35, 0.65], Vec2::NEG_Y),
+        |_| DEEPEST_M,
+    );
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
@@ -193,48 +209,45 @@ const RAILINGS: [(Vec3, Vec2); 7] = [
     (Vec3::new(54.5, 37., 83.1), Vec2::NEG_Y),
 ];
 
+fn before_a_railing((place, heading): (Vec3, Vec2)) -> Start {
+    let rules = WalkRules::trial();
+    let place = place + Vec3::Y * ROOT;
+    let stone = installed_stone(place);
+    Start {
+        name: format!("east {}, south {}", place.x, place.z),
+        feet: feet_under(&stone, place, &rules),
+        stone,
+        rules,
+        heading,
+        facing: heading,
+    }
+}
+
 #[test]
 #[ignore = "opens the installed walking cells and the surveyor"]
 fn the_surveyors_skin_stays_out_of_the_citys_low_railings() {
-    let failures = unclean(|| {
-        RAILINGS
-            .into_iter()
-            .map(|(place, heading)| {
-                let rules = WalkRules::trial();
-                let place = place + Vec3::Y * ROOT;
-                let stone = installed_stone(place);
-                Start {
-                    name: format!("east {}, south {}", place.x, place.z),
-                    feet: feet_under(&stone, place, &rules),
-                    stone,
-                    rules,
-                    heading,
-                    facing: heading,
-                }
-            })
-            .collect()
-    });
+    let failures = unclean(|| RAILINGS.map(before_a_railing).into(), |_| DEEPEST_M);
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]
 #[ignore = "opens the installed surveyor"]
 fn the_surveyors_skin_stays_out_of_a_low_obstacle_that_they_stood_beside() {
-    let failures = unclean(|| {
-        STANDS_BESIDE_M
-            .into_iter()
-            .flat_map(|before_m| {
-                low_obstacles().into_iter().map(move |low| Start {
-                    name: format!("{}, {before_m} m beside it", low.name),
-                    feet: rests_before(&low, before_m),
-                    stone: low.stone,
-                    rules: WalkRules::in_metres(),
-                    heading: Vec2::NEG_Y,
-                    facing: Vec2::X,
-                })
-            })
-            .collect()
-    });
+    let failures = unclean(
+        || before_low_obstacles(&STANDS_BESIDE_M, Vec2::X),
+        |_| DEEPEST_M,
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The way over may not press the skin deeper than it is before the press.
+#[test]
+#[ignore = "opens the installed surveyor"]
+fn who_walked_into_a_low_obstacle_gets_no_deeper_into_it_on_the_way_over() {
+    let failures = unclean(
+        || before_low_obstacles(&[WALKED_INTO_M], Vec2::X),
+        |crossing| crossing.stood_m,
+    );
     assert!(failures.is_empty(), "{failures:#?}");
 }
 

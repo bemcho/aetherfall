@@ -53,6 +53,11 @@ struct Press {
 }
 
 fn press_space(on: &Stone, start: Walker, rate: u16) -> Press {
+    press_space_with(on, start, default(), rate)
+}
+
+/// The same with these keys too in the picture of the press.
+fn press_space_with(on: &Stone, start: Walker, held_too: Steering, rate: u16) -> Press {
     let dt = 1. / f32::from(rate);
     let mut press = Press {
         hung: false,
@@ -60,9 +65,13 @@ fn press_space(on: &Stone, start: Walker, rate: u16) -> Press {
         walker: start,
     };
     for frame in 0..5 * rate {
-        let keys = Steering {
-            jumps: frame == 0,
-            ..default()
+        let keys = if frame == 0 {
+            Steering {
+                jumps: true,
+                ..held_too
+            }
+        } else {
+            default()
         };
         next(&mut press.walker, on, keys, dt);
         let w = press.walker;
@@ -422,6 +431,104 @@ fn a_high_lip_ahead_comes_before_a_low_one_beside() {
     }
 }
 
+/// Farther down than `deepest_fall_m`, and not so far under the top that the body rolls.
+const FAR_DOWN_M: f32 = 3.5;
+/// As far down as from the first landing of the west side stairs.
+const NOT_FAR_DOWN_M: f32 = 2.7;
+
+/// A low wall across +x, this far from the middle, with stone over its top: nobody gets over it.
+fn walled_up_edge_across_the_way() -> Vec<Face> {
+    const AT: f32 = 0.42;
+    const CAP_M: f32 = 0.08;
+    let across = |x: f32| ((x, 4.), (x, -FRONT));
+    let [(near, near_end), (far, far_end)] = [across(AT), across(AT + CAP_M)];
+    [
+        upright(near, near_end, 0., 1.),
+        level(1., (AT, AT + CAP_M), (4., -FRONT)),
+        upright(far, far_end, 1., 6.),
+    ]
+    .concat()
+}
+
+/// Beside a low wall with the floor `down_m` lower behind it, without and with a refused edge ahead.
+fn walls_beside_with_a_floor(down_m: f32) -> [(&'static str, Stone); 2] {
+    let open = obstacle(1., THICK_M, down_m);
+    let refused_ahead = [open.clone(), walled_up_edge_across_the_way()].concat();
+    [
+        ("nothing ahead", stone(&open)),
+        ("a refused edge ahead", stone(&refused_ahead)),
+    ]
+}
+
+/// Right beside the wall, and facing along it.
+fn beside_the_wall() -> Walker {
+    Walker {
+        facing: yaw_of(Vec2::X),
+        ..at(Vec3::Z * -0.44)
+    }
+}
+
+/// Review 3, 01/01/2027: at a refused edge Space threw the walker over the one beside, 6.42 m down.
+#[test]
+fn nobody_is_thrown_far_down_over_an_edge_beside_them() {
+    for (ahead, on) in walls_beside_with_a_floor(FAR_DOWN_M) {
+        for rate in RATES {
+            let Press {
+                hung,
+                jumped,
+                walker,
+            } = press_space(&on, beside_the_wall(), rate);
+            assert!(
+                !hung && jumped && walker.posture == Posture::Standing,
+                "{ahead}, {rate} Hz: hung {hung}, jumped {jumped}, {walker:?}"
+            );
+            assert!(
+                walker.feet.z > -FRONT && walker.feet.y.abs() < 0.01,
+                "{ahead}, {rate} Hz: {walker:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_edge_beside_with_no_far_fall_is_gone_over() {
+    for (ahead, on) in walls_beside_with_a_floor(NOT_FAR_DOWN_M) {
+        for rate in RATES {
+            let Press { hung, walker, .. } = press_space(&on, beside_the_wall(), rate);
+            assert!(!hung && is_over(&walker), "{ahead}, {rate} Hz: {walker:?}");
+        }
+    }
+}
+
+/// Who looks at the edge or holds the key towards it has asked for the fall.
+#[test]
+fn a_far_fall_is_taken_over_the_edge_faced_or_named_by_a_key() {
+    let on = stone(&obstacle(1., THICK_M, FAR_DOWN_M));
+    let faces_it = at(Vec3::Z * -0.44);
+    for (named_by, start, held_too) in [
+        ("the facing", faces_it, default()),
+        ("a key", beside_the_wall(), keys_towards(0.)),
+    ] {
+        for rate in RATES {
+            let Press { hung, walker, .. } = press_space_with(&on, start, held_too, rate);
+            assert!(
+                !hung && is_over(&walker) && (walker.feet.y + FAR_DOWN_M).abs() < 0.01,
+                "{named_by} at {rate} Hz: {walker:?}"
+            );
+        }
+    }
+}
+
+/// Hands that hold leave the choice: W pulls up and S lets go.
+#[test]
+fn a_high_edge_beside_is_held_however_far_down_it_is_behind() {
+    let on = stone(&obstacle(CHEST_M + 0.1, THICK_M, FAR_DOWN_M));
+    for rate in RATES {
+        let press = press_space(&on, beside_the_wall(), rate);
+        assert!(press.hung, "{rate} Hz: {:?}", press.walker);
+    }
+}
+
 /// Somebody beside a low rail who goes along it at `speed_m_s`, towards +x.
 fn goes_along(speed_m_s: f32) -> Walker {
     let mut w = at(Vec3::new(-3.5, 0., -0.44));
@@ -464,6 +571,42 @@ fn a_jump_on_the_way_along_a_low_rail_stays_a_jump() {
                     );
                 }
                 assert_eq!(w.posture, Posture::Standing);
+            }
+        }
+    }
+}
+
+/// A wall across the way takes the speed in the air. The player still wanted to go along the rail.
+#[test]
+fn who_hits_a_wall_in_a_jump_along_a_low_rail_is_not_pulled_over_it() {
+    let mut faces = obstacle(1.1, THICK_M, 0.);
+    faces.extend(upright((0., 4.), (0., -FRONT), 0., 6.));
+    let on = stone(&faces);
+    let WalkRules {
+        walk_m_s, run_m_s, ..
+    } = WalkRules::in_metres();
+    for rate in RATES {
+        for speed_m_s in [walk_m_s, run_m_s] {
+            for before_the_wall_m in [0.4, 0.6, 0.9] {
+                let mut w = goes_along(speed_m_s);
+                w.feet.x = -before_the_wall_m;
+                let mut was_stopped = false;
+                for frame in 0..rate {
+                    let keys = Steering {
+                        jumps: frame == 0,
+                        ..default()
+                    };
+                    next(&mut w, &on, keys, 1. / f32::from(rate));
+                    if w.posture == Posture::Standing {
+                        break;
+                    }
+                    was_stopped |= w.velocity_m_s.length() < 0.5;
+                    assert!(
+                        matches!(w.posture, Posture::InTheAir(_)),
+                        "{speed_m_s} m/s, {before_the_wall_m} m before the wall at {rate} Hz: {w:?}"
+                    );
+                }
+                assert!(was_stopped && w.posture == Posture::Standing, "{w:?}");
             }
         }
     }
