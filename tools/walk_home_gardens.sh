@@ -942,6 +942,7 @@ R24_LAYOUT = "cb2a765be3244ca87506b8d998a1f1a0ce17ffce523203b6a38c6a73e4b9e56d"
 R25_LAYOUT = "8bb44fefdf882039ad66eb0b9779481ede22fe86814d61bd0e86d6dc40d15d80"
 R26_LAYOUT = "de345a482550b70acb5081dde50336295aea192d02d1e3ffed3464bbb17b15a4"
 R27_LAYOUT = "6cf82c48a0a6d0f250561aa639d4bfc9ad348732e274800683eca5a210832f73"
+R28_LAYOUT = "dd85b1788efae89036af015ff1fe86bab2d583ebb8fddee01d7b6c0e1357fe39"
 R22_SELECTIONS = {
     "Minimum": (19557, 101, 0, 0),
     "Compact": (26077, 212, 29, 343),
@@ -954,11 +955,11 @@ R25_SELECTIONS = {**R22_SELECTIONS, "Compact": (26077, 212, 29, 342)}
 
 
 def check_measured_selection(run, profile, digest, actual):
-    since_r25 = (R25_LAYOUT, R26_LAYOUT, R27_LAYOUT)
+    since_r25 = (R25_LAYOUT, R26_LAYOUT, R27_LAYOUT, R28_LAYOUT)
     if digest in (R22_LAYOUT, R23_LAYOUT, R24_LAYOUT, *since_r25):
         selections = R25_SELECTIONS if digest in since_r25 else R22_SELECTIONS
         if actual != selections[profile]:
-            fail(f"run {run} does not match the measured R22 through R27 selection for {profile}")
+            fail(f"run {run} does not match the measured R22 through R28 selection for {profile}")
         return
     if digest != R13_LAYOUT and digest not in R15_GARDEN_LAYOUTS:
         print(f"home-gardens: no measured Auto selection for layout {digest} on {profile}")

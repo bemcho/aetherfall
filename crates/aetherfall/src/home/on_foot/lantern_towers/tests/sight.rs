@@ -28,8 +28,19 @@ fn city() -> PathBuf {
         .into()
 }
 
+fn the_file_of(tower: &str) -> PathBuf {
+    city()
+        .join("modules/detail")
+        .join(tower)
+        .with_extension("glb")
+}
+
 fn faces(node: &Node, blob: &[u8]) -> Vec<[Vec3; 3]> {
-    let mut faces = Vec::new();
+    surfaces(node, blob).concat()
+}
+
+fn surfaces(node: &Node, blob: &[u8]) -> Vec<Vec<[Vec3; 3]>> {
+    let mut surfaces = Vec::new();
     for primitive in node.mesh().into_iter().flat_map(|mesh| mesh.primitives()) {
         let reader = primitive.reader(|_| Some(blob));
         let points: Vec<_> = reader.read_positions().expect("positions").collect();
@@ -39,12 +50,12 @@ fn faces(node: &Node, blob: &[u8]) -> Vec<[Vec3; 3]> {
             .into_u32()
             .map(|index| Vec3::from_array(points[index as usize]))
             .collect();
-        faces.extend_from_slice(corners.as_chunks().0);
+        surfaces.push(corners.as_chunks().0.to_vec());
     }
     for child in node.children() {
-        faces.extend(self::faces(&child, blob));
+        surfaces.extend(self::surfaces(&child, blob));
     }
-    faces
+    surfaces
 }
 
 fn ends_m(faces: &[[Vec3; 3]]) -> [Vec3; 2] {
@@ -66,38 +77,52 @@ fn real_pieces(file: &Path) -> Vec<RealPiece> {
         .expect("the column");
     let [low, high] = ends_m(&faces(&foot_of_the_column, blob));
     let sill = low.midpoint(high).with_y(low.y);
-    model
-        .nodes()
-        .filter_map(|node| {
-            let name = node.name()?;
-            let piece = Part::named(name, 0.)?.piece;
-            if name.contains("-rail-") || matches!(piece, Piece::Lamp(_)) {
-                return None;
-            }
-            let mut faces = faces(&node, blob);
+    let mut pieces = Vec::new();
+    for node in model.nodes() {
+        let Some((name, part)) = node
+            .name()
+            .and_then(|name| Some((name, Part::named(name, 0.)?)))
+        else {
+            continue;
+        };
+        if name.contains("-rail-") || matches!(part.piece, Piece::Lamp(_)) {
+            continue;
+        }
+        let bodies = if part.piece == Piece::Outside {
+            surfaces(&node, blob)
+        } else {
+            vec![faces(&node, blob)]
+        };
+        for mut faces in bodies {
             for corner in faces.iter_mut().flatten() {
                 *corner = (*corner - sill) / UNITS_PER_M;
             }
-            if piece == Piece::Terrace {
+            if part.piece == Piece::Terrace {
                 faces.retain(|face| face.iter().all(|corner| corner.y < OVER_THE_TERRACE_M));
             }
             let [low, high] = ends_m(&faces);
-            Some(RealPiece {
-                part: Part::named(name, high.y - low.y)?,
+            let piece = if part.piece == Piece::Outside {
+                Piece::of_the_outside(low.midpoint(high))
+            } else {
+                part.piece
+            };
+            pieces.push(RealPiece {
+                part: Part {
+                    piece,
+                    height_m: high.y - low.y,
+                    ..part
+                },
                 mesh: SolidMesh::new(&faces).expect("a piece"),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    pieces
 }
 
 /// Looks at somebody at each of these places from all round and by each of these degrees up.
 fn assert_that_the_head_is_seen(places: &[Vec3], ups: &[f32]) {
     for file in FILES {
-        let path = city()
-            .join("modules/detail")
-            .join(file)
-            .with_extension("glb");
-        let pieces = real_pieces(&path);
+        let pieces = real_pieces(&the_file_of(file));
         assert!(pieces.len() > 400, "{file}: {} pieces", pieces.len());
         for &feet in places {
             for (turn, &up) in (0..24_u8).flat_map(|turn| ups.iter().map(move |up| (turn, up))) {
@@ -143,4 +168,60 @@ fn the_head_is_seen_in_the_foot_door_of_the_real_towers() {
         .flat_map(|x| [0.85, 1., 1.2, 1.4, 1.6, 1.8, 1.9].map(|z| Vec3::new(x, 0., z)))
         .collect();
     assert_that_the_head_is_seen(&places, &ups);
+}
+
+/// The steps and the column have their own tests. This is the outer wall with its thick inner side.
+#[test]
+#[ignore = "needs a city with the towers' stairs in AETHERFALL_CITY_DIR"]
+fn the_outer_wall_that_stays_leaves_whoever_climbs_in_sight() {
+    const SHOULDER_M: f32 = 0.24;
+    const SHOULDERS_UNDER_THE_EYES_M: f32 = 0.25;
+    for file in FILES {
+        let mut walls = real_pieces(&the_file_of(file));
+        walls.retain(|piece| matches!(piece.part.piece, Piece::Panel(_)));
+        let has_a_wall = |panel| {
+            walls
+                .iter()
+                .any(|wall| wall.part.piece == Piece::Panel(panel))
+        };
+        assert!(
+            pieces::tests::panels().all(has_a_wall),
+            "{file}: a panel has no wall"
+        );
+        let (mut looks, mut covered) = (0, 0);
+        for step in (1..=58_u8).step_by(3) {
+            for from_axis_m in [0.5, 0.65, 0.8] {
+                let feet = pieces::on_the_step(step, from_axis_m);
+                for (back, up) in (0..36_u16).flat_map(|turn| [(turn * 10, -15.), (turn * 10, 15.)])
+                {
+                    let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), up);
+                    let is_covered = |at: Vec3| {
+                        walls.iter().any(|wall| {
+                            sight.shows(&wall.part) && wall.mesh.ball_way(at, sight.eye, 0.002) < 1.
+                        })
+                    };
+                    assert!(
+                        !is_covered(sight.head),
+                        "{file}: the head, step {step}, {from_axis_m} m out, back {back}, {up} up"
+                    );
+                    let across = pieces::place(f32::from(back) + 90., SHOULDER_M);
+                    for side in [-1., 1.] {
+                        let shoulder = sight.head
+                            + Vec3::new(
+                                across.x * side,
+                                -SHOULDERS_UNDER_THE_EYES_M,
+                                across.y * side,
+                            );
+                        looks += 1;
+                        covered += u32::from(is_covered(shoulder));
+                    }
+                }
+            }
+        }
+        println!("{file}: {covered} of {looks} shoulders covered");
+        assert!(
+            covered * 200 <= looks,
+            "{file}: {covered} of {looks} shoulders covered"
+        );
+    }
 }

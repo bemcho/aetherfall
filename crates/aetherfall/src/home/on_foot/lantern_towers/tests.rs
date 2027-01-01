@@ -55,7 +55,13 @@ fn node(world: &mut World, name: &str) -> [Entity; 2] {
         ))
         .id();
     let size = Aabb::from_min_max(Vec3::ZERO, Vec3::splat(UNITS_PER_M));
-    let surface = world.spawn((Mesh3d::default(), size, ChildOf(node))).id();
+    let surface = (
+        Mesh3d::default(),
+        Visibility::default(),
+        size,
+        ChildOf(node),
+    );
+    let surface = world.spawn(surface).id();
     [node, surface]
 }
 
@@ -70,33 +76,37 @@ fn is_in_the_picture(world: &World, [node, surface]: [Entity; 2]) -> bool {
 #[test]
 fn the_inside_is_drawn_only_when_somebody_can_see_it() {
     let mut world = world();
-    let [outside, step, high_step] = ["tower-50-outside", "tower-50-step-01", "tower-50-step-60"]
-        .map(|name| node(&mut world, name));
+    let outside = "tower-50-outside";
+    let [near_side, far_side, step, high_step] =
+        [outside, outside, "tower-50-step-01", "tower-50-step-60"]
+            .map(|name| node(&mut world, name));
+    let root_m = root_m(&world);
+    for ([_, surface], south_m) in [(near_side, 1.5), (far_side, -1.5)] {
+        let place = in_the_world(WEST, root_m, Vec3::new(0., 2., south_m));
+        world.get_mut::<Transform>(surface).unwrap().translation = place;
+    }
     world.run_system_once(know_the_pieces).unwrap();
     assert!(world.resource::<LanternTowers>().0[WEST].is_there);
     assert_eq!(world.get::<Part>(step[0]).unwrap().height_m, 1.);
     assert!(world.get::<NotShadowCaster>(step[1]).is_some());
-    assert!(world.get::<NotShadowCaster>(outside[1]).is_none());
-    let sight = Sight {
-        feet: Vec3::new(-0.5, 0.2, 0.4),
-        head: Vec3::new(-0.5, 1.8, 0.4),
-        eye: Vec3::new(0., 2., 5.),
-    };
+    assert!(world.get::<NotShadowCaster>(near_side[1]).is_none());
+    let places = [[-0.5, 0.2, 0.4], [-0.5, 1.8, 0.4], [0., 2., 5.]];
+    let sight = Sight::new(places.map(Vec3::from_array), Look::Shut.opened());
     for (look, wanted) in [
-        (Look::Shut, [true, false, false]),
-        (Look::Whole, [true, true, true]),
-        (Look::CutOpen(sight), [false, true, false]),
-        (Look::Shut, [true, false, false]),
+        (Look::Shut, [true, true, false, false]),
+        (Look::Whole, [true, true, true, true]),
+        (Look::CutOpen(sight), [false, true, true, false]),
+        (Look::Shut, [true, true, false, false]),
     ] {
         world.insert_resource(Looks([look, Look::Shut]));
         world.run_system_once(show).unwrap();
-        let seen = [outside, step, high_step].map(|piece| is_in_the_picture(&world, piece));
+        let seen =
+            [near_side, far_side, step, high_step].map(|piece| is_in_the_picture(&world, piece));
         assert_eq!(seen, wanted, "{look:?}");
-        assert_eq!(
-            world.get(outside[0]),
-            Some(&Visibility::default()),
-            "a hidden node throws no shadow"
-        );
+        for part in near_side {
+            let shown = Some(&Visibility::default());
+            assert_eq!(world.get(part), shown, "what is hidden throws no shadow");
+        }
     }
 }
 
