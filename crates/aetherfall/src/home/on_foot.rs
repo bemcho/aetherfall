@@ -16,11 +16,15 @@ mod ground;
 mod house_lamps;
 mod indoors;
 mod jump;
+mod lantern_towers;
+mod model_files;
 mod people;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod ragdoll;
 mod roll;
 mod rooms;
+mod shadow_keepers;
+mod sliding_doors;
 mod solid;
 mod stone;
 #[cfg(test)]
@@ -332,6 +336,7 @@ pub(super) fn add(app: &mut App) {
     compass_doors::add(app);
     great_hall::add(app);
     underside::add(app);
+    lantern_towers::add(app);
 }
 
 /// Whoever reads an action before `Update` comes after this, or one press does two things.

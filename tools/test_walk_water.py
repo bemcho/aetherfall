@@ -10,8 +10,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bake_walk_solid import BakeError
-from walk_water import (BODY_HEIGHT, DEEP, FINE, HEIGHT_STEPS, HEIGHTS, PROBE, RIM_OVER_WATER, RIM_UNDER_WATER, RUN,
-                        WATER_HEADER, WATER_MAGIC, Square, WaterRim, shoreline)
+from walk_water import (BODY_HEIGHT, DEEP, FINE, FOOTING_HEIGHT, FOOTING_REACH, HEIGHT_STEPS, HEIGHTS, PROBE,
+                        RIM_OVER_WATER, RIM_UNDER_WATER, RUN, STEPPING_STONES, WATER_HEADER, WATER_MAGIC, Square,
+                        WaterRim, heights_at, shoreline)
 
 PLAN = Square(0, 0, 64, 64)
 
@@ -93,6 +94,69 @@ class Rim(unittest.TestCase):
         is_deep[[0, -1]] = is_deep[:, [0, -1]] = False
         ends = shoreline(is_deep).reshape(-1, 2).round(9)
         self.assertTrue((np.unique(ends, axis=0, return_counts=True)[1] == 2).all())
+
+
+class SteppingStones(unittest.TestCase):
+    """Level stones in the pond WATER, with gaps of 11 real cm, along south 10."""
+    WAYS = [((2, 10), (38, 10))]
+    GAP = 0.33
+
+    def deep_beside_the_way(self, ways=WAYS, tops=(5.1, 5.1), gap=GAP, clear=1.0):
+        laid = WaterRim([WATER], ways)
+        laid.lay_ground(BED, PLAN)
+        for number, west in enumerate(np.arange(2, 38, 2)):
+            laid.lay_ground(slab(west, west + 2 - gap, 8, 12, tops[number % 2]), PLAN)
+        row, column = np.nonzero(laid.is_deep())
+        south = laid.square.north + (row + PROBE) / FINE
+        east = laid.square.west + (column + PROBE) / FINE
+        return int(((abs(south - 10) < clear) & (east > 2) & (east < 37.5)).sum())
+
+    def test_the_gaps_along_a_named_way_are_stepped_over(self):
+        self.assertEqual(self.deep_beside_the_way(), 0)
+
+    def test_the_same_gaps_elsewhere_stay_deep(self):
+        self.assertGreater(self.deep_beside_the_way(ways=[]), 0)
+        self.assertGreater(self.deep_beside_the_way(ways=[((2, 17), (38, 17))]), 0)
+
+    def test_a_wide_gap_and_a_high_step_stay_deep(self):
+        self.assertGreater(self.deep_beside_the_way(gap=1.1), 0)
+        self.assertGreater(self.deep_beside_the_way(tops=(5.1, 5.5)), 0)
+
+    def test_the_open_water_beside_the_stones_stays_deep(self):
+        self.assertGreater(self.deep_beside_the_way(clear=5), 36 * FINE * 4)
+
+    def test_a_point_left_alone_by_a_dry_gap_is_dry_at_the_way_and_deep_elsewhere(self):
+        """As at the east bank: the lower ground ends here, so no two sides of the point have one height."""
+        def deep_points_with_two_holes(ways):
+            laid = WaterRim([WATER], ways)
+            laid.lay_ground(slab(0, 40, 0, 20, 5.1), PLAN)
+            row, column = laid.at(40, 20)
+            laid.ground[row + 1:] = laid.ground[row, column - 1] = 5.5
+            laid.ground[row, column] = laid.ground[row + 1, column + 1] = 4.6
+            return int(laid.is_deep().sum())
+
+        self.assertEqual(deep_points_with_two_holes(self.WAYS), 0)
+        self.assertEqual(deep_points_with_two_holes([]), 2)
+
+    def test_a_foot_finds_level_ground_from_the_door_to_the_last_stone(self):
+        way = (1, 10), (4, 10), (20, 10), (30, 16), (36, 16)
+        footing = WaterRim([WATER], [way]).footing()
+        for middle in np.concatenate([np.linspace(start, end, 50) for start, end in zip(way[:3], way[1:4])]):
+            inside, height = heights_at(footing, np.repeat(middle[None], len(footing), 0))
+            self.assertTrue(inside.any(), middle)
+            np.testing.assert_allclose(height[inside], FOOTING_HEIGHT, atol=1e-5)
+        beside = np.array([[12, 10 + FOOTING_REACH + 0.1], [34, 16]])
+        for place in beside:
+            self.assertFalse(heights_at(footing, np.repeat(place[None], len(footing), 0))[0].any(), place)
+
+    def test_a_city_without_water_at_a_way_gets_no_footing(self):
+        self.assertEqual(WaterRim([WATER]).footing().shape, (0, 3, 3))
+        self.assertEqual(WaterRim([]).footing().shape, (0, 3, 3))
+
+    def test_the_citys_two_ways_lead_from_the_towers_doors_to_the_bank(self):
+        for way, door in zip(STEPPING_STONES, ((-36, 254.8), (41, 253.8)), strict=True):
+            self.assertEqual(way[0], door)
+            self.assertTrue((np.linalg.norm(np.diff(way, axis=0), axis=1) < 3).all())
 
 
 def deep_points(raw):

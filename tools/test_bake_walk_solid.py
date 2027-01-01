@@ -56,6 +56,15 @@ class WalkSolid(unittest.TestCase):
         self.assertTrue(fixed.node("entrance-room-076"))
         self.assertEqual(fixed.hidden_nodes, 0)
 
+    def test_the_terrace_doors_of_the_lantern_towers_move_and_their_stone_stays(self):
+        fixed = baker.Obstacles(with_rooms=True)
+        for tower in ("50", "58"):
+            for side in ("west", "east"):
+                self.assertFalse(fixed.node(f"tower-{tower}-terrace-door-{side}"))
+            for part in ("terrace", "outside", "step-01", "wall-01-01", "rail-bars", "way-in"):
+                self.assertTrue(fixed.node(f"tower-{tower}-{part}"), part)
+        self.assertTrue(fixed.node("tower-51-terrace-door-west"))
+
     def test_old_lift_remains_solid_and_a_moving_lift_requires_every_panel(self):
         old = baker.Obstacles(with_rooms=True)
         service = baker.Obstacles(with_rooms=True, moving_lift=True)

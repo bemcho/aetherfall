@@ -1,0 +1,584 @@
+//! The pieces of a lantern tower, by the names of their nodes, and which of them the eye sees.
+//!
+//! Places are in real metres about the tower's axis, x to the east and z to the south, heights from its
+//! sill. Turns are in degrees from the south, clockwise from above. The sizes are those of the city's
+//! files, which `aetherfall.worktrees/reports/lantern-towers/way-up/SIZES.md` lists.
+
+use bevy::prelude::*;
+
+use super::super::city_doors;
+
+/// The numbers of the parts of the city that hold a tower, west and east, and of their foot doors.
+const PARTS: [&str; 2] = ["50", "58"];
+pub(super) const FOOT_DOORS: [u16; 2] = [77, 78];
+
+pub(super) const FLOOR_M: f32 = 9.9;
+const RISE_M: f32 = 0.165;
+const STEP_THICK_M: f32 = 0.22;
+const LANDING_THICK_M: f32 = 0.1;
+const FIRST_TURN: f32 = 56.;
+const STEP_TURN: f32 = 19.5;
+const STRIP_TURN: f32 = 30.;
+const RING_M: f32 = 0.33;
+const WALL_M: f32 = 1.05;
+const STEP_MIDDLE_M: f32 = 0.65;
+const WAY_IN: Vec2 = Vec2::new(0., 1.3);
+/// From here to the south its side walls and its lintel are about the player, and no eye has them behind it.
+const WAY_IN_FROM_M: f32 = 0.8;
+/// Over which step each lamp hangs, and how high its flame is over that step.
+const LAMP_STEPS: [u8; 3] = [1, 20, 41];
+const FLAME_OVER_STEP_M: f32 = 2.575;
+const FLAME_FROM_AXIS_M: f32 = 0.82;
+
+/// What is higher over the feet than this hides the player from an eye behind and above them.
+const HEAD_M: f32 = 2.;
+/// A floor hides them sooner.
+const FLOOR_OVER_FEET_M: f32 = 1.;
+/// A step or the column hides the player if its middle is nearer than this to the eye's way to them:
+/// half of its own width and half of theirs.
+const STEP_BESIDE_M: f32 = 0.7;
+const COLUMN_BESIDE_M: f32 = 0.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    West,
+    East,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Piece {
+    Outside,
+    Terrace,
+    TerraceDoor(Side),
+    FootDoor,
+    WayIn,
+    Foot,
+    Step(u8),
+    Wall { strip: u8, ring: u8 },
+    Column { ring: u8 },
+    Landing,
+    Lamp(usize),
+}
+
+/// A piece of the tower with this place in [`PARTS`].
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(super) struct Part {
+    pub(super) tower: usize,
+    pub(super) piece: Piece,
+    /// From its lowest to its highest place, by its model.
+    pub(super) height_m: f32,
+}
+
+impl Part {
+    pub(super) fn named(name: &str, height_m: f32) -> Option<Self> {
+        if let Some((id, ..)) = city_doors::panel_name(name) {
+            let tower = FOOT_DOORS.iter().position(|&door| door == id)?;
+            let piece = Piece::FootDoor;
+            return Some(Self {
+                tower,
+                piece,
+                height_m,
+            });
+        }
+        let (number, piece) = name.strip_prefix("tower-")?.split_once('-')?;
+        let tower = PARTS.iter().position(|&part| part == number)?;
+        let piece = Piece::named(piece)?;
+        Some(Self {
+            tower,
+            piece,
+            height_m,
+        })
+    }
+}
+
+impl Piece {
+    fn named(name: &str) -> Option<Self> {
+        let piece = match name {
+            "outside" => Self::Outside,
+            "terrace" => Self::Terrace,
+            "terrace-door-west" => Self::TerraceDoor(Side::West),
+            "terrace-door-east" => Self::TerraceDoor(Side::East),
+            "way-in" => Self::WayIn,
+            "foot" | "sill" => Self::Foot,
+            "landing" => Self::Landing,
+            _ => return Self::numbered(name),
+        };
+        Some(piece)
+    }
+
+    fn numbered(name: &str) -> Option<Self> {
+        let (kind, number) = name.split_once('-')?;
+        let piece = match kind {
+            "step" => Self::Step(number.parse().ok()?),
+            "column" => Self::Column {
+                ring: number.parse().ok()?,
+            },
+            "wall" => {
+                let (strip, ring) = number.split_once('-')?;
+                Self::Wall {
+                    strip: strip.parse().ok()?,
+                    ring: ring.parse().ok()?,
+                }
+            }
+            "lamp" => {
+                let lamp: usize = number.parse().ok()?;
+                Self::Lamp(
+                    lamp.checked_sub(1)
+                        .filter(|&lamp| lamp < LAMP_STEPS.len())?,
+                )
+            }
+            // The bars, the top and the posts of the landing's railing.
+            "rail" => Self::Landing,
+            _ => return None,
+        };
+        Some(piece)
+    }
+
+    /// Whether the city shows it while both doors are shut. The rest is inside.
+    pub(super) fn is_outside(self) -> bool {
+        matches!(
+            self,
+            Self::Outside | Self::Terrace | Self::TerraceDoor(_) | Self::FootDoor
+        )
+    }
+
+    /// Whether its shadow falls on the city also while the eye looks through it.
+    pub(super) fn shades_the_city(self) -> bool {
+        self.is_outside() && self != Self::FootDoor
+    }
+}
+
+/// How the eye sees a tower.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Look {
+    /// From outside, both doors shut.
+    #[default]
+    Shut,
+    /// With all its pieces: through an open door, or with the player's own eyes in it.
+    Whole,
+    /// From behind the player, through its wall.
+    CutOpen(Sight),
+}
+
+impl Look {
+    pub(super) fn shows(&self, part: &Part) -> bool {
+        match self {
+            Self::Shut => part.piece.is_outside(),
+            Self::Whole => true,
+            Self::CutOpen(sight) => sight.shows(part),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Sight {
+    pub(super) feet: Vec3,
+    /// The player's own eyes, where the eye behind them looks.
+    pub(super) head: Vec3,
+    pub(super) eye: Vec3,
+}
+
+impl Sight {
+    pub(super) fn shows(&self, part: &Part) -> bool {
+        match part.piece {
+            Piece::Outside | Piece::TerraceDoor(_) => false,
+            Piece::Foot => true,
+            Piece::Terrace | Piece::Landing => {
+                self.is_low(FLOOR_M - LANDING_THICK_M, FLOOR_OVER_FEET_M)
+                    && (self.stands_on_the_terrace() || self.head.y.min(self.eye.y) > FLOOR_M)
+            }
+            Piece::WayIn | Piece::FootDoor => {
+                !self.is_in_the_way_in() && !self.is_before_the_player(WAY_IN)
+            }
+            Piece::Step(step) => {
+                let at = place(turn_of(step), STEP_MIDDLE_M);
+                let top_m = f32::from(step) * RISE_M;
+                self.is_low(top_m - STEP_THICK_M, HEAD_M)
+                    && !self.hides_who_is_out(at)
+                    && !self.hides_the_player(at, STEP_BESIDE_M, top_m)
+            }
+            Piece::Column { ring } => {
+                let low_edge_m = f32::from(ring) * RING_M;
+                self.is_low(low_edge_m, HEAD_M)
+                    && !self.hides_who_is_out(Vec2::ZERO)
+                    && !self.hides_the_player(
+                        Vec2::ZERO,
+                        COLUMN_BESIDE_M,
+                        low_edge_m + part.height_m,
+                    )
+            }
+            Piece::Wall { strip, ring } => self.shows_the_wall(strip, ring),
+            Piece::Lamp(lamp) => {
+                let step = LAMP_STEPS[lamp];
+                let strip = (turn_of(step) / STRIP_TURN).round() as u8 % 12;
+                self.shows_the_wall(strip, (flame_height_m(step) / RING_M) as u8)
+            }
+        }
+    }
+
+    fn shows_the_wall(&self, strip: u8, ring: u8) -> bool {
+        self.is_low(f32::from(ring) * RING_M, HEAD_M)
+            && !self.is_before_the_player(place(f32::from(strip) * STRIP_TURN, WALL_M))
+    }
+
+    fn is_low(&self, low_edge_m: f32, over_feet_m: f32) -> bool {
+        low_edge_m <= self.feet.y + over_feet_m
+    }
+
+    /// Whether it stands on the eye's side of the player.
+    fn is_before_the_player(&self, at: Vec2) -> bool {
+        (at - self.feet.xz()).dot((self.eye - self.feet).xz()) > 0.
+    }
+
+    fn is_in_the_way_in(&self) -> bool {
+        self.feet.y < FLOOR_M / 2. && self.feet.z > WAY_IN_FROM_M
+    }
+
+    fn stands_on_the_terrace(&self) -> bool {
+        self.feet.y > FLOOR_M - RISE_M / 2.
+    }
+
+    /// Whether it rises from below into the eye's view of the player from the middle up.
+    fn hides_the_player(&self, at: Vec2, beside_m: f32, top_m: f32) -> bool {
+        let back = (self.eye - self.feet).xz();
+        let length = back.length();
+        if length == 0. {
+            return false;
+        }
+        let from_the_player = at - self.feet.xz();
+        let behind_m = from_the_player.dot(back / length);
+        let aside_m = from_the_player.perp_dot(back / length).abs();
+        let middle_m = self.feet.y.midpoint(self.head.y);
+        let view_m = middle_m.lerp(self.eye.y, (behind_m / length).min(1.));
+        behind_m > 0. && aside_m < beside_m && top_m > view_m
+    }
+
+    /// From the terrace all of the stair and the column on the eye's side stands in the way.
+    fn hides_who_is_out(&self, at: Vec2) -> bool {
+        !is_inside(self.feet) && self.is_before_the_player(at)
+    }
+}
+
+/// The tower opens so long before the feet are in its wall. Later, its shut door would press the eye
+/// onto the head of whoever goes through.
+const OPENS_BEFORE_M: f32 = 0.15;
+const SHAFT_M: f32 = 1.2;
+const DOORWAY_HALF_M: f32 = 0.6;
+const FOOT_SILL_M: f32 = 1.8;
+const TERRACE_SILL_M: f32 = 1.49;
+const ROOF_M: f32 = 12.;
+
+pub(super) fn is_inside(feet: Vec3) -> bool {
+    let is_in_a_doorway = feet.x.abs() < DOORWAY_HALF_M
+        && if feet.y < FLOOR_M / 2. {
+            (0. ..FOOT_SILL_M + OPENS_BEFORE_M).contains(&feet.z)
+        } else {
+            (0. ..TERRACE_SILL_M + OPENS_BEFORE_M).contains(&-feet.z)
+        };
+    (-0.5..ROOF_M).contains(&feet.y) && (feet.xz().length() < SHAFT_M || is_in_a_doorway)
+}
+
+pub(super) fn place(turn: f32, from_axis_m: f32) -> Vec2 {
+    let (sin, cos) = turn.to_radians().sin_cos();
+    from_axis_m * Vec2::new(-sin, cos)
+}
+
+pub(super) fn turn_of(step: u8) -> f32 {
+    (FIRST_TURN + f32::from(step - 1) * STEP_TURN) % 360.
+}
+
+fn flame_height_m(step: u8) -> f32 {
+    f32::from(step) * RISE_M + FLAME_OVER_STEP_M
+}
+
+pub(super) fn flames() -> [Vec3; 3] {
+    LAMP_STEPS.map(|step| {
+        let at = place(turn_of(step), FLAME_FROM_AXIS_M);
+        Vec3::new(at.x, flame_height_m(step), at.y)
+    })
+}
+
+#[cfg(test)]
+impl Sight {
+    /// An eye 5 m behind, which looks up by `up` degrees. `back` is the turn of the way to it. The floor
+    /// under the feet stops it.
+    pub(super) fn from_behind(feet: Vec3, eyes_m: f32, back: f32, up: f32) -> Self {
+        let head = feet + Vec3::Y * eyes_m;
+        let (sin, cos) = up.to_radians().sin_cos();
+        let level = place(back, 5. * cos);
+        let way = Vec3::new(level.x, 0.15 - 5. * sin, level.y);
+        let free = if way.y < 0. {
+            ((eyes_m - 0.12) / -way.y).min(1.)
+        } else {
+            1.
+        };
+        let eye = head + way * free;
+        Self { feet, head, eye }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    /// How high somebody's eyes are over their feet.
+    pub(in super::super) const STANDING_M: f32 = 1.62;
+    pub(in super::super) const CROUCHED_M: f32 = 1.28;
+    /// So far up, in degrees, the walk's eye can look from 5 m behind.
+    const FARTHEST_UP: f32 = 47.6;
+
+    fn part(piece: Piece) -> Part {
+        Part {
+            tower: 0,
+            piece,
+            height_m: height_m(piece),
+        }
+    }
+
+    /// The column ends with one tall piece, which holds the rail of the landing.
+    fn height_m(piece: Piece) -> f32 {
+        if piece == (Piece::Column { ring: 30 }) {
+            1.
+        } else {
+            RING_M
+        }
+    }
+
+    /// On the thirtieth step, seen from 5 m behind and above.
+    fn on_the_stair() -> Sight {
+        let at = place(turn_of(30), STEP_MIDDLE_M);
+        let feet = Vec3::new(at.x, 30. * RISE_M, at.y);
+        let back = place(turn_of(30) - 90., 4.8);
+        let eye = feet + Vec3::new(back.x, 3., back.y);
+        let head = feet + Vec3::Y * STANDING_M;
+        Sight { feet, head, eye }
+    }
+
+    fn walls_at(ring: u8) -> impl Iterator<Item = Piece> {
+        (0..12).map(move |strip| Piece::Wall { strip, ring })
+    }
+
+    /// Fails if a node of the city's files is no longer known as the piece it is.
+    #[test]
+    fn every_piece_is_known_by_its_name() {
+        let east = |piece| {
+            Some(Part {
+                tower: 1,
+                piece,
+                height_m: 0.3,
+            })
+        };
+        for (name, part) in [
+            ("tower-58-outside", east(Piece::Outside)),
+            ("tower-58-terrace", east(Piece::Terrace)),
+            (
+                "tower-58-terrace-door-west",
+                east(Piece::TerraceDoor(Side::West)),
+            ),
+            ("tower-58-step-07", east(Piece::Step(7))),
+            (
+                "tower-58-wall-11-02",
+                east(Piece::Wall { strip: 11, ring: 2 }),
+            ),
+            ("tower-58-column-30", east(Piece::Column { ring: 30 })),
+            ("tower-58-rail-post-2", east(Piece::Landing)),
+            ("tower-58-way-in", east(Piece::WayIn)),
+            ("tower-58-sill", east(Piece::Foot)),
+            ("tower-58-lamp-3", east(Piece::Lamp(2))),
+            ("door-left-near-078", east(Piece::FootDoor)),
+            ("door-left-near-076", None),
+            ("tower-58-lamp-0", None),
+            ("tower-58-lamp-4", None),
+            ("tower-dome-07-near", None),
+            ("rc-58-east-stair-lantern", None),
+        ] {
+            assert_eq!(Part::named(name, 0.3), part, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_shut_tower_shows_nothing_of_its_inside() {
+        for piece in [
+            Piece::Step(1),
+            Piece::Foot,
+            Piece::WayIn,
+            Piece::Landing,
+            Piece::Lamp(0),
+        ] {
+            assert!(!Look::Shut.shows(&part(piece)), "{piece:?}");
+            assert!(Look::Whole.shows(&part(piece)), "{piece:?}");
+        }
+        for piece in [Piece::Outside, Piece::Terrace, Piece::FootDoor] {
+            assert!(Look::Shut.shows(&part(piece)), "{piece:?}");
+        }
+    }
+
+    #[test]
+    fn the_wall_opens_on_the_eyes_side_and_over_the_head() {
+        let sight = on_the_stair();
+        let at_the_feet = (sight.feet.y / RING_M) as u8;
+        let shown = walls_at(at_the_feet).filter(|&wall| sight.shows(&part(wall)));
+        assert!((4..=9).contains(&shown.count()));
+        for wall in walls_at(at_the_feet) {
+            let Piece::Wall { strip, .. } = wall else {
+                unreachable!()
+            };
+            let at = place(f32::from(strip) * STRIP_TURN, WALL_M);
+            if (at - sight.feet.xz()).dot((sight.eye - sight.feet).xz()) > 0. {
+                assert!(!sight.shows(&part(wall)), "{wall:?} hides the player");
+            }
+        }
+        assert!(walls_at(at_the_feet + 8).all(|wall| !sight.shows(&part(wall))));
+        assert!(!sight.shows(&part(Piece::Outside)) && !sight.shows(&part(Piece::Terrace)));
+    }
+
+    #[test]
+    fn the_steps_go_on_to_over_the_head_and_no_farther() {
+        let sight = on_the_stair();
+        assert!((1..=43).all(|step| sight.shows(&part(Piece::Step(step)))));
+        assert!((44..=60).all(|step| !sight.shows(&part(Piece::Step(step)))));
+    }
+
+    #[test]
+    fn whoever_is_out_on_the_terrace_has_its_floor_and_no_stair_before_them() {
+        // Looking out over the pond, the eye behind the lamp room.
+        let feet = Vec3::new(0., FLOOR_M, -1.9);
+        let eye = feet + Vec3::new(0., 3., 4.8);
+        let head = feet + Vec3::Y * STANDING_M;
+        let sight = Sight { feet, head, eye };
+        assert!(!is_inside(feet));
+        assert!(sight.shows(&part(Piece::Terrace)) && sight.shows(&part(Piece::Landing)));
+        assert!(!sight.shows(&part(Piece::Column { ring: 30 })));
+        assert!((1..=60).all(|step| !sight.shows(&part(Piece::Step(step)))));
+    }
+
+    fn on_step(step: u8, eyes_m: f32, back: f32, up: f32) -> Sight {
+        let at = place(turn_of(step) + STEP_TURN / 2., STEP_MIDDLE_M);
+        let feet = Vec3::new(at.x, f32::from(step) * RISE_M, at.y);
+        Sight::from_behind(feet, eyes_m, back, up)
+    }
+
+    /// Whether this place, given as its turn, distance from the axis and height, is in the stone.
+    fn is_in(piece: Piece, [turn, from_axis_m, height_m]: [f32; 3]) -> bool {
+        match piece {
+            Piece::Step(step) => {
+                let top_m = f32::from(step) * RISE_M;
+                (0.25..WALL_M).contains(&from_axis_m)
+                    && (turn - turn_of(step)).rem_euclid(360.) < STEP_TURN
+                    && (top_m - STEP_THICK_M..top_m).contains(&height_m)
+            }
+            Piece::Column { ring } => {
+                let low_edge_m = f32::from(ring) * RING_M;
+                let top_m = low_edge_m + self::height_m(piece);
+                from_axis_m < 0.25 && (low_edge_m..top_m).contains(&height_m)
+            }
+            Piece::Landing | Piece::Terrace => {
+                let is_over_it = if piece == Piece::Landing {
+                    (0.25..1.18).contains(&from_axis_m) && (146. ..214.).contains(&turn)
+                } else {
+                    (1.18..2.31).contains(&from_axis_m)
+                };
+                is_over_it && (FLOOR_M - LANDING_THICK_M..FLOOR_M).contains(&height_m)
+            }
+            _ => unreachable!("only what one walks on, and the column"),
+        }
+    }
+
+    /// Fails if the eye sees stone in the place of somebody on the stair, wherever it looks from.
+    #[test]
+    fn nothing_that_is_drawn_stands_between_the_eye_and_the_players_head() {
+        let steps = (1..=60).map(Piece::Step);
+        let rings = (0..=30).map(|ring| Piece::Column { ring });
+        let pieces: Vec<_> = steps
+            .chain(rings)
+            .chain([Piece::Landing, Piece::Terrace])
+            .collect();
+        for step in 1..=60_u8 {
+            for (back, up) in (0..18_u8).flat_map(|back| (0..=9_u8).map(move |up| (back, up))) {
+                for eyes_m in [STANDING_M, CROUCHED_M] {
+                    let back = f32::from(back) * 20.;
+                    let up = (f32::from(up) * 12. - 60.).min(FARTHEST_UP);
+                    let sight = on_step(step, eyes_m, back, up);
+                    let shown: Vec<_> = pieces
+                        .iter()
+                        .filter(|&&piece| sight.shows(&part(piece)))
+                        .collect();
+                    for share in 0..=50_u8 {
+                        let at = sight.head.lerp(sight.eye, f32::from(share) / 50.);
+                        let turn = (-at.x).atan2(at.z).to_degrees().rem_euclid(360.);
+                        let at = [turn, at.xz().length(), at.y];
+                        let between = shown.iter().find(|&&&piece| is_in(piece, at));
+                        assert_eq!(between, None, "step {step}, back {back}, {up} up, {eyes_m}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fails if so much is cut away that the player stands in the air.
+    #[test]
+    fn the_steps_at_the_players_feet_are_drawn_from_every_side() {
+        for step in 2..=60_u8 {
+            for back in 0..36_u8 {
+                for up in [-60., -20., 0., 30., 45.] {
+                    let sight = on_step(step, STANDING_M, f32::from(back) * 10., up);
+                    for near in step - 1..=(step + 1).min(60) {
+                        assert!(
+                            sight.shows(&part(Piece::Step(near))),
+                            "{near} seen from {step}, back {back}0, {up} up"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fails if a lamp stays in the air after its wall has gone, or goes before it.
+    #[test]
+    fn a_lamp_is_shown_exactly_with_the_wall_it_hangs_on() {
+        let fields = [(2, 8), (2, 17), (4, 28)];
+        for turn in 0..36_u8 {
+            for step in [1_u8, 15, 20, 38, 41, 60] {
+                let mut sight = on_the_stair();
+                sight.feet.y = f32::from(step) * RISE_M;
+                let back = place(f32::from(turn) * 10., 4.8);
+                sight.eye = sight.feet + Vec3::new(back.x, 3., back.y);
+                for (lamp, (strip, ring)) in fields.into_iter().enumerate() {
+                    assert_eq!(
+                        sight.shows(&part(Piece::Lamp(lamp))),
+                        sight.shows(&part(Piece::Wall { strip, ring })),
+                        "lamp {lamp}, turn {turn}, step {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_tower_is_entered_only_by_its_doors_and_never_from_beside_it() {
+        for (x, y, z, inside) in [
+            (0., 0., 1.9, true),
+            (0., 0., 2., false),
+            // Beside the door, where the wall is as near.
+            (0.9, 0., 1.8, false),
+            (1.8, 0., 0., false),
+            (0., 0., -1.8, false),
+            (0.6, 5., 0.3, true),
+            (0., FLOOR_M, -1.6, true),
+            (0., FLOOR_M, -1.7, false),
+            (1.6, FLOOR_M, 0., false),
+            (0., FLOOR_M, 1.6, false),
+            (0., 14., 0., false),
+        ] {
+            assert_eq!(is_inside(Vec3::new(x, y, z)), inside, "{x} {y} {z}");
+        }
+    }
+
+    #[test]
+    fn every_flame_burns_over_its_step_between_wall_and_column() {
+        for flame in flames() {
+            assert!((0.5..WALL_M).contains(&flame.xz().length()), "{flame}");
+            assert!((2.7..FLOOR_M).contains(&flame.y), "{flame}");
+        }
+    }
+}

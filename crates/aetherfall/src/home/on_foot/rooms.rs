@@ -20,7 +20,6 @@ mod textures;
 use std::collections::BTreeMap;
 
 use bevy::{
-    asset::io::{AssetSourceBuilder, file::FileAssetReader},
     camera::visibility::{RenderLayers, VisibilitySystems},
     ecs::system::SystemParam,
     gltf::{GltfAssetLabel, GltfLoaderSettings, GltfMaterialName},
@@ -35,6 +34,7 @@ use super::{
     gate::{self, GATEWAY, Gate},
     great_hall::HallStrengths,
     house_lamps,
+    shadow_keepers::{FOR_THE_SUN, ShadowKeepers},
     stone::Stone,
     walker::PeopleScale,
     walking,
@@ -73,9 +73,6 @@ const GATE_METAL: &str = "Weigh House | Front great-gate";
 const GLASS_PART: &str = "meridian-great-doors";
 const GLASS: [&str; 2] = ["Weigh House | Hall glass", "Meridian | Lit glass"];
 
-/// What only the sun sees: it throws its shadow and is in no picture.
-const FOR_THE_SUN: usize = 1;
-
 /// The share of the sky's light that a surface under the mountain still gets, of 255.
 const SKY_INDOORS: u8 = 64;
 
@@ -83,9 +80,7 @@ pub(super) fn register_source(app: &mut App) {
     if let Some(dir) = super::place_of("AETHERFALL_HOUSE_DIR", "house", "walk/house") {
         app.register_asset_source(
             SOURCE,
-            AssetSourceBuilder::new(move || {
-                Box::new(textures::HouseFiles(FileAssetReader::new(&dir)))
-            }),
+            super::model_files::source(dir, "Approach.glb", textures::compact_header),
         );
     }
 }
@@ -272,6 +267,11 @@ fn note_what_reaches_the_roof(
 #[derive(Component)]
 pub(super) struct HouseModel;
 
+/// On Minimum the near hall waits on its own hidden root so leaving the
+/// walk also cancels a request that has not started yet.
+#[derive(Component)]
+struct PendingHall(&'static str);
+
 /// The sun shines through the rooms' own shapes. The mountain and the city's front shade them.
 #[derive(Component)]
 struct ShadesNothing;
@@ -314,21 +314,27 @@ fn furnish(
     }
     let root_m = look.table.root_height_m();
     let graphics = graphics.as_deref().copied().unwrap_or_default();
-    let model = |file: &str, piece: Piece, height: f32| {
+    let model = |piece: Piece, height: f32| {
         (
             HomeScene,
             HouseModel,
             piece,
-            WorldAssetRoot(house_scene(&server, file, graphics)),
             Transform::from_xyz(0., height, 0.),
             Visibility::Hidden,
         )
     };
     for (file, piece) in ROOMS {
-        let rooms = model(file, piece, root_m + OVER_THE_PAVING);
-        commands.spawn((rooms, ShadesNothing));
+        let mut room = commands.spawn((model(piece, root_m + OVER_THE_PAVING), ShadesNothing));
+        if graphics == StartupGraphics::Minimum && piece == Piece::NearHall {
+            room.insert(PendingHall(file));
+        } else {
+            room.insert(WorldAssetRoot(house_scene(&server, file, graphics)));
+        }
     }
-    commands.spawn(model(GATE, Piece::Room, root_m));
+    commands.spawn((
+        model(Piece::Room, root_m),
+        WorldAssetRoot(house_scene(&server, GATE, graphics)),
+    ));
 }
 
 /// The share of the light all round that the surfaces of `piece` take, of 255.
@@ -401,10 +407,12 @@ fn let_the_sun_through(
 }
 
 fn open_the_house(
+    mut commands: Commands,
     mut house: ResMut<House>,
     server: Res<AssetServer>,
     spawner: Res<WorldInstanceSpawner>,
     models: Query<(&WorldAssetRoot, Option<&WorldInstance>), With<HouseModel>>,
+    pending: Query<(Entity, &PendingHall)>,
     names: Query<&Name>,
 ) {
     if house.furnished || models.is_empty() {
@@ -420,6 +428,17 @@ fn open_the_house(
             && instance.is_some_and(|instance| spawner.instance_is_ready(**instance))
     });
     if !is_complete {
+        return;
+    }
+    // Keep the approach and the near hall out of the same upload frame.
+    // Check readiness again with the hall included before opening the gate.
+    if let Some((entity, PendingHall(file))) = pending.iter().next() {
+        let hall = house_scene(&server, file, StartupGraphics::Minimum);
+        commands
+            .entity(entity)
+            .remove::<PendingHall>()
+            .insert(WorldAssetRoot(hall));
+        debug!(target: "walk_memory", "Weigh House: requested near hall after approach");
         return;
     }
     let is_there = |leaf: &str| names.iter().any(|name| name.as_str() == leaf);
@@ -541,28 +560,13 @@ fn let_the_sun_see_the_rock(mut commands: Commands, suns: Query<Entity, Added<Pr
     }
 }
 
-/// Layers do not go down to a node's children, so each surface gets its own.
 fn show_the_rock(
-    mut commands: Commands,
     house: Res<House>,
     rocks: Query<Entity, With<RockInTheRooms>>,
-    children: Query<&Children>,
-    surfaces: Query<Option<&RenderLayers>, With<Mesh3d>>,
+    mut keepers: ShadowKeepers,
 ) {
-    let wanted = if house.shows_the_rock() {
-        RenderLayers::default()
-    } else {
-        RenderLayers::layer(FOR_THE_SUN)
-    };
     for rock in &rocks {
-        for surface in children.iter_descendants(rock) {
-            let Ok(layers) = surfaces.get(surface) else {
-                continue;
-            };
-            if layers.cloned().unwrap_or_default() != wanted {
-                commands.entity(surface).insert(wanted.clone());
-            }
-        }
+        keepers.show(rock, house.shows_the_rock());
     }
 }
 

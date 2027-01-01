@@ -70,6 +70,8 @@ class Obstacles:
     LEAVES = "Weigh House | Front great-gate"
     # These are the new independently hinged panels. A great-door-* node is its stone frame.
     HOUSE_LEAF = re.compile(r"door-(?:left|right)-(?:near|middle|far)-[0-9]{3}")
+    # The game opens these on the terraces of the two lantern towers.
+    TERRACE_LEAF = re.compile(r"tower-(?:50|58)-terrace-door-(?:west|east)")
     LIFT = frozenset({
         "cabin", "carupperwest", "caruppereast", "carlowerwest", "carlowereast",
         "upperwest", "uppereast", "lowerwest", "lowereast",
@@ -86,7 +88,7 @@ class Obstacles:
         self.lift_parts = set()
 
     def node(self, name):
-        if self.HOUSE_LEAF.fullmatch(name):
+        if self.HOUSE_LEAF.fullmatch(name) or self.TERRACE_LEAF.fullmatch(name):
             return False
         if self.moving_lift and name in self.LIFT:
             if name in self.lift_parts:
