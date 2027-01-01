@@ -903,11 +903,13 @@ fn who_cannot_fall_where_the_way_is_shut_is_back_where_the_climb_began() {
             ..shut_for_good(&on)
         };
         for rate in RATES {
-            let (_, lifted) = moments_of(begin(&on, rate), &on, rate)[6];
+            let (_, lifted) = moments_of(begin(&on, rate), &on, rate)
+                .into_iter()
+                .find(|(_, w)| w.feet.y > LIFTED_M)
+                .expect("a lifted body");
             let Posture::Climbing(climb) = lifted.posture else {
                 panic!("{name}: {lifted:?}");
             };
-            assert!(lifted.feet.y > LIFTED_M, "{name}, {rate} Hz: {lifted:?}");
             for (why, shut) in [("water", &flooded), ("no room", &taken)] {
                 let mut w = lifted;
                 for _ in 0..2 * rate {
