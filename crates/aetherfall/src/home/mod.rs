@@ -62,6 +62,7 @@ mod art {
 }
 #[cfg(test)]
 pub(crate) use art::sky::hold_sky_painting;
+mod alert_rows;
 mod audio;
 mod bench;
 mod cache_file;

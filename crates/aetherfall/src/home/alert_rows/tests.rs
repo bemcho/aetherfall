@@ -1,0 +1,167 @@
+//! The notices in the live game as it is launched, with The Month over the city.
+
+use af_home::time::dusk_of;
+use bevy::prelude::*;
+
+use crate::{
+    home::{
+        cards::card_homes::staged_at,
+        hud::GATE_ALERTS,
+        hud_alerts::{AlertButton, AlertsBar, HomeAlerts, Notification},
+        hud_model::{Alert, AlertKind},
+        month_window::OpenTheMonth,
+        table_fixture::{settle, stand, table},
+    },
+    tests::Scratch,
+    widgets::ui_fixtures::{EDGE_TOLERANCE_PX, SCREEN, rect_on_screen, resize_view},
+};
+
+const LOW_SCREEN: UVec2 = UVec2::new(720, 400);
+
+/// The notices of the play that showed the fault, newest first.
+const FOUR_NOTICES: [&str; 4] = [
+    "A Trial asks: open or closed, day 20",
+    "Bumper harvest, day 20",
+    "Bench 2 is free, day 16",
+    "Mending nets done, day 16",
+];
+
+fn home_with_notices(scratch: &Scratch, newest_first: &[&str]) -> (App, Entity) {
+    let (mut app, screen) = table(scratch);
+    stand(&mut app, staged_at(dusk_of(10) + 1));
+    let mut notices = HomeAlerts::default();
+    for &words in newest_first.iter().rev() {
+        notices.0.push(Alert {
+            kind: AlertKind::Prompt,
+            text: words.to_owned(),
+            place: None,
+            day: 16,
+        });
+    }
+    app.insert_resource(notices);
+    settle(&mut app);
+    (app, screen)
+}
+
+fn open_the_month(app: &mut App) {
+    app.world_mut().trigger(OpenTheMonth);
+    settle(app);
+}
+
+fn see_at(app: &mut App, screen: Entity, size: UVec2) {
+    resize_view(app, screen, size, 1.);
+    settle(app);
+}
+
+fn all_with<C: Component>(app: &mut App) -> Vec<Entity> {
+    let world = app.world_mut();
+    world
+        .query_filtered::<Entity, With<C>>()
+        .iter(world)
+        .collect()
+}
+
+fn the_bar(app: &mut App) -> Entity {
+    let bars = all_with::<AlertsBar>(app);
+    assert_eq!(bars.len(), 1, "one bar of notices");
+    bars[0]
+}
+
+/// The texts under `root` and where they stand.
+fn lines_under(app: &App, root: Entity) -> Vec<(String, Rect)> {
+    let world = app.world();
+    let mut open = vec![root];
+    let mut lines = vec![];
+    while let Some(entity) = open.pop() {
+        if let Some(text) = world.get::<Text>(entity) {
+            lines.push((text.0.clone(), rect_on_screen(app, entity)));
+        }
+        open.extend(world.get::<Children>(entity).into_iter().flatten());
+    }
+    lines
+}
+
+fn holds(outer: Rect, inner: Rect) -> bool {
+    let outer = outer.inflate(EDGE_TOLERANCE_PX);
+    !inner.is_empty() && outer.contains(inner.min) && outer.contains(inner.max)
+}
+
+/// How many notices can be read whole in the bar. Panics at one that is cut.
+fn whole_notices(app: &mut App) -> usize {
+    let bar = the_bar(app);
+    let frame = rect_on_screen(app, bar);
+    let mut whole = 0;
+    for button in all_with::<AlertButton>(app) {
+        let notice = rect_on_screen(app, button);
+        if holds(frame, notice) {
+            whole += 1;
+        } else {
+            let seen = frame.intersect(notice);
+            assert!(
+                seen.is_empty() || seen.height() <= EDGE_TOLERANCE_PX,
+                "{notice:?} is cut by {frame:?}"
+            );
+        }
+    }
+    whole
+}
+
+/// Each notice is whole, or the bar says how many more there are, clear of the whole ones. A screen
+/// without room for the bar leaves the line in the corner, which says it too.
+fn assert_nothing_is_lost(app: &mut App, notices: usize) {
+    let bar = the_bar(app);
+    let frame = rect_on_screen(app, bar);
+    let left_out = notices - whole_notices(app);
+    if frame.is_empty() {
+        let corner = all_with::<Notification>(app)[0];
+        let (words, at) = lines_under(app, corner).remove(0);
+        let others = notices - 1;
+        assert!(words.ends_with(&format!("+{others} more")), "{words}");
+        assert!(!at.is_empty());
+        return;
+    }
+    let more: Vec<_> = lines_under(app, bar)
+        .into_iter()
+        .filter(|(words, at)| words.ends_with(" more") && !at.is_empty())
+        .collect();
+    if left_out == 0 {
+        assert_eq!(more, [], "every notice is there");
+        return;
+    }
+    let [(words, at)] = &more[..] else {
+        panic!("{left_out} notices are left out and the bar says {more:?}");
+    };
+    assert_eq!(*words, format!("+{left_out} more"));
+    assert!(holds(frame, *at), "{at:?} in {frame:?}");
+    for button in all_with::<AlertButton>(app) {
+        let notice = rect_on_screen(app, button);
+        let over = notice.intersect(*at).intersect(frame);
+        assert!(over.is_empty(), "{at:?} over {notice:?}");
+    }
+}
+
+#[test]
+fn four_notices_under_the_month_are_all_readable_at_1280_by_720() {
+    let scratch = Scratch::new("notices-under-the-month");
+    let (mut app, screen) = home_with_notices(&scratch, &FOUR_NOTICES);
+    see_at(&mut app, screen, SCREEN);
+    open_the_month(&mut app);
+    assert_eq!(whole_notices(&mut app), FOUR_NOTICES.len());
+}
+
+#[test]
+fn no_notice_is_cut_and_the_bar_says_how_many_more_there_are() {
+    for notices in [&FOUR_NOTICES[..1], &FOUR_NOTICES, &GATE_ALERTS] {
+        let scratch = Scratch::new("notices-never-cut");
+        let (mut app, screen) = home_with_notices(&scratch, notices);
+        for size in [SCREEN, LOW_SCREEN] {
+            see_at(&mut app, screen, size);
+            assert_nothing_is_lost(&mut app, notices.len());
+        }
+        open_the_month(&mut app);
+        for size in [LOW_SCREEN, SCREEN] {
+            see_at(&mut app, screen, size);
+            assert_nothing_is_lost(&mut app, notices.len());
+        }
+    }
+}
