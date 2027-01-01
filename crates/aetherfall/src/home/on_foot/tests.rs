@@ -13,7 +13,7 @@ use crate::{
         cover_map::CoverMap,
         driver::{ChosenMonth, HomeGame, HomeSpeed},
         ground::StreetGrid,
-        hud::{ClockButtons, ClockPanel, DateText},
+        hud::{ClockButtons, ClockPanel, DateText, NoticeRow},
         hud_alerts::AlertButton,
         input::{ShelfTool, test_view},
         live_home_app, live_home_app_with,
@@ -1535,6 +1535,34 @@ fn the_walk_button_arms_a_mark_and_right_click_cancels_it() {
     app.update();
     assert!(app.world().get_entity(mark).is_err());
     assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+#[test]
+fn f1_leaves_the_mark_and_its_words_in_sight_until_the_start_is_cancelled() {
+    let scratch = Scratch::new("foot-mark-f1");
+    let (mut app, _) = trial(&scratch);
+    tap(&mut app, KeyCode::F1);
+    assert_eq!(notice_row(&mut app), Visibility::Hidden);
+
+    tap(&mut app, KeyCode::KeyG);
+    app.update();
+    let mark = app.world().resource::<Trial>().mark.unwrap();
+    assert_eq!(
+        *app.world().get::<Visibility>(mark).unwrap(),
+        Visibility::Visible
+    );
+    assert_eq!(notice_row(&mut app), Visibility::Inherited);
+
+    tap(&mut app, KeyCode::KeyG);
+    app.update();
+    assert!(app.world().get_entity(mark).is_err());
+    assert_eq!(notice_row(&mut app), Visibility::Hidden);
+}
+
+fn notice_row(app: &mut App) -> Visibility {
+    let world = app.world_mut();
+    let mut rows = world.query_filtered::<&Visibility, With<NoticeRow>>();
+    *rows.single(world).unwrap()
 }
 
 fn click(app: &mut App) {
