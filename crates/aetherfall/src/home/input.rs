@@ -37,6 +37,7 @@ use super::{
     hud::{self, enter_begins},
     hud_alerts::SELECTION_WINDOW,
     layout::Place,
+    month_words::words_of_day,
     pick::{HomeSelection, Solid, TableSolids, is_click},
     scene::{DrawnCase, PlaceLabel, show_armed_plots, show_selected_halls},
     text::HomeText,
@@ -507,8 +508,8 @@ pub(super) fn ask_for_fast(
         return;
     };
     info!("{line}");
-    let day = game.sim.data().clock.fast_from_day.to_string();
-    let words = text.line("clock.fast_locked").replace("{day}", &day);
+    let from = words_of_day(game.sim.data().clock.fast_from_day, &game.sim, text);
+    let words = text.line("clock.fast_locked").replace("{date}", &from);
     hud::show_in_notice(notices, &words);
 }
 

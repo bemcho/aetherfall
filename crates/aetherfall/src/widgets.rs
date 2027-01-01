@@ -50,6 +50,9 @@ pub(crate) const CHIP_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(4.0)
 
 /// The `GlobalZIndex` of a Home modal: above every draggable window, so none can cover it.
 pub(crate) const MODAL_LAYER: i32 = 12;
+/// The cards and the windows that were brought to the front share this layer, the newest before the
+/// others: over the HUD's panels and the key hint, under the tray and the modals.
+pub(crate) const FRONT_LAYER: i32 = MODAL_LAYER - 2;
 
 pub(crate) const DOCKET_TOP_PX: f32 = 92.0;
 const GAP_PX: f32 = 8.0;
@@ -956,8 +959,10 @@ pub(crate) struct WindowPlaces {
     corners: BTreeMap<&'static str, Vec2>,
     /// Windows held where they stand until they are let go, unless the player moves them.
     pins: BTreeMap<&'static str, Vec2>,
-    /// The drags so far. Each raises its window above those dragged before it.
-    drags: i32,
+    /// Windows that come to the front with the next picture.
+    to_front: Vec<Draggable>,
+    /// How many windows came to the front so far. Each stands before those that came earlier.
+    turns: i32,
 }
 
 impl WindowPlaces {
@@ -981,6 +986,16 @@ impl WindowPlaces {
         self.pins.insert(window.0, corner);
     }
 
+    /// The window stands in front from the next picture on, if it is open by then.
+    pub(crate) fn bring_to_front(&mut self, window: Draggable) {
+        self.to_front.push(window);
+    }
+
+    fn next_turn(&mut self) -> ZIndex {
+        self.turns += 1;
+        ZIndex(self.turns)
+    }
+
     /// The window returns to the place the player gave it, or else to its own.
     pub(crate) fn unpin(&mut self, window: Draggable) {
         self.pins.remove(window.0);
@@ -990,6 +1005,30 @@ impl WindowPlaces {
         self.corners
             .get_mut(window.0)
             .or_else(|| self.pins.get_mut(window.0))
+    }
+}
+
+/// Stands before every window that is open when it opens, and again when this is inserted anew.
+#[derive(Component, Default)]
+#[require(GlobalZIndex = GlobalZIndex(FRONT_LAYER))]
+pub(crate) struct OpensInFront;
+
+/// A window that opened keeps its own layer, which a modal has over the others.
+fn bring_windows_to_the_front(
+    mut places: ResMut<WindowPlaces>,
+    opened: Query<Entity, Changed<OpensInFront>>,
+    windows: Query<(Entity, &Draggable)>,
+    mut commands: Commands,
+) {
+    for window in &opened {
+        commands.entity(window).insert(places.next_turn());
+    }
+    for name in std::mem::take(&mut places.to_front) {
+        for (window, _) in windows.iter().filter(|(_, window)| **window == name) {
+            commands
+                .entity(window)
+                .insert((GlobalZIndex(FRONT_LAYER), places.next_turn()));
+        }
     }
 }
 
@@ -1121,12 +1160,10 @@ fn move_grabbed_window(world: &mut World, window: Entity, from: Vec2, delta: Vec
     let mut places = world.resource_mut::<WindowPlaces>();
     places.corners.insert(name, corner);
     if raise {
-        places.drags += 1;
-        let z = ZIndex(places.drags);
-        let mut layers = world.query_filtered::<&GlobalZIndex, With<Draggable>>();
-        let top = layers.iter(world).map(|layer| layer.0).fold(0, i32::max);
-        let layer = GlobalZIndex(top);
-        world.entity_mut(window).insert((Dragged, layer, z));
+        let turn = places.next_turn();
+        world
+            .entity_mut(window)
+            .insert((Dragged, GlobalZIndex(FRONT_LAYER), turn));
     }
 }
 
@@ -1278,6 +1315,10 @@ pub(crate) fn add_widget_behaviour(app: &mut App) {
         .add_observer(forget_the_spot_of_a_label_off_the_scene)
         .add_systems(First, drag_windows.in_set(PickingSystems::PostInput))
         .add_systems(OnExit(AppState::Home), forget_window_places)
+        .add_systems(
+            PostUpdate,
+            bring_windows_to_the_front.before(UiSystems::Stack),
+        )
         .add_systems(
             PostUpdate,
             (keep_moved_windows_in_place, let_go_of_the_window)
@@ -3261,7 +3302,7 @@ mod tests {
         settle(&mut app);
         let start = corner + ON_THE_HEADER;
         press_at(&mut app, screen, start);
-        assert_eq!(app.world().resource::<WindowPlaces>().drags, 0);
+        assert_eq!(app.world().resource::<WindowPlaces>().turns, 0);
         point_at(&mut app, screen, start + Vec2::Y * 60.0);
         assert!(app.world().get::<Dragged>(window).is_some());
         app.world_mut()
@@ -3452,7 +3493,7 @@ mod tests {
         );
         release(&mut app, screen);
         assert_eq!(app.world().get::<ZIndex>(window), Some(&ZIndex(0)));
-        assert_eq!(app.world().resource::<WindowPlaces>().drags, 0);
+        assert_eq!(app.world().resource::<WindowPlaces>().turns, 0);
         assert_eq!(corner_of(&app, window), corner);
         assert!(app.world().resource::<WindowPlaces>().corners.is_empty());
     }

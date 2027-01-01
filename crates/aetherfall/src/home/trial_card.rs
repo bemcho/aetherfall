@@ -34,10 +34,11 @@ use super::{
 };
 use crate::{
     AppState,
+    camera::a_card_picks_with_the_arrows,
     pause::pause_closed,
     ui_feedback::Skin,
     ui_theme::{ACTION_GAP_PX, CARD_INSET_PX, FirstLine, UiTheme},
-    widgets::{self, TextStyle},
+    widgets::{self, OpensInFront, TextStyle},
 };
 
 const CARD_WIDTH_PX: f32 = 760.0;
@@ -66,7 +67,7 @@ pub struct ConfirmTrial;
 #[derive(Resource, Default, PartialEq, Eq)]
 pub(super) struct TrialPutAside(bool);
 
-/// Asks for a card that was put aside.
+/// Asks for the card, which may be put aside or lie under a window.
 #[derive(Event)]
 pub(super) struct ShowTheTrial;
 
@@ -86,7 +87,7 @@ pub(super) fn add_trial_card(app: &mut App) {
                 .run_if(pause_closed)
                 .run_if(settings_closed())
                 .run_if(home_ui_shown)
-                .run_if(any_with_component::<TrialCard>),
+                .run_if(a_card_picks_with_the_arrows),
         )
         .add_systems(
             Update,
@@ -131,8 +132,17 @@ fn forget_that_it_was_put_aside(mut put_aside: ResMut<TrialPutAside>) {
     *put_aside = TrialPutAside::default();
 }
 
-fn bring_the_trial_back(_ask: On<ShowTheTrial>, mut put_aside: ResMut<TrialPutAside>) {
+/// A card that is open comes to the front instead, for a window may lie over it.
+fn bring_the_trial_back(
+    _ask: On<ShowTheTrial>,
+    mut put_aside: ResMut<TrialPutAside>,
+    cards: Query<Entity, With<TrialCard>>,
+    mut commands: Commands,
+) {
     put_aside.set_if_neq(TrialPutAside(false));
+    for card in &cards {
+        commands.entity(card).insert(OpensInFront);
+    }
 }
 
 fn put_the_trial_aside(_escape: On<EscapePressed>, mut put_aside: ResMut<TrialPutAside>) {

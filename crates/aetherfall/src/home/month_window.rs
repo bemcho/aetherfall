@@ -40,15 +40,13 @@ use super::{
 };
 use crate::{
     Action, AppState,
-    camera::a_card_picks_with_the_arrows,
+    camera::the_month_picks_with_the_arrows,
     pause::pause_closed,
     ui_theme::{ACTION_HEIGHT_PX, CAPTION_PX, SURFACE_BORDER_PX, UiFont, UiTheme},
     widgets::{self, Draggable, PANEL_MARGIN_PX, WindowHeader, icon_button, ui_rect},
 };
 
 pub(super) const MONTH_WINDOW: Draggable = Draggable("month");
-/// Over the Docket and the board, under every card.
-const WINDOW_LAYER: i32 = 5;
 
 const WIDTH_PX: f32 = 777.0;
 const HEIGHT_PX: f32 = 475.0;
@@ -86,7 +84,7 @@ pub(super) struct MonthView {
 
 impl MonthView {
     /// The day whose words stand over the axis.
-    fn told_day(&self) -> Option<Day> {
+    pub(super) fn told_day(&self) -> Option<Day> {
         self.pointed.or(self.chosen)
     }
 
@@ -101,8 +99,8 @@ impl MonthView {
 #[derive(Event)]
 pub(super) struct OpenTheMonth;
 
-/// Asks whether the player sees the window whole. While they do, the arrows and, on foot, the
-/// pointer are for it. F1 and the window's own Minimize and Hide put it out of view.
+/// Asks whether the player has the window open in full. While they do, the pointer on foot is for it;
+/// `ArrowPicks` says when the arrows are. F1 and the window's own Minimize and Hide put it out of view.
 #[derive(SystemParam)]
 pub(crate) struct MonthInView<'w, 's> {
     view: Option<Res<'w, MonthView>>,
@@ -131,7 +129,7 @@ fn month_in_view(month: MonthInView) -> bool {
 }
 
 #[derive(Component)]
-struct MonthWindow;
+pub(crate) struct MonthWindow;
 
 #[derive(Component)]
 struct MonthDate;
@@ -160,8 +158,7 @@ pub(super) fn add_month_window(app: &mut App) {
                 toggle_on_the_key.run_if(keys_on_world()),
                 choose_with_the_arrows
                     .run_if(keys_on_world())
-                    .run_if(not(a_card_picks_with_the_arrows))
-                    .run_if(month_in_view),
+                    .run_if(the_month_picks_with_the_arrows),
             )
                 .in_set(HomeSystems::Input)
                 .run_if(resource_exists::<HomeGame>)
@@ -375,7 +372,6 @@ fn spawn_window(commands: &mut Commands, fit: Fit, theme: &UiTheme, t: &HomeText
             MONTH_WINDOW,
             HomeScene,
             ClosesOnEscape,
-            GlobalZIndex(WINDOW_LAYER),
             widgets::dialog_at(frame),
         ))
         .observe(close_on_escape)
