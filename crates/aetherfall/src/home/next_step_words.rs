@@ -11,7 +11,7 @@ use af_home::{
     },
     sim::HomeSim,
     summary::Aim,
-    time::Day,
+    time::{Day, tick_of_day},
 };
 use af_sim::fixed::{Aether60, aether};
 
@@ -108,10 +108,14 @@ impl Words<'_> {
         }
     }
 
-    /// The Call is open on the day itself, and going to the Weighing settles the card.
+    /// The Call is open on the day itself, and going to the Weighing settles the card. The Ledger
+    /// begins its day with the first step of the dawn: until then the clock can read `on` already.
     fn settled(&self, on: Day) -> String {
-        if on <= self.sim.day() {
+        if on == self.sim.ledger().day {
             return self.line("next.why.settled_by_going");
+        }
+        if on == self.sim.day() {
+            return self.line("next.why.settled_at_once");
         }
         self.t
             .line("next.why.settled_on")
@@ -223,13 +227,30 @@ impl Words<'_> {
     }
 
     fn time(&self, until: Option<Day>) -> String {
-        match until {
-            Some(day) => self
-                .t
-                .line("next.time_until")
-                .replace("{d}", &day.to_string()),
-            None => self.line("next.time"),
-        }
+        let Some(day) = until else {
+            return self.line("next.time");
+        };
+        let key = if day > self.sim.day() {
+            "next.time_until"
+        } else if self.is_about_to_dawn() {
+            "next.time_dawn"
+        } else if self.is_on_the_way_to_the_weighing() {
+            "next.time"
+        } else {
+            // What the dawn brings has come, so the rest of a day is its dusk.
+            "next.time_dusk"
+        };
+        self.t.line(key).replace("{d}", &day.to_string())
+    }
+
+    /// The Call is answered, and the gate opens only at the dawn after this day.
+    fn is_on_the_way_to_the_weighing(&self) -> bool {
+        let weighing = self.sim.ledger().weighing.as_ref();
+        weighing.is_some_and(|weighing| weighing.day == self.sim.day() && weighing.report.is_none())
+    }
+
+    fn is_about_to_dawn(&self) -> bool {
+        tick_of_day(self.sim.tick()) == 0
     }
 
     /// "Or put Bench 2 to work: Mending nets, free.", with what it costs.
@@ -306,11 +327,17 @@ mod tests {
     use crate::home::table_fixture::{
         a_shelf_to_place, after_a_close_weighing, with_both_benches_at_work,
     };
+    use af_cards::use_row::Area;
     use af_home::{
+        command::HomeAction,
         ids::{BenchId, ProjectId},
         measures::Measures,
         next_step::next_step,
-        testkit::{home, set_measures, with_purse},
+        testkit::{
+            act_accepted, home, run_quietly_to_tick, run_to_tick, set_measures, start_day1,
+            with_purse,
+        },
+        time::{dawn_of, dusk_of},
     };
 
     const BENCH_1: BenchId = BenchId(0);
@@ -520,14 +547,29 @@ mod tests {
 
     #[test]
     fn a_trial_beside_the_open_call_is_settled_by_going() {
-        let today = home().day();
-        let (_, why) = words_of(&NextStep::LookAt {
-            card: Prompt::Trial {
-                discovery: "PLA-2c".into(),
-            },
-            settled_on: today,
-        });
-        assert_eq!(why, "Going to the Weighing settles it.");
+        let sim = after_a_close_weighing(21);
+        assert_eq!(
+            why_of_a_trial(sim.ledger().day, &sim),
+            "Going to the Weighing settles it."
+        );
+    }
+
+    fn why_of_a_trial(settled_on: Day, sim: &HomeSim) -> String {
+        let card = Prompt::Trial {
+            discovery: "PLA-2c".into(),
+        };
+        let step = NextStep::LookAt { card, settled_on };
+        hint_words(&step, sim, &HomeText::builtin().unwrap()).why
+    }
+
+    #[test]
+    fn a_card_that_the_dawn_at_hand_settles_does_not_wait_for_another_day() {
+        let mut sim = after_a_close_weighing(21);
+        run_quietly_to_tick(&mut sim, dawn_of(22));
+        assert_eq!(
+            why_of_a_trial(sim.day(), &sim),
+            "It is settled without you once time runs."
+        );
     }
 
     #[test]
@@ -551,6 +593,69 @@ mod tests {
             &run(None, Some(OpenOrder::PutToWork(storm_salt()))),
             "Let time run.",
             "Or put Bench 1 to work: Storm Salt, 200 Aether.",
+        );
+    }
+
+    #[test]
+    fn time_that_runs_to_something_today_names_the_hour() {
+        let today = 22;
+        let mut sim = after_a_close_weighing(21);
+        let step = NextStep::LetTimeRun {
+            until: Some(today),
+            open: None,
+        };
+        for (tick, what) in [
+            (dusk_of(21), "Let time run to day 22."),
+            (dawn_of(today), "Let time run: day 22 begins."),
+            (dawn_of(today) + 1, "Let time run to dusk."),
+            (dusk_of(today), "Let time run to dusk."),
+        ] {
+            run_quietly_to_tick(&mut sim, tick);
+            let words = hint_words(&step, &sim, &HomeText::builtin().unwrap());
+            assert_eq!(words.what, what, "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn on_the_way_to_the_weighing_no_hour_is_named() {
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dusk_of(10) + 1);
+        act_accepted(&mut sim, HomeAction::FileTender { area: Area::People });
+        run_to_tick(&mut sim, dawn_of(15) + 1);
+        act_accepted(&mut sim, HomeAction::GoToWeighing);
+        for tick in [sim.tick(), dusk_of(15) + 1] {
+            run_to_tick(&mut sim, tick);
+            assert_eq!(sim.day(), 15);
+            let step = NextStep::LetTimeRun {
+                until: Some(15),
+                open: None,
+            };
+            let words = hint_words(&step, &sim, &HomeText::builtin().unwrap());
+            assert_eq!(words.what, "Let time run.", "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn no_hint_of_a_played_month_waits_for_the_day_it_is() {
+        let t = HomeText::builtin().unwrap();
+        let mut sim = with_both_benches_at_work(&after_a_close_weighing(21), 0);
+        let mut hints = vec![];
+        for day in 22..=45 {
+            for tick in [dawn_of(day), dawn_of(day) + 1, dusk_of(day)] {
+                if sim.blocked() {
+                    act_accepted(&mut sim, HomeAction::NameQuietArea { area: Area::War });
+                }
+                run_quietly_to_tick(&mut sim, tick);
+                let words = hint_words(&next_step(&sim), &sim, &t);
+                let said = format!("{} {}", words.what, words.why);
+                assert!(!said.contains(&format!("day {day}.")), "{said}");
+                hints.push(said);
+            }
+        }
+        assert!(
+            hints.iter().any(|said| said.contains("to dusk.")),
+            "{hints:#?}"
         );
     }
 

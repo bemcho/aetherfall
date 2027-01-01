@@ -227,6 +227,12 @@ fn prompt_answered_by(event: &HomeEvent) -> Option<Prompt> {
         HomeEvent::TrialChosen { discovery, .. } => Some(Prompt::Trial {
             discovery: discovery.clone(),
         }),
+        HomeEvent::EventAnswered { id, .. } => Some(Prompt::Event { id: id.clone() }),
+        HomeEvent::LeadPicked { project, .. } => Some(Prompt::Leads { project: *project }),
+        HomeEvent::TenderFiled { .. } => Some(Prompt::Tender),
+        HomeEvent::Called => Some(Prompt::Call),
+        HomeEvent::WeighingRecorded { .. } => Some(Prompt::AwaitResult),
+        HomeEvent::MonthClosed => Some(Prompt::Close),
         _ => None,
     }
 }
@@ -897,9 +903,11 @@ mod tests {
         command::HomeEvent,
         ids::{BenchId, PlotId},
         ledger::TrialManner,
-        testkit::{Staged, act_accepted, run_to_tick, staged},
+        testkit::{Staged, act_accepted, open_event, run_to_tick, staged},
         time::dusk_of,
+        weighing::ResultName,
     };
+    use af_sim::ids::Faction;
     use bevy::{ecs::message::MessageCursor, input::ButtonState};
 
     use super::*;
@@ -1280,6 +1288,80 @@ mod tests {
         };
         raise(&mut app, vec![chosen]);
         assert_eq!(alert_words(&app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn answering_an_event_takes_its_alert_off_the_bar() {
+        const HARVEST: &str = "bumper-harvest";
+        let mut sim = staged_at(dusk_of(12) + 1);
+        open_event(&mut sim, HARVEST);
+        let mut app = alert_app_on(sim);
+        app.update();
+        let asked = Prompt::Event { id: HARVEST.into() };
+        raise(&mut app, vec![HomeEvent::PromptOpened(asked.clone())]);
+        assert_eq!(alert_words(&app), ["Bumper harvest, day 12"]);
+
+        let answer = HomeAction::AnswerEvent {
+            id: HARVEST.into(),
+            choice: "share".into(),
+            bench: None,
+            project: None,
+        };
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.outbox.push(answer);
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let game = app.world().resource::<HomeGame>();
+        assert!(
+            !game.sim.ledger().prompts.contains(&asked),
+            "it is answered"
+        );
+        assert_eq!(alert_words(&app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_answer_takes_the_alert_of_its_own_question() {
+        let mut app = alert_app_on(trial_sim());
+        app.update();
+        let ledger = app.world().resource::<HomeGame>().sim.ledger();
+        let project = *ledger.projects.keys().next().expect("a topic at work");
+        let answers = [
+            (
+                Prompt::Leads { project },
+                HomeEvent::LeadPicked {
+                    project,
+                    card: LONG_COUNT.into(),
+                    by_default: true,
+                },
+            ),
+            (
+                Prompt::Tender,
+                HomeEvent::TenderFiled {
+                    faction: Faction::Tidewardens,
+                    area: Area::People,
+                    by_keepers: true,
+                },
+            ),
+            (Prompt::Call, HomeEvent::Called),
+            (
+                Prompt::AwaitResult,
+                HomeEvent::WeighingRecorded {
+                    result: ResultName::Weighed,
+                },
+            ),
+            (Prompt::Close, HomeEvent::MonthClosed),
+        ];
+        let questions = answers.iter().map(|(asked, _)| asked.clone());
+        raise(&mut app, questions.map(HomeEvent::PromptOpened).collect());
+        let mut left = alert_words(&app);
+        assert_eq!(left.len(), answers.len());
+        for (asked, answer) in answers {
+            raise(&mut app, vec![answer]);
+            left.pop();
+            assert_eq!(alert_words(&app), left, "{asked:?} is answered");
+        }
     }
 
     #[test]
