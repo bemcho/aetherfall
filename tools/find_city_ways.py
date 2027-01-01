@@ -52,7 +52,6 @@ import csv
 import itertools
 import json
 import math
-import re
 import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
@@ -66,25 +65,11 @@ from check_garden_layout import glb_json, sha256_of
 from walk_clearance import Body, have_room
 from walk_water import PROBE, RUN, WATER_HEADER, WATER_MAGIC, Square, surfaces
 
-
-class CannotFindWays(Exception):
-    """The input cannot be used, or an area has no way."""
-
-
-def games_max_step_cm(source: Path) -> int:
-    """The highest step between two cells of the walk map that the game lets its people take."""
-    found = re.search(r"^const MAX_STEP_CM: u32 = (\d+);", source.read_text(encoding="utf-8"), re.M)
-    if not found:
-        raise CannotFindWays(f"{source} names no MAX_STEP_CM")
-    return int(found[1])
-
-
-CROWD_SOURCE = Path(__file__).resolve().parents[1] / "crates/aetherfall/src/home/crowd/city.rs"
-# The city's walk map as CROWD_SOURCE has it.
+# The city's walk map as crates/aetherfall/src/home/crowd/city.rs has it.
 NORTH_WEST = (-492, -380)
 COLUMNS = 985
 MISSING = -32768
-MAX_STEP_CM = games_max_step_cm(CROWD_SOURCE)
+MAX_STEP_CM = 36
 # City units for one real metre, as in data/home/city_scale.ron.
 UNITS_PER_M = 3.0
 # From a way's middle to its side: HALF_WIDTH_M in city.rs, and the widest an area may have.
@@ -124,6 +109,10 @@ CIRCLES_IN_A_LINE = 4
 Cell = tuple[int, int]
 Point = tuple[float, float]
 Run = tuple[Cell, Cell]
+
+
+class CannotFindWays(Exception):
+    """The input cannot be used, or an area has no way."""
 
 
 @dataclass(frozen=True)
