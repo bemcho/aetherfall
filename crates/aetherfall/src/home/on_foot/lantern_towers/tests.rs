@@ -13,7 +13,8 @@ use super::{
     super::{
         city_doors,
         ground::{CityPins, Ground},
-        walker::{ANY_VELOCITY, Steering, yaw_of},
+        stone::Footing,
+        walker::{ANY_VELOCITY, Posture, Steering, WalkRules, Walker, yaw_of},
     },
     *,
 };
@@ -372,5 +373,70 @@ fn the_player_goes_up_and_down_the_real_towers() {
         }
         climb.go_to(0., 1.);
         climb.go_over_the_water(WAYS_OVER_THE_WATER[tower].iter().rev());
+    }
+}
+
+/// Fails if the dry strip over the stones is so wide that the feet come into the water beside it.
+#[test]
+#[ignore = "needs a city with the towers' stairs in AETHERFALL_WALK_CELLS"]
+fn nobody_gets_off_the_stones_into_the_water() {
+    let walks = Steering {
+        forward: 1.,
+        ..default()
+    };
+    let runs = Steering {
+        runs: true,
+        ..walks
+    };
+    let jumps = Steering {
+        jumps: true,
+        ..runs
+    };
+    let rules = WalkRules::trial();
+    let root_m = builtin_table().root_height_m();
+    for way in WAYS_OVER_THE_WATER {
+        let mut ground = the_citys_ground(root_m);
+        let mut is_by_the_water = false;
+        for &[x, z] in &way[1..] {
+            let stone = Vec3::new(x, root_m, z);
+            read_on(&mut ground, stone, Vec2::NEG_Y);
+            let (height, _) = ground.floor(stone, 1.5, 1.5).expect("a stone");
+            let from = stone.with_y(height);
+            for eighth in 0..16_u8 {
+                let heading = Vec2::from_angle(f32::from(eighth) * std::f32::consts::FRAC_PI_8);
+                let beside = from + Vec3::new(heading.x, 0., heading.y) * rules.scale.metres(0.9);
+                is_by_the_water |= ground.is_in_deep_water(beside, rules.limits());
+                for first in [walks, runs, jumps] {
+                    push_off(&ground, from, heading, first, &rules);
+                }
+            }
+        }
+        assert!(is_by_the_water, "this city has no deep water by the stones");
+    }
+}
+
+/// Two and a half seconds straight on, with a jump twice a second for whoever jumps.
+fn push_off(ground: &Ground, from: Vec3, heading: Vec2, keys: Steering, rules: &WalkRules) {
+    const PICTURE_S: f32 = 1. / 60.;
+    let yaw = yaw_of(heading);
+    let mut walker = Walker {
+        feet: from,
+        facing: yaw,
+        ..default()
+    };
+    for picture in 0..150 {
+        let now = Steering {
+            jumps: keys.jumps && picture % 30 == 8,
+            ..keys
+        };
+        walker.follow_keys(now, yaw, ground, rules);
+        let way = walker.pace(now, yaw, ANY_VELOCITY, rules, PICTURE_S);
+        walker.step(ground, way, rules, PICTURE_S);
+        assert!(
+            matches!(walker.posture, Posture::InTheAir(_))
+                || !ground.is_in_deep_water(walker.feet, rules.limits()),
+            "in the water at {} from {from}, heading {heading}, {keys:?}",
+            walker.feet
+        );
     }
 }
