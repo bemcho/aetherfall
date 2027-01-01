@@ -16,7 +16,7 @@ const RANGE_M: f32 = 2.85;
 const RADIUS_M: f32 = 0.05;
 
 #[derive(Component)]
-struct StairLight {
+pub(super) struct StairLight {
     tower: usize,
 }
 

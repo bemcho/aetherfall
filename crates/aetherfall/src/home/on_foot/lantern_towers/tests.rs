@@ -398,7 +398,7 @@ const WAYS_OVER_THE_WATER: [&[[f32; 2]]; 2] = [
 /// A walk with the keys of a player who looks where they go.
 struct Climb {
     world: World,
-    ground: Ground,
+    stone: Stone,
     tower: usize,
 }
 
@@ -411,16 +411,16 @@ impl Climb {
         world.resource_mut::<LanternTowers>().0[tower].is_there = true;
         let [x, z] = WAYS_OVER_THE_WATER[tower][0];
         let bank = Vec3::new(x, root_m, z);
-        let mut ground = the_citys_ground(root_m);
-        read_on(&mut ground, bank, Vec2::NEG_Y);
-        let (height, _) = ground.floor(bank, 3., 3.).expect("a floor on the bank");
+        let mut stone = the_citys_stone(root_m);
+        read_on(&mut stone, bank, Vec2::NEG_Y);
+        let (height, _) = stone.floor(bank, 3., 3.).expect("a floor on the bank");
         world.insert_resource(OnFoot {
             active: true,
             ..OnFoot::at(bank.with_y(height), Vec2::ZERO)
         });
         Self {
             world,
-            ground,
+            stone,
             tower,
         }
     }
@@ -434,12 +434,12 @@ impl Climb {
         city_doors::tests::advance(&mut self.world, 1. / Self::HZ);
         self.world.run_system_once(open_the_terrace_doors).unwrap();
         self.world.run_system_once(cut_open_for_the_player).unwrap();
-        let ground = &mut self.ground;
+        let stone = &mut self.stone;
         self.world
             .resource_scope(|world, mut solids: Mut<MovingSolids>| {
                 let mut walk = world.resource_mut::<OnFoot>();
-                read_on(ground, walk.feet(), way);
-                let solid = solids.around(walk.feet(), &*ground);
+                read_on(stone, walk.feet(), way);
+                let solid = solids.around(walk.feet(), &*stone);
                 walk.go_along(&solid);
                 let (rules, yaw) = (walk.rules, yaw_of(way));
                 let keys = Steering {
@@ -477,14 +477,17 @@ impl Climb {
     }
 }
 
-fn the_citys_ground(root_m: f32) -> Ground {
+fn the_citys_stone(root_m: f32) -> Stone {
     let cells = std::env::var_os("AETHERFALL_WALK_CELLS").expect("the cells of a city with stairs");
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
-    block_on(Ground::open(cells.into(), CityPins::installed(), root_m)).unwrap()
+    Stone::City(block_on(Ground::open(cells.into(), CityPins::installed(), root_m)).unwrap())
 }
 
 /// Waits for the cells under and before the feet. In the game they are read while the walk goes on.
-fn read_on(ground: &mut Ground, feet: Vec3, way: Vec2) {
+fn read_on(stone: &mut Stone, feet: Vec3, way: Vec2) {
+    let Stone::City(ground) = stone else {
+        panic!("only the city's stone is read on the way");
+    };
     let ahead = way.normalize_or_zero() * UNITS_PER_M;
     let begun = Instant::now();
     ground.hold_around(feet, way);
@@ -555,19 +558,19 @@ fn nobody_gets_off_the_stones_into_the_water() {
     let rules = WalkRules::trial();
     let root_m = builtin_table().root_height_m();
     for way in WAYS_OVER_THE_WATER {
-        let mut ground = the_citys_ground(root_m);
+        let mut city = the_citys_stone(root_m);
         let mut is_by_the_water = false;
         for &[x, z] in &way[1..] {
             let stone = Vec3::new(x, root_m, z);
-            read_on(&mut ground, stone, Vec2::NEG_Y);
-            let (height, _) = ground.floor(stone, 1.5, 1.5).expect("a stone");
+            read_on(&mut city, stone, Vec2::NEG_Y);
+            let (height, _) = city.floor(stone, 1.5, 1.5).expect("a stone");
             let from = stone.with_y(height);
             for sixteenth in 0..16_u8 {
                 let heading = Vec2::from_angle(f32::from(sixteenth) * std::f32::consts::FRAC_PI_8);
                 let beside = from + Vec3::new(heading.x, 0., heading.y) * rules.scale.metres(0.9);
-                is_by_the_water |= ground.is_in_deep_water(beside, rules.limits());
+                is_by_the_water |= city.is_in_deep_water(beside, rules.limits());
                 for first in [walks, runs, jumps] {
-                    push_off(&ground, from, heading, first, &rules);
+                    push_off(&city, from, heading, first, &rules);
                 }
             }
         }
@@ -576,7 +579,7 @@ fn nobody_gets_off_the_stones_into_the_water() {
 }
 
 /// Two and a half seconds straight on, with a jump twice a second for whoever jumps.
-fn push_off(ground: &Ground, from: Vec3, heading: Vec2, keys: Steering, rules: &WalkRules) {
+fn push_off(city: &Stone, from: Vec3, heading: Vec2, keys: Steering, rules: &WalkRules) {
     const PICTURE_S: f32 = 1. / 60.;
     let yaw = yaw_of(heading);
     let mut walker = Walker {
@@ -589,12 +592,12 @@ fn push_off(ground: &Ground, from: Vec3, heading: Vec2, keys: Steering, rules: &
             jumps: keys.jumps && picture % 30 == 8,
             ..keys
         };
-        walker.follow_keys(now, yaw, ground, rules);
+        walker.follow_keys(now, yaw, city, rules);
         let way = walker.pace(now, yaw, ANY_VELOCITY, rules, PICTURE_S);
-        walker.step(ground, way, rules, PICTURE_S);
+        walker.step(city, way, rules, PICTURE_S);
         assert!(
             matches!(walker.posture, Posture::InTheAir(_))
-                || !ground.is_in_deep_water(walker.feet, rules.limits()),
+                || !city.is_in_deep_water(walker.feet, rules.limits()),
             "in the water at {} from {from}, heading {heading}, {keys:?}",
             walker.feet
         );
