@@ -463,7 +463,7 @@ fn no_part_of_a_climb_goes_on_where_the_file_of_the_rooms_is_not_held() {
     };
     assert_eq!(covered(&ground), [true; 3]);
 
-    ground.let_go_of_the_rooms();
+    ground.let_go_of_the_stone_at(to);
 
     assert_eq!(covered(&ground), [false; 3]);
 }

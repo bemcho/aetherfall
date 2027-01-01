@@ -550,10 +550,11 @@ impl Ground {
         }
     }
 
-    /// As it is until their file is read.
+    /// As it is until the file that answers at `at` is read.
     #[cfg(test)]
-    pub(super) fn let_go_of_the_rooms(&mut self) {
-        self.held.remove(&Tile::Rooms).expect("rooms that are held");
+    pub(super) fn let_go_of_the_stone_at(&mut self, at: Vec3) {
+        let tile = self.tile_of(at).expect("a place in the city");
+        self.held.remove(&tile);
     }
 
     pub(super) fn has_rooms(&self) -> bool {

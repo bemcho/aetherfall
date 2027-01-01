@@ -785,7 +785,7 @@ fn before_the_file_of_the_rooms_is_read_the_rail_is_refused_and_nobody_sticks_in
                 .expect("room to stand");
                 let mut ground = installed_ground();
                 hold(&mut ground, start.feet);
-                ground.let_go_of_the_rooms();
+                ground.let_go_of_the_stone_at(start.feet);
                 let stone = Stone::City(ground);
                 for keys in [Keys::Space, Keys::SpaceWhileWalking] {
                     let (lifted, posture) = is_lifted(&stone, start, keys);
@@ -814,8 +814,7 @@ fn who_hangs_before_the_cell_past_the_landing_is_read_gets_over_once_it_is() {
     let (rules, yaw) = (city.rules, walker.facing);
     let mut ground = installed_ground();
     hold(&mut ground, walker.feet);
-    let past_the_landing = walker.feet.with_x(east + PAST_THE_LANDING);
-    assert!(!ground.is_held_at(&[past_the_landing]), "read too early");
+    ground.let_go_of_the_stone_at(walker.feet.with_x(east + PAST_THE_LANDING));
     let mut stone = Stone::City(ground);
     let hangs =
         |walker: &Walker| matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
