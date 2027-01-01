@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use super::super::{BenchSeat, Point};
+use super::super::{BenchSeat, Point, distance};
 use crate::home::city_scale::CityScale;
 
 const BENCHES_RON: &str = include_str!("../../../../../../data/home/benches.ron");
@@ -124,6 +124,16 @@ impl Benches {
     /// The middle between the two who stand before `bench`.
     pub fn stand_at(&self, bench: Bench) -> Point {
         bench.before(self.front_edge_m + self.stands_m)
+    }
+
+    /// Whether `at` is the bench itself or close beside or behind it: nobody who comes to sit down
+    /// from before it meets what is there.
+    pub fn is_at_or_behind(&self, bench: Bench, at: Point) -> bool {
+        let ahead_m: f32 = [0, 1]
+            .map(|axis| (at[axis] - bench.at[axis]) * bench.looks[axis])
+            .iter()
+            .sum();
+        ahead_m <= self.front_edge_m && distance(bench.at, at) <= self.reach_m
     }
 
     pub fn seat_of(&self, bench: Bench) -> BenchSeat {
