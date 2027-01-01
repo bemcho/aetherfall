@@ -5,6 +5,7 @@ use super::{
     super::super::{
         climb::take_refusals,
         jump::Jump,
+        keys_while_hanging,
         stone::{ClimbCheck, Footing},
         walker::{TURN_RATE, turn_between, yaw_of},
     },
@@ -571,6 +572,67 @@ fn keys_still_held_from_the_jump_pull_nobody_far_down_over_an_edge_beside() {
             );
         }
     }
+}
+
+/// Space held, and these keys too, from the press until the hands hold.
+fn caught(on: &Stone, start: Walker, held_too: Steering, automatic: bool) -> Walker {
+    let mut w = start;
+    for frame in 0..120 {
+        w.balance.climbing.read(automatic, frame == 0, true);
+        let keys = Steering {
+            jumps: frame == 0,
+            ..held_too
+        };
+        next(&mut w, on, keys, 1. / 60.);
+        if held(&w) {
+            return w;
+        }
+    }
+    panic!("never held the edge: {w:?}");
+}
+
+/// The line in the corner names no key that does nothing.
+#[test]
+fn the_line_names_space_only_where_it_does_something() {
+    let on = stone(&obstacle(CHEST_M + 0.1, THICK_M, FAR_DOWN_M));
+    let faced = at(Vec3::Z * -0.44);
+    let w_alone = "Hanging · W pull up · S let go · G leave · Esc Menu";
+    let w_or_space = "Hanging · W or Space pull up · S let go · G leave · Esc Menu";
+    let kicks = "Hanging · W pull up · S let go · Space kick away · G leave · Esc Menu";
+    for (start, automatic, line) in [
+        (beside_the_wall(), true, w_alone),
+        (faced, true, w_or_space),
+        (beside_the_wall(), false, kicks),
+        (faced, false, kicks),
+    ] {
+        let w = caught(&on, start, default(), automatic);
+        let Posture::Climbing(grip) = w.posture else {
+            unreachable!("held: {w:?}");
+        };
+        assert_eq!(keys_while_hanging(&grip, automatic, "Space"), line);
+    }
+}
+
+/// A window in view, or S with it, takes the effect of a held W. Giving it back is no new press.
+#[test]
+fn a_w_that_was_never_let_go_pulls_nobody_up() {
+    let on = stone(&obstacle(CHEST_M + 0.1, THICK_M, FAR_DOWN_M));
+    let w_down = |forward: f32| Steering {
+        forward,
+        holds_w: true,
+        ..default()
+    };
+    let mut w = caught(&on, beside_the_wall(), w_down(0.), false);
+    let dt = 1. / 60.;
+    for keys in [w_down(0.), w_down(1.)] {
+        for _ in 0..60 {
+            next(&mut w, &on, keys, dt);
+            assert!(held(&w), "{keys:?}: {w:?}");
+        }
+    }
+    next(&mut w, &on, default(), dt);
+    next(&mut w, &on, w_down(1.), dt);
+    assert!(!held(&w), "{w:?}");
 }
 
 /// Who faces the edge has asked for the fall, and where none is far nobody is asked.

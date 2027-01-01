@@ -2,7 +2,7 @@
 //! supported pair of hands can arrest it. Walking off a drop never latches.
 use super::super::{
     jump::Jump,
-    ragdoll::{Lips, Skin},
+    ragdoll::{Balance, Lips, Skin},
     walker::{Posture, Walker, direction_of},
 };
 use super::{
@@ -333,6 +333,11 @@ impl ArmReach {
 impl Climb {
     pub(in super::super) fn hanging(&self) -> bool {
         self.grip.is_some_and(|g| !g.pulling)
+    }
+
+    /// Whether no Space pulls up from this grip.
+    pub(in super::super) fn only_w_pulls(&self) -> bool {
+        self.grip.is_some_and(|grip| grip.only_w_pulls)
     }
 
     /// What the hands have reached while the feet are still below a sill.
@@ -694,7 +699,7 @@ impl Climb {
                 pulls_from: PullsFrom::Hang,
                 age: 0.,
                 pulling: false,
-                wait_for_w: w.balance.forward_held,
+                wait_for_w: w.balance.w_is_down,
                 only_w_pulls: false,
             }),
             from: takeoff,
@@ -798,7 +803,7 @@ impl Climb {
 
     /// The Space or W still held from the jump is no answer to a far fall beside.
     fn asks_before_a_far_fall(mut self, w: &Walker, rules: &WalkRules) -> Self {
-        let only_w_pulls = !self.may_fall_behind_it(w, rules);
+        let only_w_pulls = self.falls_far_aside(w, rules);
         if let Some(grip) = &mut self.grip {
             grip.only_w_pulls = only_w_pulls;
         }
@@ -807,7 +812,7 @@ impl Climb {
 
     pub(in super::super) fn request_pull(
         &mut self,
-        forward: bool,
+        keys: &Balance,
         auto_pull: bool,
         solid: &impl Footing,
         rules: &WalkRules,
@@ -815,10 +820,8 @@ impl Climb {
         let Some(grip) = &mut self.grip else {
             return;
         };
-        if !forward {
-            grip.wait_for_w = false;
-        }
-        let fresh_w = forward && !grip.wait_for_w;
+        grip.wait_for_w &= keys.w_is_down;
+        let fresh_w = keys.forward_held && !grip.wait_for_w;
         if (fresh_w || (auto_pull && !grip.only_w_pulls))
             && grip.age >= CATCH_S
             && self.can_leave_the_hang(solid, rules)

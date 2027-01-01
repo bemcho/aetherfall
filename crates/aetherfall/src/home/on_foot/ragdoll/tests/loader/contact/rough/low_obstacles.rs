@@ -703,54 +703,71 @@ fn high_edge_over_a_far_fall(
     })
 }
 
+/// What three seconds of Space, held from the jump, came to.
+struct HeldSpace {
+    hangs: bool,
+    /// Down from the start, in real metres.
+    fell_m: f32,
+    /// From the facing to the way of the climb, where there was one.
+    aside_deg: Option<f32>,
+}
+
+fn hold_space(city: &mut OnTheStairs, feet: Vec3, facing: Vec2) -> HeldSpace {
+    const HELD_S: f32 = 3.;
+    let yaw = yaw_of(facing);
+    let mut walker = Walker {
+        feet,
+        facing: yaw,
+        ..city.surveyor
+    };
+    let mut aside_deg = None;
+    for frame in 0..(HELD_S / FRAME_S) as u32 {
+        let jumps = frame == 0;
+        walker.balance.climbing.read(true, jumps, true);
+        let keys = Steering { jumps, ..default() };
+        city.step(&mut walker, keys, yaw, FRAME_S);
+        if let Posture::Climbing(climb) = walker.posture {
+            aside_deg.get_or_insert_with(|| {
+                let turn = turn_between(yaw, yaw_of(climb.forward.xz()));
+                turn.abs().to_degrees()
+            });
+        }
+    }
+    HeldSpace {
+        hangs: matches!(walker.posture, Posture::Climbing(climb) if climb.hanging()),
+        fell_m: city.rules.scale.real(feet.y - walker.feet.y),
+        aside_deg,
+    }
+}
+
 /// Who faces along such an edge and keeps Space held from the jump hangs there at most. Prints
 /// where the hands hold.
 #[test]
 #[ignore = "walks through the whole installed city with the surveyor"]
 fn space_held_beside_a_high_edge_throws_nobody_far_down() {
-    const HELD_S: f32 = 3.;
     let mut city = OnTheStairs::open();
-    let rules = city.rules;
-    let deepest = rules.scale.metres(rules.jump.deepest_fall_m + ROUNDED_M);
+    let deepest_m = city.rules.jump.deepest_fall_m + ROUNDED_M;
     let (mut hung, mut thrown) = (0, Vec::new());
     for edge in obstacles(&mut city, high_edge_over_a_far_fall) {
         let Some(feet) = stands_before(&mut city, &edge, STANDS_M) else {
             continue;
         };
         for along in [edge.heading.perp(), -edge.heading.perp()] {
-            let mut walker = Walker {
-                feet,
-                facing: yaw_of(along),
-                ..city.surveyor
-            };
-            let yaw = walker.facing;
-            let mut climbs_aside_deg = None;
-            for frame in 0..(HELD_S / FRAME_S) as u32 {
-                let jumps = frame == 0;
-                walker.balance.climbing.read(true, jumps, true);
-                let keys = Steering { jumps, ..default() };
-                city.step(&mut walker, keys, yaw, FRAME_S);
-                if let Posture::Climbing(climb) = walker.posture {
-                    climbs_aside_deg.get_or_insert_with(|| {
-                        let turn = turn_between(yaw, yaw_of(climb.forward.xz()));
-                        turn.abs().to_degrees()
-                    });
-                }
-            }
+            let HeldSpace {
+                hangs,
+                fell_m,
+                aside_deg,
+            } = hold_space(&mut city, feet, along);
             let place = feet - Vec3::Y * ROOT;
             let Obstacle { heading, top_m, .. } = edge;
             let row = format!("{place} edge to {heading}, {top_m:.2} m, facing {along}");
-            if matches!(walker.posture, Posture::Climbing(climb) if climb.hanging()) {
+            if hangs {
                 println!("LOW hangs at {row}");
                 hung += 1;
             }
-            let fell = feet.y - walker.feet.y;
-            if fell > deepest {
-                println!(
-                    "LOW fell {fell} over an edge {climbs_aside_deg:?} degrees aside at {row}"
-                );
-                let faced = climbs_aside_deg.is_some_and(|deg| deg <= FACED_DEG + ROUNDED_DEG);
-                if !faced {
+            if fell_m > deepest_m {
+                println!("LOW fell {fell_m:.2} m, {aside_deg:?} degrees aside, at {row}");
+                if aside_deg.is_none_or(|deg| deg > FACED_DEG + ROUNDED_DEG) {
                     thrown.push(row);
                 }
             }
