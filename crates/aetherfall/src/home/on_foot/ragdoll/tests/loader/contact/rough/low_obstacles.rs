@@ -387,10 +387,14 @@ fn the_walk_to_the_hold_freezes_nobody() {
     let mut stuck = Vec::new();
     for (place, heading, keys) in LED_NOWHERE {
         let rules = city.rules;
-        let feet = place + Vec3::Y * ROOT;
+        let feet = city
+            .standing_at(place + Vec3::Y * (ROOT + 0.5), heading)
+            .feet;
         let edge = obstacle_ahead(city.stone_at(feet), feet, heading, &rules)
             .expect("the obstacle of the survey");
-        let tried = press(&mut city, &edge, keys).expect("a place to stand");
+        let Some(tried) = press(&mut city, &edge, keys) else {
+            panic!("no place to stand before {edge:?}");
+        };
         let row = row(&edge, keys, &tried);
         println!("LOW;{row}\nENDS {:?}", tried.ends);
         if tried.came_to == Outcome::Stuck {

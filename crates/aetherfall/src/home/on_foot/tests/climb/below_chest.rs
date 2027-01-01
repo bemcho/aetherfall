@@ -192,36 +192,40 @@ fn what_ends_below_the_chest_is_gone_over_in_one_movement() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// The ground drops by `down_m` this far before a low wall. A round foot leans on
-/// such an edge in a short stride and clears it in a long one.
-fn step_down_to_a_wall(before_m: f32, down_m: f32) -> LowObstacle {
+/// Rock that rises `up_m` in a bank too steep to stand on, this far before a low
+/// wall. A short stride leans on it and is refused. A longer one gets over.
+fn bank_before_a_wall(before_m: f32, up_m: f32) -> LowObstacle {
+    const STEEPNESS: f32 = 1.7;
+    let (foot, crest) = (-before_m, up_m / STEEPNESS - before_m);
+    let top = up_m + 1.;
     let profile = [
-        (-5., down_m),
-        (-before_m, down_m),
-        (-before_m, 0.),
-        (0., 0.),
-        (0., 1.1),
-        (THICK_M, 1.1),
-        (THICK_M, 0.),
-        (5., 0.),
+        (-5., 0.),
+        (foot, 0.),
+        (crest, up_m),
+        (0., up_m),
+        (0., top),
+        (THICK_M, top),
+        (THICK_M, up_m),
+        (5., up_m),
     ];
     LowObstacle {
-        name: format!("a wall {before_m} m after a step of {down_m} m down"),
+        name: format!("a bank of {up_m} m, {before_m} m before a wall"),
         stone: stone(&extruded(&profile, -4., 4.)),
         front_m: 0.,
-        floor_behind_m: 0.,
+        floor_behind_m: up_m,
     }
 }
 
 #[test]
-fn a_step_down_on_the_way_to_the_hold_freezes_nobody() {
-    let mut frozen = Vec::new();
-    for before_m in [0.32, 0.36, 0.4, 0.45, 0.5, 0.55, 0.6] {
-        for down_m in [0.08, 0.16, 0.24, 0.3] {
-            let low = step_down_to_a_wall(before_m, down_m);
+fn a_bank_on_the_way_to_the_hold_freezes_nobody() {
+    let (mut frozen, mut over) = (Vec::new(), 0);
+    for before_m in [0.4, 0.45, 0.5, 0.55, 0.6] {
+        for up_m in [0.06, 0.12, 0.18, 0.24] {
+            let low = bank_before_a_wall(before_m, up_m);
             for rate in RATES {
-                for stands_m in [0.5, 0.65, 0.78] {
+                for stands_m in [0.6, 0.65, 0.7, 0.75, 0.78] {
                     let press = press_space(&low.stone, at(rests_before(&low, stands_m)), rate);
+                    over += u32::from(press.walker.feet.z < -FRONT - THICK_M);
                     if press.walker.posture != Posture::Standing {
                         frozen.push(format!("{}, from {stands_m} m at {rate} Hz", low.name));
                     }
@@ -229,6 +233,7 @@ fn a_step_down_on_the_way_to_the_hold_freezes_nobody() {
             }
         }
     }
+    println!("{over} get over, {} freeze", frozen.len());
     assert!(frozen.is_empty(), "{} freeze: {frozen:#?}", frozen.len());
 }
 
