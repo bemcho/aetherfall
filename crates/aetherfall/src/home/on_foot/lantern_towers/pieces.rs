@@ -324,6 +324,8 @@ pub(super) mod tests {
     /// How high somebody's eyes are over their feet.
     pub(in super::super) const STANDING_M: f32 = 1.62;
     pub(in super::super) const CROUCHED_M: f32 = 1.28;
+    /// So far up, in degrees, the walk's eye can look from 5 m behind.
+    const FARTHEST_UP: f32 = 47.6;
 
     fn part(piece: Piece) -> Part {
         Part {
@@ -494,7 +496,8 @@ pub(super) mod tests {
         for step in 1..=60_u8 {
             for (back, up) in (0..18_u8).flat_map(|back| (0..=9_u8).map(move |up| (back, up))) {
                 for eyes_m in [STANDING_M, CROUCHED_M] {
-                    let [back, up] = [f32::from(back) * 20., f32::from(up) * 12. - 60.];
+                    let back = f32::from(back) * 20.;
+                    let up = (f32::from(up) * 12. - 60.).min(FARTHEST_UP);
                     let sight = on_step(step, eyes_m, back, up);
                     let shown: Vec<_> = pieces
                         .iter()
