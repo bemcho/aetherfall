@@ -2318,11 +2318,11 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r27.pins, dict(r26.pins) | {
             release.PLACEMENT: "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea",
         })
-        own = {"register": "6b51a4545a319470999db6bd06d0c9986359c154353cdccdd59b783d9a67864d",
+        own = {"register": "3773c0b0424bcfa49a9bbc41788662cc3f6a228c4dd5bcca77a0436bdec226af",
                "register_size": 170819,
                "table": "b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
                "distance_bounds": "155f2307e042a91c7cfa35c18015f2ab70e742c6992438e123b7e4b424be284d",
-               "sums": "4b3720c6e7f16b2d690fd7dc5af974c8917b055158159869e9f3abc3735c9b9e"}
+               "sums": "69350f24abdc123a41ddd80a633e71dedaa4fe07490b9234098e29685c7bf773"}
         for field, pin in own.items():
             with self.subTest(field=field):
                 self.assertEqual(getattr(r27, field), pin)
@@ -6535,9 +6535,9 @@ class InstalledR27Ktx2(SealedCompressedRelease, unittest.TestCase):
 
     def test_the_gardens_greenhouse_and_walking_ground_match_the_benches_and_towers(self):
         for folder, expected in (
-            ("gardens", "5a71c21b68276faefc7554c41aab5b24cfcef080a63b199a75abe8025697cb98"),
-            ("greenhouse", "f5a371c9290c7a69d2800517a515379deb5e4053fe93eb69a8566e7db2bbf477"),
-            ("walk", "d175394fa2d48f0c9a66af69c61b5ddf958ce721a0934d89ab65d56ac6206fcd"),
+            ("gardens", "784070c74884efab30684067d140590f67c2d5a58606aa84a6252132bae61f91"),
+            ("greenhouse", "543eac9a1e390d57b90a339481bec12ccf433768ce1d3ea6de39ed9f22818e7b"),
+            ("walk", "54bed0d485d95da7a8ba697b3dd8aed1dff898b60a5a823c8bde9548a139cb0f"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()

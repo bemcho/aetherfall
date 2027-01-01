@@ -49,7 +49,7 @@ use crate::{
 /// The SHA-256 of the installed house's `house.json`, which names the city it was made for: a new
 /// city needs a new list. With None every built shelf is a grey box, and nothing is looked for.
 const INSTALLED_LIST: Option<&str> =
-    Some("c9a6e5d9b229ca09b8c34f21f9a6663b9f83feca7ec1b25cbb9aed480e8eda04");
+    Some("c46419baa6190b625f497b929f082183865930778e337629d52f20c617a3d0de");
 
 /// None where no house is drawn.
 pub(in crate::home) fn installed_list_digest() -> Option<&'static str> {

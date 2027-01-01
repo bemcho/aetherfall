@@ -1742,7 +1742,7 @@ fn the_installed_release_is_compressed_r27_in_its_own_folder_with_one_flow_pin()
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "6b51a4545a319470999db6bd06d0c9986359c154353cdccdd59b783d9a67864d"
+        "3773c0b0424bcfa49a9bbc41788662cc3f6a228c4dd5bcca77a0436bdec226af"
     );
     assert_eq!(
         INSTALLED.table_pin, "b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
