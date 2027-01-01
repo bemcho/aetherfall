@@ -109,3 +109,15 @@ ambience made with OpenAI Sound for this game on 29/12/2026. See OpenAI's
 [Service Terms](https://openai.com/policies/service-terms/).
 They play near groups of residents. The
 Ambience volume adjusts these voices independently of Footsteps and Nature.
+
+## Payments and people at work
+
+STAND-INS until the owner has chosen by ear. `data/home/pay_and_work.ron` names the files in
+use. All are cut from Freesound recordings, made mono at 48 kHz and brought to −31 LUFS.
+
+| File | Recording and recordist | Licence |
+|---|---|---|
+| `pay/pay-both-2.ogg` | [Coins](https://freesound.org/people/jankisjes/sounds/187144/), jankisjes, and [an old cash register](https://freesound.org/people/deleted_user_96253/sounds/351304/), deleted_user_96253, joined | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| `work/hammer-1.ogg` | [Hammer in a quarry](https://freesound.org/people/Artiom_Constantinov/sounds/841053/), Artiom_Constantinov | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| `work/chisel-1.ogg` | [Chisel on marble](https://freesound.org/people/nicco33/sounds/486013/), nicco33 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| `work/saw-1.ogg` | [Hand saw](https://freesound.org/people/deleted_user_7146007/sounds/383725/), deleted_user_7146007 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |

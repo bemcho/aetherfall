@@ -1,0 +1,18 @@
+// The sounds of a payment and of people at work. To change one, change its name here: the files
+// lie in assets/audio, and assets/audio/SOURCES.md says where each comes from.
+// Lengths are real metres, times real seconds, hours those of the city's sun.
+(
+    pay: (clip: "pay/pay-both-2.ogg", volume_db: 0),
+    work: (
+        clips: ["work/hammer-1.ogg", "work/chisel-1.ogg", "work/saw-1.ogg"],
+        volume_db: 0,
+        // How many of them are heard at one place at the same time.
+        at_once: 2,
+        // Between two sounds at one place: no less, no more.
+        pause_s: (2, 7),
+        // The workers rest before and after.
+        hours: (7, 19),
+        // Full at an eighth of this distance from the eye, silent beyond it.
+        reach_m: 250,
+    ),
+)

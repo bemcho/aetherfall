@@ -34,7 +34,7 @@ use crate::{AppState, args::Flags, scene::HomeCover};
 
 pub(crate) const NATURE: &str = "nature";
 
-pub(super) use players::Listening;
+pub(super) use players::{Hearer, Listening};
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct HeardView;
