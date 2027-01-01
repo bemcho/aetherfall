@@ -227,6 +227,12 @@ fn prompt_answered_by(event: &HomeEvent) -> Option<Prompt> {
         HomeEvent::TrialChosen { discovery, .. } => Some(Prompt::Trial {
             discovery: discovery.clone(),
         }),
+        HomeEvent::EventAnswered { id, .. } => Some(Prompt::Event { id: id.clone() }),
+        HomeEvent::LeadPicked { project, .. } => Some(Prompt::Leads { project: *project }),
+        HomeEvent::TenderFiled { .. } => Some(Prompt::Tender),
+        HomeEvent::Called => Some(Prompt::Call),
+        HomeEvent::WeighingRecorded { .. } => Some(Prompt::AwaitResult),
+        HomeEvent::MonthClosed => Some(Prompt::Close),
         _ => None,
     }
 }

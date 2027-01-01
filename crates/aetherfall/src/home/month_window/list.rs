@@ -10,6 +10,7 @@ use bevy::{
 use super::{Fit, small_figure};
 use crate::{
     home::{
+        hud_alerts::one_line_px,
         month_words::{Change, DayRow, beginning_words, day_rows},
         text::HomeText,
     },
@@ -125,13 +126,19 @@ pub(super) fn spawn_rows(
         spawn_row(list, row, look.row_px, theme, t);
     }
     if let Some(words) = &look.beginning {
-        list.spawn(widgets::wrapped_label(
-            theme,
-            words,
-            UiTheme::HUD_SMALL_PX,
-            UiFont::Body,
-            UiTheme::SECONDARY_TEXT,
-        ));
+        let below_the_rows = Node {
+            margin: UiRect::top(px(ACTION_GAP_PX / 2.)),
+            flex_shrink: 0.,
+            ..default()
+        };
+        list.spawn((below_the_rows, Pickable::IGNORE))
+            .with_child(widgets::wrapped_label(
+                theme,
+                words,
+                UiTheme::HUD_SMALL_PX,
+                UiFont::Body,
+                UiTheme::SECONDARY_TEXT,
+            ));
     }
 }
 
@@ -144,7 +151,7 @@ fn spawn_row(
 ) {
     let line = Node {
         min_height: px(row_px),
-        align_items: AlignItems::Baseline,
+        align_items: AlignItems::FlexStart,
         column_gap: px(ACTION_GAP_PX),
         flex_shrink: 0.,
         ..default()
@@ -155,7 +162,8 @@ fn spawn_row(
     };
     list.spawn((day, line, Pickable::IGNORE))
         .with_children(|line| {
-            line.spawn((fixed_width(DAYS_WIDTH_PX - ACTION_GAP_PX), Pickable::IGNORE))
+            let days_width = px(DAYS_WIDTH_PX - ACTION_GAP_PX);
+            line.spawn((beside_the_first_line(days_width), Pickable::IGNORE))
                 .with_children(|cell| {
                     let days = row.days(t);
                     cell.spawn((
@@ -174,13 +182,19 @@ fn spawn_row(
                     ));
                     spawn_changes(column, &row.changes, theme);
                 });
-            line.spawn(small_figure(theme, &row.aether, UiTheme::PRIMARY_TEXT));
+            line.spawn((beside_the_first_line(auto()), Pickable::IGNORE))
+                .with_child(small_figure(theme, &row.aether, UiTheme::PRIMARY_TEXT));
         });
 }
 
-fn fixed_width(width_px: f32) -> Node {
+/// As high as the first line of the row's words, whose letters are larger: a figure stands at its
+/// foot. `AlignItems::Baseline` would set it beside the last line: to the layout, the baseline of a
+/// text is its foot.
+fn beside_the_first_line(width: Val) -> Node {
     Node {
-        width: px(width_px),
+        width,
+        height: px(one_line_px(UiTheme::HUD_TEXT_PX)),
+        align_items: AlignItems::FlexEnd,
         flex_shrink: 0.,
         ..default()
     }
