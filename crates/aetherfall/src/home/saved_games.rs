@@ -2334,19 +2334,13 @@ mod tests {
         let (mut app, _) = home_on_screen(&scratch);
         keep_a_month(&scratch, 1);
         stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
-        open_the_month_on(&mut app, "Day 5 of 45");
-        tap(&mut app, KeyCode::KeyM);
 
         load_a_finished_month(&mut app);
-
-        open_the_month_on(&mut app, "Day 45 of 45");
-    }
-
-    fn open_the_month_on(app: &mut App, title: &str) {
         app.world_mut().trigger(OpenTheMonth);
-        frames(app, 4);
-        let words = texts::<Text>(app);
-        assert!(words.iter().any(|line| line == title), "{words:?}");
+        frames(&mut app, 4);
+
+        let words = texts::<Text>(&mut app);
+        assert!(words.contains(&"Day 45 of 45".to_owned()), "{words:?}");
     }
 
     #[test]

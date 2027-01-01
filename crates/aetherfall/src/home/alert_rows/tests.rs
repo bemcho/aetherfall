@@ -364,7 +364,7 @@ fn the_wheel_turns_one_row_wherever_it_is_over_the_bar_and_not_the_city() {
     let (_, count) = said_count(&mut app).expect("the bar says how many more");
     let edge = vec2(frame.min.x + SURFACE_BORDER_PX + 2., frame.center().y);
     let height = camera_distance(&mut app);
-    for at in [notice, count.center(), edge] {
+    for at in [count.center(), edge, notice] {
         wheel_at(&mut app, screen, at, MouseScrollUnit::Line, -1.);
         assert_eq!(seen_notices(&mut app), [1], "down over {at}");
         wheel_at(&mut app, screen, at, MouseScrollUnit::Line, 1.);
