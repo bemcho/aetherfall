@@ -3265,17 +3265,18 @@ R26_KTX2 = R25_KTX2._replace(
     distance_bounds="099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1",
     sums="53e0f991f8056a87a95c13e81db126dbc28c762446308f4af152893fa12059f2")
 # R27 has six more of the square's benches beside narrow ways, and the side stairs' low walls end
-# inside the four lantern pillars.
+# inside the four lantern pillars. One can walk into the two lantern towers and up to their terraces.
 R27_KTX2 = R26_KTX2._replace(
     name="2c4e6706-r27-ktx2",
     pins=MappingProxyType({
         **R26_KTX2.pins,
-        PLACEMENT: "64b2d15bab35ba5f1a053ebc965612c643b5612502b531d8701273b46fce04a8",
+        PLACEMENT: "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea",
     }),
-    register="d3b092c661fa6859ccd948981376bf4d13fb4dabfaebc9e05afe6fe9417f17ef",
-    register_size=170821,
+    register="a5199a6169748e80da9974b88105e4c99140f177c2d38822939240f84480e7be",
+    register_size=170819,
+    table="b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
     distance_bounds="155f2307e042a91c7cfa35c18015f2ab70e742c6992438e123b7e4b424be284d",
-    sums="a6516d7f33c9fc95ba1419785089844c0950f23096b011ddbf65c3585cb2ee1d")
+    sums="0b36197bf9c88d71ebf2e15bf1997612fe34e30038c17d4e5f217eff126d8383")
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R27_KTX2
 COMPRESSED = MappingProxyType(

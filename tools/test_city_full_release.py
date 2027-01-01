@@ -2315,12 +2315,13 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r27.name, "2c4e6706-r27-ktx2")
         self.assertIs(release.COMPRESSED[r27.name], r27)
         self.assertEqual(r27.pins, dict(r26.pins) | {
-            release.PLACEMENT: "64b2d15bab35ba5f1a053ebc965612c643b5612502b531d8701273b46fce04a8",
+            release.PLACEMENT: "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea",
         })
-        own = {"register": "d3b092c661fa6859ccd948981376bf4d13fb4dabfaebc9e05afe6fe9417f17ef",
-               "register_size": 170821,
+        own = {"register": "a5199a6169748e80da9974b88105e4c99140f177c2d38822939240f84480e7be",
+               "register_size": 170819,
+               "table": "b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
                "distance_bounds": "155f2307e042a91c7cfa35c18015f2ab70e742c6992438e123b7e4b424be284d",
-               "sums": "a6516d7f33c9fc95ba1419785089844c0950f23096b011ddbf65c3585cb2ee1d"}
+               "sums": "0b36197bf9c88d71ebf2e15bf1997612fe34e30038c17d4e5f217eff126d8383"}
         for field, pin in own.items():
             with self.subTest(field=field):
                 self.assertEqual(getattr(r27, field), pin)
@@ -6463,11 +6464,11 @@ class InstalledR27Ktx2(SealedCompressedRelease, unittest.TestCase):
     LABEL = "R27"
     ORIGINAL_REFUSAL = "unexpected"  # Its 369 maps are more files than the original has.
 
-    def test_the_gardens_greenhouse_and_walking_ground_match_the_six_benches(self):
+    def test_the_gardens_greenhouse_and_walking_ground_match_the_benches_and_towers(self):
         for folder, expected in (
-            ("gardens", "f66591fc14a9dd7aeb169847891671fce24d4b7461bcd69f6a3e6800750051e0"),
-            ("greenhouse", "3d1c7cb055cdc5de76a23b509fbcbefe896dcfd678ded0c3d07f28116328e982"),
-            ("walk", "e17c5914805968cfc1f46f504dfa96e9246ff02a199fc66bbe10c32cb67c2bc9"),
+            ("gardens", "24fc0dda1e5e5d8e1f5afc900f816907928c82f51953af018bdd44cc77b25a77"),
+            ("greenhouse", "58ef55819cc3c68ae11d94c6c16eccf999d5b64c73a38d7d6e4c60b40e492bef"),
+            ("walk", "c9382dafd903e0969fbb14e63a72207478b8714d9eb3e7d77471565204650a94"),
         ):
             with self.subTest(folder=folder):
                 sums = (self.city.parent / folder / release.SUMS).read_bytes()

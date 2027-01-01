@@ -1720,15 +1720,15 @@ const R24_FOLDER: &str = "release-2c4e6706-r24/city";
 const R24_PLACEMENT_PIN: &str = "3cd2a73670d721d4d12231923270c370d296cf4d727c42db685d9c4432ca5b30";
 const R24_REGISTER_PIN: &str = "1bcf7b9d3f3f05c160990f17606d44a28b660323e8daa5d5dfaff08b560dd5fc";
 
-/// R25 has the opening doors but the low old bars on the side flights. Its table is R26's and
-/// R27's too.
+/// R25 has the opening doors but the low old bars on the side flights. Its table is R26's too.
 const R25_FOLDER: &str = "release-2c4e6706-r25/city";
 const R25_PLACEMENT_PIN: &str = "5f6d2a2e19fe66abaf0f2065787698f59072fa6be76fc835ac8ee274ab5bd1a5";
 const R25_REGISTER_PIN: &str = "0a130e25e71e7e6d2b2a03a2dce4dda26901640b8a103707d5bf34069181a3f6";
 
-/// R26 has the railing one real metre over the steps but none of the six later benches. Its table
-/// is R27's too.
+/// R26 has the railing one real metre over the steps but none of the six later benches, and its
+/// lantern towers are closed.
 const R26_FOLDER: &str = "release-2c4e6706-r26/city";
+const R26_TABLE_PIN: &str = "370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0";
 const R26_PLACEMENT_PIN: &str = "45578b8d1631abca9e6f0928715434b24fc81c441c2242ea489136cdc4fa40db";
 const R26_REGISTER_PIN: &str = "4db11c652b3011e6fded57be1432eee719696af11a98eadccaccd75d92a04c72";
 
@@ -1738,15 +1738,15 @@ fn the_installed_release_is_compressed_r27_in_its_own_folder_with_one_flow_pin()
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "64b2d15bab35ba5f1a053ebc965612c643b5612502b531d8701273b46fce04a8"
+        "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "d3b092c661fa6859ccd948981376bf4d13fb4dabfaebc9e05afe6fe9417f17ef"
+        "a5199a6169748e80da9974b88105e4c99140f177c2d38822939240f84480e7be"
     );
     assert_eq!(
-        INSTALLED.table_pin, "370ab89f4e6a77f80e65ed9bd6b81823dfb557a422c836c0b2685739cc594eb0",
-        "R27 keeps R25's and R26's table, which follows the fitted rooms and their exterior stonework"
+        INSTALLED.table_pin, "b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
+        "R27's table gives the two lantern towers room for their terraces"
     );
     assert_eq!(
         INSTALLED.heights_pin, "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
@@ -1883,6 +1883,7 @@ fn compressed_r27_never_stands_for_the_original_its_png_source_a_retired_release
     assert_ne!(INSTALLED.folder_in_data, R26_FOLDER);
     assert_ne!(INSTALLED.art.placement_pin, R26_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, R26_REGISTER_PIN);
+    assert_ne!(INSTALLED.table_pin, R26_TABLE_PIN);
     assert_ne!(
         INSTALLED.art.placement_pin,
         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"
