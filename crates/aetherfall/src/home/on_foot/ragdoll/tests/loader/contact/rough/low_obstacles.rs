@@ -356,9 +356,10 @@ fn try_all(edges: &[Obstacle], surveyor: Walker) -> Survey {
     survey
 }
 
-/// Where the survey of 01/01/2027 counted a jump though the crossing was accepted: east, height over
-/// the root and south of the feet before the obstacle, where to, and the keys.
-const LED_NOWHERE: [(Vec3, Vec2, Keys); 4] = [
+/// Where somebody stayed in the movement for good on 01/01/2027: east, height over the root and south
+/// of the feet before the obstacle, where to, and the keys. On the walk to the hold at the first four,
+/// before the fitted clip lifted them at the next three, and pulling up from a hang at the last two.
+const FROZE: [(Vec3, Vec2, Keys); 9] = [
     (
         Vec3::new(-307.64, 9.40, 67.62),
         Vec2::Y,
@@ -375,6 +376,23 @@ const LED_NOWHERE: [(Vec3, Vec2, Keys); 4] = [
         Vec2::NEG_Y,
         Keys::SpaceAtARun,
     ),
+    (
+        Vec3::new(77.05, 9.65, 164.50),
+        Vec2::NEG_X,
+        Keys::SpaceWhileWalking,
+    ),
+    (
+        Vec3::new(304.36, 6.30, -2.38),
+        Vec2::NEG_Y,
+        Keys::SpaceWhileWalking,
+    ),
+    (
+        Vec3::new(55.05, 9.53, 158.50),
+        Vec2::X,
+        Keys::SpaceWhileWalking,
+    ),
+    (Vec3::new(-213.64, 9.76, 55.62), Vec2::Y, Keys::Space),
+    (Vec3::new(212.36, 4.62, -78.38), Vec2::Y, Keys::SpaceAtARun),
 ];
 
 /// The survey wrote its places down to the nearest centimetre of the city. Each is tried this far to
@@ -383,11 +401,11 @@ const ROUNDED: [f32; 5] = [0., -0.003, 0.003, -0.006, 0.006];
 
 #[test]
 #[ignore = "opens the installed walking cells and the surveyor"]
-fn the_walk_to_the_hold_freezes_nobody() {
+fn nobody_freezes_again_where_someone_did() {
     let mut city = OnTheStairs::open();
     let rules = city.rules;
     let mut stuck = Vec::new();
-    for (place, heading, keys) in LED_NOWHERE {
+    for (place, heading, keys) in FROZE {
         let mut came_to = BTreeMap::new();
         for (east, south) in ROUNDED.into_iter().flat_map(|x| ROUNDED.map(|z| (x, z))) {
             let place = place + Vec3::new(east, ROOT + 0.5, south);
@@ -434,96 +452,4 @@ fn no_obstacle_below_the_chest_is_hung_from_or_freezes_anybody() {
     assert!(tries > 1_000, "only {tries} tries");
     assert!(stuck.is_empty(), "{} are stuck: {stuck:#?}", stuck.len());
     assert!(hung.is_empty(), "{} hang: {hung:#?}", hung.len());
-}
-
-const TRACED: [(Vec3, Vec2, Keys); 17] = [
-    (Vec3::new(-213.64, 9.76, 55.62), Vec2::Y, Keys::Space),
-    (
-        Vec3::new(77.05, 9.65, 164.50),
-        Vec2::NEG_X,
-        Keys::SpaceWhileWalking,
-    ),
-    (
-        Vec3::new(-167.64, 10.69, -340.38),
-        Vec2::NEG_Y,
-        Keys::SpaceWhileWalking,
-    ),
-    (
-        Vec3::new(-167.64, 10.69, -340.38),
-        Vec2::NEG_Y,
-        Keys::SpaceAtARun,
-    ),
-    (
-        Vec3::new(136.36, 4.93, -70.38),
-        Vec2::NEG_X,
-        Keys::SpaceAtARun,
-    ),
-    (
-        Vec3::new(136.36, 4.94, -72.38),
-        Vec2::NEG_X,
-        Keys::SpaceAtARun,
-    ),
-    (Vec3::new(289.05, 2.14, 166.50), Vec2::NEG_Y, Keys::Space),
-    (
-        Vec3::new(40.36, 10.25, -296.38),
-        Vec2::NEG_X,
-        Keys::SpaceAtARun,
-    ),
-    (
-        Vec3::new(304.36, 6.30, -2.38),
-        Vec2::NEG_Y,
-        Keys::SpaceWhileWalking,
-    ),
-    (Vec3::new(-297.64, 1.10, 217.62), Vec2::Y, Keys::Space),
-    (
-        Vec3::new(-143.64, 7.49, -40.38),
-        Vec2::Y,
-        Keys::SpaceWhileWalking,
-    ),
-    (
-        Vec3::new(266.36, 6.67, -72.38),
-        Vec2::Y,
-        Keys::SpaceWhileWalking,
-    ),
-    (
-        Vec3::new(354.36, 7.99, -186.38),
-        Vec2::NEG_Y,
-        Keys::SpaceAtARun,
-    ),
-    (
-        Vec3::new(55.05, 9.53, 158.50),
-        Vec2::X,
-        Keys::SpaceWhileWalking,
-    ),
-    (Vec3::new(212.36, 4.62, -78.38), Vec2::Y, Keys::SpaceAtARun),
-    (Vec3::new(344.36, 8.46, -208.38), Vec2::X, Keys::Space),
-    (
-        Vec3::new(344.36, 8.46, -208.38),
-        Vec2::X,
-        Keys::SpaceWhileWalking,
-    ),
-];
-
-#[test]
-#[ignore = "trace"]
-fn traced_tries() {
-    let mut city = OnTheStairs::open();
-    let rules = city.rules;
-    for (place, heading, keys) in TRACED {
-        let mut came_to = BTreeMap::new();
-        for (east, south) in ROUNDED.into_iter().flat_map(|x| ROUNDED.map(|z| (x, z))) {
-            let at = place + Vec3::new(east, ROOT + 0.5, south);
-            let feet = city.standing_at(at, heading).feet;
-            let Some(edge) = obstacle_ahead(city.stone_at(feet), feet, heading, &rules) else {
-                continue;
-            };
-            println!("TRY {place} {keys:?} {east} {south}");
-            let Some(tried) = press(&mut city, &edge, keys) else {
-                continue;
-            };
-            *came_to.entry(tried.came_to).or_insert(0) += 1;
-            println!("LOW;{}", row(&edge, keys, &tried));
-        }
-        println!("PLACE {place} {keys:?}: {came_to:?}");
-    }
 }

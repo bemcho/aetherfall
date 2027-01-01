@@ -503,3 +503,52 @@ fn what_hangs_over_the_end_of_the_swing_is_met_at_the_press() {
         assert_eq!(w.posture, Posture::Standing, "{rate} Hz");
     }
 }
+
+/// The press passes over what a walk steps on. So must the pictures, whether the
+/// foot begins on the lower stone or already lies on the edge of the higher one.
+#[test]
+fn uneven_paving_before_a_rail_keeps_nobody_from_the_vault() {
+    for up_m in [0.003, 0.006, 0.009] {
+        for edge_m in [0.1, 0.25, 0.4] {
+            let mut faces = floor(0., -5., edge_m).to_vec();
+            faces.extend(wall(edge_m, 0., up_m));
+            faces.extend(floor(up_m, edge_m, FRONT));
+            faces.extend(floor(0., FRONT, 6.));
+            faces.extend(bar((0., 0.07), (0.95, 1.)));
+            let on = stone(&faces);
+            for rate in RATES {
+                let w = pressed(&on, at(Vec3::ZERO), rate, 4.);
+                assert!(
+                    w.posture == Posture::Standing && w.feet.z < -FRONT - 0.3,
+                    "{up_m} m higher from {edge_m} m on, at {rate} Hz: {w:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Hands that hold can wait for a way. A pull that has begun cannot.
+#[test]
+fn a_hang_is_not_left_for_a_swing_that_is_shut() {
+    let on = stone(&obstacle(2.3, 3., 0.));
+    let shut_past_the_landing = Shut {
+        stone: &on,
+        shuts: |from, to| from.z.min(to.z) < -2.,
+    };
+    let forward = Steering {
+        forward: 1.,
+        ..default()
+    };
+    for rate in RATES {
+        let dt = 1. / f32::from(rate);
+        let mut w = pressed(&on, at(Vec3::Z * -0.44), rate, 1.);
+        assert!(held(&w), "{rate} Hz: {w:?}");
+        for _ in 0..2 * rate {
+            next(&mut w, &shut_past_the_landing, forward, dt);
+            assert!(held(&w), "{rate} Hz: {w:?}");
+        }
+        next(&mut w, &on, forward, dt);
+        finish(&mut w, &on, rate);
+        assert!((w.feet.y - 2.3).abs() < 0.01, "{rate} Hz: {w:?}");
+    }
+}
