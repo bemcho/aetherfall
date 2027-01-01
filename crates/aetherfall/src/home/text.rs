@@ -637,7 +637,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tallis", &[]),
     // The window "The Month".
     ("month.title", &[]),
-    ("month.date", &["date", "days"]),
+    ("month.date", &["d", "days"]),
     ("month.aim", &["n"]),
     ("month.purse", &["n"]),
     ("month.today", &[]),

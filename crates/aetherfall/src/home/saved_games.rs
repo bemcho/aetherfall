@@ -1224,9 +1224,11 @@ mod tests {
             hud_model::{Alert, AlertKind},
             input::PreviousSpeed,
             layout::Place,
+            month_window::OpenTheMonth,
             pick::HomeSelection,
             reach_tick, save_on_disk,
             save_slot::set_aside_path,
+            texts,
             unread_days::fixtures::{
                 FINISHED_DAYS_UNREAD, PAST_DAYS_UNREAD, block_the_copy, with_unread_days,
                 write_unread_days,
@@ -2324,6 +2326,21 @@ mod tests {
 
         assert_eq!(game(&app).sim.state_hash(), finished.state_hash());
         assert_eq!(game(&app).sim.day_book(), &days);
+    }
+
+    #[test]
+    fn the_month_of_a_finished_month_that_is_looked_at_says_its_last_day() {
+        let scratch = Scratch::new("slots-finished-month-title");
+        let (mut app, _) = home_on_screen(&scratch);
+        keep_a_month(&scratch, 1);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+
+        load_a_finished_month(&mut app);
+        app.world_mut().trigger(OpenTheMonth);
+        frames(&mut app, 4);
+
+        let words = texts::<Text>(&mut app);
+        assert!(words.contains(&"Day 45 of 45".to_owned()), "{words:?}");
     }
 
     #[test]

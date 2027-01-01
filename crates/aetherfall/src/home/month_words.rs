@@ -17,7 +17,7 @@ use super::{
     hud_format::{signed, whole_aether},
     hud_model::job_name,
     text::{
-        HomeText, area_name, bench_title, cause_words, choice_words, date_line, discovery_name,
+        HomeText, area_name, bench_title, cause_words, choice_words, discovery_name,
         event_cause_words, event_title, event_words, faction_name, measure_word, play_name,
         result_name_text, unpicked_label, use_object_name,
     },
@@ -62,12 +62,13 @@ impl Change {
     }
 }
 
-/// "Year 340, Month 1, day 27 of 45".
+/// "Day 27 of 45", by the days of the played Month, as the Docket and the list count them. The
+/// clock has the city's own date, whose months are shorter.
 pub(super) fn date_words(sim: &HomeSim, t: &HomeText) -> String {
     let month_days = sim.data().clock.month_days;
     let today = sim.day().min(month_days);
     t.line("month.date")
-        .replace("{date}", &date_line(sim, today))
+        .replace("{d}", &today.to_string())
         .replace("{days}", &month_days.to_string())
 }
 
@@ -585,7 +586,10 @@ mod tests {
         calendar::calendar,
         command::HomeAction,
         events::EventEffect,
-        testkit::{act_accepted, home, open_event, run_quietly_to_tick, start_day1},
+        testkit::{
+            act_accepted, dismiss_start_card, home, month_after, open_event, play_a_month,
+            run_quietly_to_tick, start_day1,
+        },
         time::{dawn_of, dusk_of},
     };
 
@@ -782,9 +786,35 @@ mod tests {
         );
     }
 
+    /// `sim`, not begun yet, once `day` has begun in a Month without research.
+    fn idle_to(mut sim: HomeSim, day: Day) -> HomeSim {
+        dismiss_start_card(&mut sim);
+        run_quietly_to_tick(&mut sim, dawn_of(day) + 1);
+        assert_eq!(sim.day(), day);
+        sim
+    }
+
+    fn a_closed_month() -> HomeSim {
+        let mut sim = home();
+        play_a_month(&mut sim, "PLA-2c", Area::People);
+        sim
+    }
+
+    /// The story's months have 30 days, so day 31 of the first Month and day 16 of the second are
+    /// each the first of a story month.
     #[test]
-    fn the_date_counts_the_days_of_the_month() {
-        let words = date_words(&played_to(3), &text());
-        assert!(words.ends_with("day 3 of 45"), "{words}");
+    fn the_title_counts_the_days_of_the_played_month() {
+        let closed = a_closed_month();
+        for day in [1, 16, 31, 45] {
+            for (name, begins) in [("first", home()), ("second", month_after(&closed))] {
+                let words = date_words(&idle_to(begins, day), &text());
+                assert_eq!(words, format!("Day {day} of 45"), "the {name} Month");
+            }
+        }
+    }
+
+    #[test]
+    fn a_closed_month_stays_on_its_last_day() {
+        assert_eq!(date_words(&a_closed_month(), &text()), "Day 45 of 45");
     }
 }

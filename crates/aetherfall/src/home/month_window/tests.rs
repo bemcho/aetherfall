@@ -143,10 +143,7 @@ fn the_key_opens_it_on_today_and_closes_it() {
     let window = the_one::<MonthWindow>(&mut app);
     let said = words_under(&mut app, window);
     assert!(said.contains(&"The Month".to_owned()), "{said:?}");
-    assert!(
-        said.iter().any(|line| line.ends_with("day 10 of 45")),
-        "{said:?}"
-    );
+    assert!(said.contains(&"Day 10 of 45".to_owned()), "{said:?}");
 
     tap(&mut app, KeyCode::KeyM);
     settle(&mut app);

@@ -3839,28 +3839,10 @@ mod tests {
         app
     }
 
-    // Picking turns WindowEvent into PointerScroll. The Table reads the raw wheel separately.
     fn wheel_at(app: &mut App, point: Vec2, y: f32) {
-        use bevy::{
-            input::{
-                mouse::{MouseScrollUnit, MouseWheel},
-                touch::TouchPhase,
-            },
-            window::WindowEvent,
-        };
-        let window = the_one::<PrimaryWindow>(app);
-        ui_fixtures::point_at(app, window, point);
-        let wheel = MouseWheel {
-            unit: MouseScrollUnit::Pixel,
-            x: 0.,
-            y,
-            window,
-            phase: TouchPhase::Moved,
-        };
-        app.world_mut().write_message(wheel);
-        app.world_mut()
-            .write_message(WindowEvent::MouseWheel(wheel));
-        app.update();
+        let screen = the_one::<PrimaryWindow>(app);
+        let unit = bevy::input::mouse::MouseScrollUnit::Pixel;
+        ui_fixtures::wheel_at(app, screen, point, unit, y);
     }
 
     fn check_card_wheel<C: Component, B: Component>(app: &mut App) {
