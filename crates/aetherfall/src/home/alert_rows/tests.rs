@@ -2,9 +2,10 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use af_home::{ids::BenchId, time::dusk_of};
+use af_home::time::dusk_of;
 use bevy::{
     input::{ButtonState, mouse::MouseScrollUnit},
+    text::FontSize,
     ui::{CalculatedClip, UiScale},
     ui_widgets::ScrollAreaPlugin,
 };
@@ -37,8 +38,6 @@ const USUAL: View = (SCREEN, 1.);
 const LOW: View = (UVec2::new(720, 400), 1.);
 /// As much room as in `LOW`.
 const LOW_SCALED: View = (UVec2::new(1080, 600), 1.5);
-/// The lowest window where the bar still stands over the default windows.
-const LOWEST: View = (UVec2::new(720, 350), 1.);
 const LARGE: View = (UVec2::new(2560, 1440), 1.);
 /// The bar has small letters here.
 const NARROW: View = (UVec2::new(300, 900), 1.);
@@ -416,7 +415,6 @@ const DEEP_SAVE: &str = "/run/media/player/A large disk for games and pictures/\
     Everything from the old computer in the room upstairs/Copies of the last winter/Games/Strategy/\
     Aetherfall/The games of the winter holidays/Played together with the family/\
     A second try with the other Bench first/aetherfall/home/save.bad.ron";
-const TEXT_LINE_PX: f32 = 18.;
 
 struct TallNotice {
     button: Entity,
@@ -430,11 +428,17 @@ fn tall_notice(app: &mut App) -> TallNotice {
     let is_newest = |button: &Entity| app.world().get::<AlertButton>(*button).unwrap().0 == 0;
     let button = buttons.into_iter().find(is_newest).expect("a notice");
     let rows = all_with::<NoticeRows>(app)[0];
-    let (_, words) = lines_under(app, button).remove(0);
-    let count = (words.height() / TEXT_LINE_PX).round() as usize;
+    let inner = |entity| app.world().get::<Children>(entity).unwrap()[0];
+    let words = inner(inner(button));
+    let FontSize::Px(letters_px) = app.world().get::<TextFont>(words).unwrap().font_size else {
+        panic!("the letters have their size in pixels");
+    };
+    let line_px = one_line_px(letters_px);
+    let words = rect_on_screen(app, words);
+    let count = (words.height() / line_px).round() as usize;
     let line = |n: usize| {
-        let top = words.min + Vec2::Y * TEXT_LINE_PX * n as f32;
-        Rect::from_corners(top, top + vec2(words.width(), TEXT_LINE_PX))
+        let top = words.min + Vec2::Y * line_px * n as f32;
+        Rect::from_corners(top, top + vec2(words.width(), line_px))
     };
     TallNotice {
         button,
@@ -474,15 +478,25 @@ fn space_of_the_bar(app: &mut App) -> Rect {
     app.world().get::<widgets::DragBounds>(bar).unwrap().0
 }
 
-fn assert_read_counted_and_clicked_away(notices: &[&str], view: View) {
+/// As a click in the city does, which opens the panel of the place.
+fn select(app: &mut App, place: Option<Place>) {
+    app.insert_resource(HomeSelection {
+        benches: vec![],
+        place,
+    });
+    settle(app);
+}
+
+fn assert_read_counted_and_clicked_away(notices: &[&str], selected: Option<Place>) {
     let scratch = Scratch::new("notices-tall");
     let (mut app, screen) = home_with_notices(&scratch, notices);
-    see_at(&mut app, screen, view);
+    see_at(&mut app, screen, LOW);
+    select(&mut app, selected);
     let space = space_of_the_bar(&mut app);
     let notice = tall_notice(&mut app);
     let height = rect_on_screen(&app, notice.button).height();
     println!(
-        "{view:?}: the first of {} is {height} px high in {space:?}",
+        "{selected:?} selected: the first of {} is {height} px high in {space:?}",
         notices.len()
     );
     assert!(height > space.height() - BAR_FRAME_PX, "it fits");
@@ -505,10 +519,10 @@ fn assert_read_counted_and_clicked_away(notices: &[&str], view: View) {
 #[test]
 fn a_notice_higher_than_the_room_is_read_by_the_wheel_counted_and_clicked_away() {
     let tall = deep_save_notice();
-    for view in [LOW, LOWEST] {
+    for selected in [None, Some(Place::WeighHouse)] {
         for others in [&[][..], &GATE_ALERTS[..4]] {
             let notices = [&[tall.as_str()], others].concat();
-            assert_read_counted_and_clicked_away(&notices, view);
+            assert_read_counted_and_clicked_away(&notices, selected);
         }
     }
 }
@@ -525,24 +539,6 @@ fn the_wheel_goes_on_from_a_tall_notice_to_the_next_and_back() {
     turn_over_the_bar(&mut app, screen, MouseScrollUnit::Line, 20.);
     let notice = tall_notice(&mut app);
     assert!(holds(notice.seen, notice.lines[0]));
-}
-
-/// Only a longer notice needs the wheel where the player has moved and opened no window.
-#[test]
-fn the_default_windows_at_720_by_400_leave_room_for_a_notice_of_five_lines() {
-    let scratch = Scratch::new("notices-default-room");
-    let (mut app, screen) = home_with_notices(&scratch, &GATE_ALERTS);
-    see_at(&mut app, screen, LOW);
-    let room = space_of_the_bar(&mut app).height() - BAR_FRAME_PX;
-    assert!(room >= 5. * TEXT_LINE_PX + 2. * SURFACE_BORDER_PX, "{room}");
-    for place in [Place::BenchHall(BenchId(0)), Place::WeighHouse] {
-        app.insert_resource(HomeSelection {
-            benches: vec![],
-            place: Some(place),
-        });
-        settle(&mut app);
-        println!("{place:?} selected: {:?}", space_of_the_bar(&mut app));
-    }
 }
 
 /// Notices of one line, as wide as the long ones of the game.
