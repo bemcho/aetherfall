@@ -41,10 +41,18 @@ const OVER_A_STOREY_M: f32 = 0.1;
 const WAY_IN: Vec2 = Vec2::new(0., 1.3);
 /// From here to the south its side walls and its lintel are about the player, and no eye has them behind it.
 const WAY_IN_FROM_M: f32 = 0.8;
+/// From here on, a stride before it, the piers beside the door go with it for an eye in the tower.
+const BEFORE_THE_WAY_IN_M: f32 = 0.5;
 /// From this ring up the round wall goes on over the foot door, on the lintel of its passage. This strip has
 /// nothing else under it, and its neighbours reach over the door with their nearer halves.
 const OVER_THE_FOOT_DOOR_RING: u8 = 6;
 const OVER_THE_FOOT_DOOR_STRIP: u8 = 0;
+/// An eye in the tower sees whoever is in the foot door if its way to them leaves the door's wall, which begins
+/// here, this near to the middle and this low: under the nearer strips, or between them under the lintel.
+const DOOR_WALL_FROM_M: f32 = 0.74;
+const DOORWAY_CLEAR_M: [Vec2; 2] = [Vec2::new(0.45, 1.93), Vec2::new(0.22, 2.15)];
+/// Once open, the door's wall closes only when the way is clear by this much more, so it does not flicker.
+const CLEARER_M: f32 = 0.05;
 /// Over which step each lamp hangs, and how high its flame is over that step.
 const LAMP_STEPS: [u8; 3] = [1, 20, 41];
 const FLAME_OVER_STEP_M: f32 = 2.575;
@@ -76,6 +84,8 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    const WITH_THE_FOOT_DOOR: Self = Self { storey: 0, side: 0 };
+
     /// The one with the door, and its neighbours.
     fn is_about_the_foot_door(self) -> bool {
         self.side <= 1 || self.side == PANELS - 1
@@ -276,8 +286,10 @@ impl Sight {
             [0., FACES_THE_EYE]
         };
         let to_the_eye = (self.eye - self.feet).xz().normalize_or_zero();
-        let is_about_the_player =
-            !is_inside(self.feet) || panel.is_about_the_foot_door() && self.is_in_the_way_in();
+        let is_about_the_player = !is_inside(self.feet)
+            || panel.is_about_the_foot_door()
+                && self.is_in_the_way_in()
+                && !self.sees_the_player_in_the_foot_door();
         self.feet.y < STOREY_TOPS_M[storey] + over_m
             && (is_about_the_player
                 || place(f32::from(side) * PANEL_TURN, 1.).dot(to_the_eye) > faces)
@@ -293,9 +305,7 @@ impl Sight {
                     && (self.stands_on_the_terrace()
                         || self.head.y.min(self.eye.y) > FLOOR_M + EYE_ROOM_M)
             }
-            Piece::WayIn | Piece::FootDoor => {
-                !self.is_in_the_way_in() && !self.is_before_the_player(WAY_IN)
-            }
+            Piece::WayIn | Piece::FootDoor => self.has_the_foot_doors_wall(),
             Piece::Step(step) => {
                 let at = place(turn_of(step), STEP_MIDDLE_M);
                 let top_m = f32::from(step) * RISE_M;
@@ -325,15 +335,50 @@ impl Sight {
     }
 
     fn shows_the_wall(&self, strip: u8, ring: u8) -> bool {
-        let is_over_the_foot_door = ring >= OVER_THE_FOOT_DOOR_RING && matches!(strip, 11 | 0 | 1);
-        let stands_at = if strip == OVER_THE_FOOT_DOOR_STRIP {
-            WAY_IN
-        } else {
-            place(f32::from(strip) * STRIP_TURN, WALL_M)
-        };
         self.is_low(f32::from(ring) * RING_M, HEAD_M)
-            && !(is_over_the_foot_door && self.is_in_the_way_in())
-            && !self.is_before_the_player(stands_at)
+            && if self.goes_with_the_foot_door(strip, ring) {
+                self.has_the_foot_doors_wall()
+            } else {
+                !self.is_before_the_player(place(f32::from(strip) * STRIP_TURN, WALL_M))
+            }
+    }
+
+    /// The strip over the foot door always goes with the passage that carries it. Its neighbours reach over the
+    /// door, so they do while the player is in it. To an eye in the tower their piers do too, or one of them
+    /// would stand alone.
+    fn goes_with_the_foot_door(&self, strip: u8, ring: u8) -> bool {
+        let is_beside_the_door = matches!(strip, 1 | 11);
+        let looks_out = self.is_at_the_foot_from(BEFORE_THE_WAY_IN_M) && self.eye.z < self.feet.z;
+        strip == OVER_THE_FOOT_DOOR_STRIP
+            || is_beside_the_door
+                && (looks_out || ring >= OVER_THE_FOOT_DOOR_RING && self.is_in_the_way_in())
+    }
+
+    /// Whether the wall round the foot door is drawn.
+    fn has_the_foot_doors_wall(&self) -> bool {
+        if self.is_in_the_way_in() {
+            !self.opened.has(Panel::WITH_THE_FOOT_DOOR)
+        } else {
+            !self.is_before_the_player(WAY_IN)
+        }
+    }
+
+    /// Whether an eye in the tower sees the player's head through the opening of the foot door's wall.
+    fn sees_the_player_in_the_foot_door(&self) -> bool {
+        let out_m = self.head.z - self.eye.z;
+        if out_m <= 0. {
+            return false;
+        }
+        let share = ((self.head.z - DOOR_WALL_FROM_M) / out_m).clamp(0., 1.);
+        let leaves = self.head.lerp(self.eye, share);
+        let room_m = if self.opened.has(Panel::WITH_THE_FOOT_DOOR) {
+            CLEARER_M
+        } else {
+            0.
+        };
+        DOORWAY_CLEAR_M
+            .iter()
+            .any(|clear| leaves.x.abs() + room_m < clear.x && leaves.y + room_m < clear.y)
     }
 
     fn is_low(&self, low_edge_m: f32, over_feet_m: f32) -> bool {
@@ -367,7 +412,12 @@ impl Sight {
     }
 
     fn is_in_the_way_in(&self) -> bool {
-        self.feet.y < f32::from(OVER_THE_FOOT_DOOR_RING) * RING_M && self.feet.z > WAY_IN_FROM_M
+        self.is_at_the_foot_from(WAY_IN_FROM_M)
+    }
+
+    /// Whether the feet are this far to the south, and lower than the wall over the foot door.
+    fn is_at_the_foot_from(&self, south_m: f32) -> bool {
+        self.feet.y < f32::from(OVER_THE_FOOT_DOOR_RING) * RING_M && self.feet.z > south_m
     }
 
     fn stands_on_the_terrace(&self) -> bool {
