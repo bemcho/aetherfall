@@ -24,13 +24,16 @@ const STRIP_TURN: f32 = 30.;
 const RING_M: f32 = 0.33;
 const WALL_M: f32 = 1.05;
 const STEP_MIDDLE_M: f32 = 0.65;
-/// The outside is made in four quarters on each of two storeys, and the lamp room on them is one. The
+/// The outside is made in eight panels on each of two storeys, and the lamp room on them is one. Their joints
+/// lie in the corners of the eight-sided shaft, so windows and corner pillars stay whole. The
 /// middles of their surfaces lie well on either side of these heights.
+const PANELS: u8 = 8;
+const PANEL_TURN: f32 = 360. / PANELS as f32;
 const STOREYS_MEET_M: f32 = 5.;
 const LAMP_ROOM_FROM_M: f32 = 9.8;
 /// The highest place of each storey.
 const STOREY_TOPS_M: [f32; 2] = [4.43, 9.78];
-/// A quarter opens when its middle comes within 80 degrees of the way to the eye, and closes at 90: no
+/// A panel opens when its middle comes within 80 degrees of the way to the eye, and closes at 90: no
 /// place on the stair has one between the player and the eye from there on. This is the cosine.
 const FACES_THE_EYE: f32 = 0.174;
 /// A storey closes only this far over its top, so it does not flicker there.
@@ -60,15 +63,22 @@ pub(super) enum Side {
 
 /// A part of the outside's wall. Side 0 looks south, and they go on clockwise from above.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Quarter {
+pub(super) struct Panel {
     storey: usize,
     side: u8,
+}
+
+impl Panel {
+    /// The one with the door, and its neighbours.
+    fn is_about_the_foot_door(self) -> bool {
+        self.side <= 1 || self.side == PANELS - 1
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Piece {
     Outside,
-    Quarter(Quarter),
+    Panel(Panel),
     Terrace,
     TerraceDoor(Side),
     FootDoor,
@@ -161,9 +171,9 @@ impl Piece {
             return Self::Outside;
         }
         let turn = (-middle.x).atan2(middle.z).to_degrees().rem_euclid(360.);
-        Self::Quarter(Quarter {
+        Self::Panel(Panel {
             storey: usize::from(middle.y > STOREYS_MEET_M),
-            side: (turn / 90.).round() as u8 % 4,
+            side: (turn / PANEL_TURN).round() as u8 % PANELS,
         })
     }
 
@@ -171,11 +181,7 @@ impl Piece {
     pub(super) fn is_outside(self) -> bool {
         matches!(
             self,
-            Self::Outside
-                | Self::Quarter(_)
-                | Self::Terrace
-                | Self::TerraceDoor(_)
-                | Self::FootDoor
+            Self::Outside | Self::Panel(_) | Self::Terrace | Self::TerraceDoor(_) | Self::FootDoor
         )
     }
 
@@ -214,12 +220,12 @@ impl Look {
     }
 }
 
-/// The quarters of the outside that the eye looks through, by storey and side.
+/// The panels of the outside that the eye looks through, by storey and side.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Opened([[bool; 4]; 2]);
+pub(super) struct Opened([[bool; PANELS as usize]; 2]);
 
 impl Opened {
-    fn has(self, Quarter { storey, side }: Quarter) -> bool {
+    fn has(self, Panel { storey, side }: Panel) -> bool {
         self.0[storey][usize::from(side)]
     }
 }
@@ -244,7 +250,7 @@ impl Sight {
         };
         sight.opened = Opened(array::from_fn(|storey| {
             array::from_fn(|side| {
-                sight.looks_through(Quarter {
+                sight.looks_through(Panel {
                     storey,
                     side: side as u8,
                 })
@@ -253,25 +259,27 @@ impl Sight {
         sight
     }
 
-    /// Whether the eye needs this quarter open. What is open stays so a little longer. The floor under the
+    /// Whether the eye needs this panel open. What is open stays so a little longer. The floor under the
     /// feet stops the eye, so it never looks through a storey below them.
-    fn looks_through(&self, quarter: Quarter) -> bool {
-        let Quarter { storey, side } = quarter;
-        let [over_m, faces] = if self.opened.has(quarter) {
+    fn looks_through(&self, panel: Panel) -> bool {
+        let Panel { storey, side } = panel;
+        let [over_m, faces] = if self.opened.has(panel) {
             [OVER_A_STOREY_M, 0.]
         } else {
             [0., FACES_THE_EYE]
         };
         let to_the_eye = (self.eye - self.feet).xz().normalize_or_zero();
-        let is_about_the_player = !is_inside(self.feet) || side == 0 && self.is_in_the_way_in();
+        let is_about_the_player =
+            !is_inside(self.feet) || panel.is_about_the_foot_door() && self.is_in_the_way_in();
         self.feet.y < STOREY_TOPS_M[storey] + over_m
-            && (is_about_the_player || place(f32::from(side) * 90., 1.).dot(to_the_eye) > faces)
+            && (is_about_the_player
+                || place(f32::from(side) * PANEL_TURN, 1.).dot(to_the_eye) > faces)
     }
 
     pub(super) fn shows(&self, part: &Part) -> bool {
         match part.piece {
             Piece::Outside | Piece::TerraceDoor(_) => false,
-            Piece::Quarter(quarter) => !self.opened.has(quarter),
+            Piece::Panel(panel) => !self.opened.has(panel),
             Piece::Foot => true,
             Piece::Terrace | Piece::Landing => {
                 self.is_low(FLOOR_M - LANDING_THICK_M, FLOOR_OVER_FEET_M)
@@ -386,6 +394,12 @@ pub(super) fn flames() -> [Vec3; 3] {
         let at = place(turn_of(step), FLAME_FROM_AXIS_M);
         Vec3::new(at.x, flame_height_m(step), at.y)
     })
+}
+
+#[cfg(test)]
+pub(super) fn on_the_step(step: u8, from_axis_m: f32) -> Vec3 {
+    let at = place(turn_of(step) + STEP_TURN / 2., from_axis_m);
+    Vec3::new(at.x, f32::from(step) * RISE_M, at.y)
 }
 
 #[cfg(test)]
@@ -522,17 +536,17 @@ pub(super) mod tests {
         assert!(!sight.shows(&part(Piece::Outside)) && !sight.shows(&part(Piece::Terrace)));
     }
 
-    fn quarters() -> impl Iterator<Item = Quarter> {
-        (0..2).flat_map(|storey| (0..4).map(move |side| Quarter { storey, side }))
+    fn panels() -> impl Iterator<Item = Panel> {
+        (0..2).flat_map(|storey| (0..PANELS).map(move |side| Panel { storey, side }))
     }
 
-    /// The storeys' quarters that are drawn, the lower storey first.
+    /// The storeys' panels that are drawn, the lower storey first.
     fn drawn(sight: &Sight) -> [Vec<u8>; 2] {
         [0, 1].map(|storey| {
-            quarters()
-                .filter(|quarter| quarter.storey == storey)
-                .filter(|&quarter| sight.shows(&part(Piece::Quarter(quarter))))
-                .map(|quarter| quarter.side)
+            panels()
+                .filter(|panel| panel.storey == storey)
+                .filter(|&panel| sight.shows(&part(Piece::Panel(panel))))
+                .map(|panel| panel.side)
                 .collect()
         })
     }
@@ -540,13 +554,15 @@ pub(super) mod tests {
     /// Fails if a surface of the city's files is taken for another part of the outside.
     #[test]
     fn a_surface_of_the_outside_is_known_by_its_place() {
-        let quarter = |storey, side| Piece::Quarter(Quarter { storey, side });
+        let panel = |storey, side| Piece::Panel(Panel { storey, side });
         for (turn, from_axis_m, height_m, piece) in [
-            (0., 1.74, 1.82, quarter(0, 0)),
-            (90., 2.08, -0.01, quarter(0, 1)),
-            (182., 1.8, 4.04, quarter(0, 2)),
-            (358., 1.28, 6.68, quarter(1, 0)),
-            (270., 1.4, 7.03, quarter(1, 3)),
+            (0., 1.74, 1.82, panel(0, 0)),
+            (90., 2.08, -0.01, panel(0, 2)),
+            (135., 2.1, 1.9, panel(0, 3)),
+            (182., 1.8, 4.04, panel(0, 4)),
+            (358., 1.28, 6.68, panel(1, 0)),
+            (270., 1.4, 7.03, panel(1, 6)),
+            (316., 1.5, 7.03, panel(1, 7)),
             (270., 0.2, 9.84, Piece::Outside),
             (0., 0., 13., Piece::Outside),
         ] {
@@ -561,15 +577,16 @@ pub(super) mod tests {
         for back in 0..36_u16 {
             let back = f32::from(back) * 10.;
             let sight = on_step(10, STANDING_M, back, -15.);
-            for quarter in quarters() {
-                let aside = (f32::from(quarter.side) * 90. - back + 180.).rem_euclid(360.) - 180.;
-                let is_drawn = sight.shows(&part(Piece::Quarter(quarter)));
-                assert_eq!(is_drawn, aside.abs() >= 80., "{quarter:?}, back {back}");
+            for panel in panels() {
+                let aside =
+                    (f32::from(panel.side) * PANEL_TURN - back + 180.).rem_euclid(360.) - 180.;
+                let is_drawn = sight.shows(&part(Piece::Panel(panel)));
+                assert_eq!(is_drawn, aside.abs() >= 80., "{panel:?}, back {back}");
             }
         }
     }
 
-    /// Fails if the walls flicker while the camera stands where a quarter opens.
+    /// Fails if the walls flicker while the camera stands where a panel opens.
     #[test]
     fn a_camera_that_trembles_changes_the_outside_once_at_most() {
         for back in 0..72_u16 {
@@ -591,8 +608,8 @@ pub(super) mod tests {
 
     #[test]
     fn a_storey_under_the_player_stands_whole() {
-        let all = vec![0, 1, 2, 3];
-        let far = vec![2, 3];
+        let all: Vec<_> = (0..PANELS).collect();
+        let far = vec![3, 4, 5, 6, 7];
         for (step, up, [lower, upper]) in [
             (10, -15., [&far, &far]),
             (30, -15., [&all, &far]),
@@ -612,7 +629,10 @@ pub(super) mod tests {
         for back in 0..24_u16 {
             let feet = Vec3::new(0., 0., 1.6);
             let sight = Sight::from_behind(feet, STANDING_M, f32::from(back) * 15., -15.);
-            assert!(drawn(&sight).iter().all(|sides| !sides.contains(&0)));
+            let about_the_door = [PANELS - 1, 0, 1];
+            for side in drawn(&sight).concat() {
+                assert!(!about_the_door.contains(&side), "side {side}");
+            }
         }
     }
 
@@ -645,9 +665,7 @@ pub(super) mod tests {
     }
 
     fn on_step(step: u8, eyes_m: f32, back: f32, up: f32) -> Sight {
-        let at = place(turn_of(step) + STEP_TURN / 2., STEP_MIDDLE_M);
-        let feet = Vec3::new(at.x, f32::from(step) * RISE_M, at.y);
-        Sight::from_behind(feet, eyes_m, back, up)
+        Sight::from_behind(on_the_step(step, STEP_MIDDLE_M), eyes_m, back, up)
     }
 
     /// Whether this place, given as its turn, distance from the axis and height, is in the stone.

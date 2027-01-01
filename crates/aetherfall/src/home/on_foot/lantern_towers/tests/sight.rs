@@ -166,3 +166,54 @@ fn the_head_is_seen_in_the_foot_door_of_the_real_towers() {
         .collect();
     assert_that_the_head_is_seen(&places, &ups);
 }
+
+/// The steps and the column have their own tests. This is the outer wall with its thick inner side.
+#[test]
+#[ignore = "needs a city with the towers' stairs in AETHERFALL_CITY_DIR"]
+fn the_outer_wall_that_stays_leaves_whoever_climbs_in_sight() {
+    const SHOULDER_M: f32 = 0.24;
+    const SHOULDERS_UNDER_THE_EYES_M: f32 = 0.25;
+    for file in FILES {
+        let path = city()
+            .join("modules/detail")
+            .join(file)
+            .with_extension("glb");
+        let mut walls = real_pieces(&path);
+        walls.retain(|piece| matches!(piece.part.piece, Piece::Panel(_)));
+        let (mut looks, mut covered) = (0, 0);
+        for step in (1..=58_u8).step_by(3) {
+            for from_axis_m in [0.5, 0.65, 0.8] {
+                let feet = pieces::on_the_step(step, from_axis_m);
+                for (back, up) in (0..36_u16).flat_map(|turn| [(turn * 10, -15.), (turn * 10, 15.)])
+                {
+                    let sight = Sight::from_behind(feet, STANDING_M, f32::from(back), up);
+                    let is_covered = |at: Vec3| {
+                        walls.iter().any(|wall| {
+                            sight.shows(&wall.part) && wall.mesh.ball_way(at, sight.eye, 0.002) < 1.
+                        })
+                    };
+                    assert!(
+                        !is_covered(sight.head),
+                        "{file}: the head, step {step}, {from_axis_m} m out, back {back}, {up} up"
+                    );
+                    let across = pieces::place(f32::from(back) + 90., SHOULDER_M);
+                    for side in [-1., 1.] {
+                        let shoulder = sight.head
+                            + Vec3::new(
+                                across.x * side,
+                                -SHOULDERS_UNDER_THE_EYES_M,
+                                across.y * side,
+                            );
+                        looks += 1;
+                        covered += u32::from(is_covered(shoulder));
+                    }
+                }
+            }
+        }
+        println!("{file}: {covered} of {looks} shoulders covered");
+        assert!(
+            covered * 50 <= looks,
+            "{file}: {covered} of {looks} shoulders covered"
+        );
+    }
+}
