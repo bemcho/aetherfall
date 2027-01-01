@@ -676,7 +676,7 @@ mod tests {
         });
         assert_eq!(grey(&mut app), TimeButton::ALL);
         assert!(in_effect(&mut app).is_empty());
-        assert_eq!(going_on(&mut app), [Pause]);
+        assert_eq!(going_on(&mut app), [Play], "a new Month begins at 1x");
         let before = speed(&app);
         click(&mut app, screen, Double);
         click(&mut app, screen, Play);
