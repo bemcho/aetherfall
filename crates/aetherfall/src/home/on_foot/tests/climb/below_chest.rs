@@ -419,13 +419,13 @@ fn a_shut_way_keeps_nobody_in_the_movement_for_good() {
     let shut = Shut(&on);
     for rate in RATES {
         let dt = 1. / f32::from(rate);
-        let moments = (0_u16..)
+        let moments: Vec<_> = (0_u16..)
             .map(|tenths| f32::from(tenths) * 0.1)
             .map(|seconds| (seconds, pressed(&on, at(Vec3::ZERO), rate, seconds)))
-            .take_while(|(_, w)| matches!(w.posture, Posture::Climbing(_)));
-        let mut tried = 0;
+            .take_while(|(_, w)| matches!(w.posture, Posture::Climbing(_)))
+            .collect();
+        assert!(moments.len() > 10, "only {} at {rate} Hz", moments.len());
         for (seconds, mut w) in moments {
-            tried += 1;
             let mut waited_s = 0.;
             while w.posture != Posture::Standing {
                 next(&mut w, &shut, default(), dt);
@@ -438,7 +438,6 @@ fn a_shut_way_keeps_nobody_in_the_movement_for_good() {
             }
             assert!(on.is_clear(w.feet, WalkRules::in_metres().body()), "{w:?}");
         }
-        assert!(tried > 10, "only {tried} moments at {rate} Hz");
     }
 }
 

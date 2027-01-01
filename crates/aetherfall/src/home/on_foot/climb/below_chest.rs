@@ -129,7 +129,7 @@ impl Climb {
         Some(if is_high {
             self
         } else {
-            self.without_a_hang(PullsFrom::TheJump, CATCH_S)
+            self.without_a_hang(PullsFrom::Jump, CATCH_S)
         })
     }
 
@@ -173,7 +173,7 @@ impl Climb {
             grip.start_from(way.from);
         }
         let walk_s = rules.scale.real(way.from.distance(start)) / rules.walk_m_s;
-        self.without_a_hang(PullsFrom::TheGround(way), walk_s.max(REACH_S))
+        self.without_a_hang(PullsFrom::Ground(way), walk_s.max(REACH_S))
     }
 
     /// The boots walk to where the hands take hold.
@@ -181,15 +181,15 @@ impl Climb {
         self.elapsed_s < self.approach_s
             && self
                 .grip
-                .is_some_and(|grip| matches!(grip.pulls_from, PullsFrom::TheGround(_)))
+                .is_some_and(|grip| matches!(grip.pulls_from, PullsFrom::Ground(_)))
     }
 
     /// The feet of this picture on that walk.
     pub(super) fn walk_on(&mut self, solid: &impl Footing, rules: &WalkRules) -> Option<Vec3> {
         let share = self.elapsed_s / self.approach_s;
         match &mut self.grip.as_mut()?.pulls_from {
-            PullsFrom::TheGround(way) => way.walked(share, solid.climbing_stone()?, rules),
-            PullsFrom::TheHang | PullsFrom::TheJump => None,
+            PullsFrom::Ground(way) => way.walked(share, solid.climbing_stone()?, rules),
+            PullsFrom::Hang | PullsFrom::Jump => None,
         }
     }
 
@@ -199,7 +199,7 @@ impl Climb {
     pub(super) fn ends_without_a_hang(&self, feet: Vec3, rules: &WalkRules) -> Option<Posture> {
         let hung = self
             .grip
-            .is_none_or(|grip| grip.pulls_from == PullsFrom::TheHang);
+            .is_none_or(|grip| grip.pulls_from == PullsFrom::Hang);
         if hung {
             return None;
         }

@@ -7,7 +7,7 @@ use gt_collision::{BodySize, RollDirection, RollRules, StepLimits, Support};
 use serde::Deserialize;
 
 use super::{
-    climb::{Climb, ClimbRules, Progress},
+    climb::{Climb, ClimbRules},
     crawl::{Lying, Slope, Surface, room_to_lie},
     jump::{Jump, JumpRules},
     roll::{MELT_S, Roll, RollKeys, RollNumbers},
@@ -596,16 +596,15 @@ impl Walker {
         if seconds == 0. {
             return Vec2::ZERO;
         }
-        let feet = match climb.advance(self.feet, solid, rules, seconds) {
-            Progress::On(feet) => feet,
+        let progress = climb.advance(self.feet, solid, rules, seconds);
+        let feet = progress.feet;
+        if let Some(posture) = progress.gives_up_for {
             // The place was checked against the people and stone of this very picture.
-            Progress::Ends { at, posture } => {
-                self.feet = at;
-                self.posture = posture;
-                self.velocity_m_s = Vec2::ZERO;
-                return Vec2::ZERO;
-            }
-        };
+            self.feet = feet;
+            self.posture = posture;
+            self.velocity_m_s = Vec2::ZERO;
+            return Vec2::ZERO;
+        }
         let delta = feet - self.feet;
         self.feet = feet;
         self.walked_m += rules.scale.real(delta.xz().length());

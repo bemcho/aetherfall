@@ -53,11 +53,11 @@ impl Default for ArmReach {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum PullsFrom {
     /// Hanging, until W or a tap asks for it.
-    TheHang,
+    Hang,
     /// On foot before the lip, and the boots walk there.
-    TheGround(WayToTheHold),
+    Ground(WayToTheHold),
     /// In the jump that met the lip.
-    TheJump,
+    Jump,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -660,7 +660,7 @@ impl Climb {
                 caught: w.feet,
                 crouch_m,
                 back_first,
-                pulls_from: PullsFrom::TheHang,
+                pulls_from: PullsFrom::Hang,
                 age: 0.,
                 pulling: false,
                 wait_for_w: w.balance.forward_held,

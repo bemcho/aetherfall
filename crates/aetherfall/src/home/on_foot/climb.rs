@@ -103,11 +103,20 @@ pub(super) struct Climb {
 }
 
 /// What a picture of a climb comes to.
-pub(super) enum Progress {
-    /// The feet are there now, or wait there.
-    On(Vec3),
-    /// Nobody climbs any more.
-    Ends { at: Vec3, posture: Posture },
+pub(super) struct Progress {
+    /// Where the feet are now, or wait.
+    pub(super) feet: Vec3,
+    /// What the climb is given up for.
+    pub(super) gives_up_for: Option<Posture>,
+}
+
+impl Progress {
+    fn on(feet: Vec3) -> Self {
+        Self {
+            feet,
+            gives_up_for: None,
+        }
+    }
 }
 
 impl Climb {
@@ -542,11 +551,11 @@ impl Climb {
     ) -> Progress {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if self.hanging() {
-            return Progress::On(self.hold(feet, solid, rules, seconds));
+            return Progress::on(self.hold(feet, solid, rules, seconds));
         }
         if let Some(s) = &mut self.landed_s {
             *s += seconds;
-            return Progress::On(feet);
+            return Progress::on(feet);
         }
         let mut next = *self;
         let clear = self.remaining_clear(feet, solid, rules);
@@ -557,23 +566,24 @@ impl Climb {
                 next.waiting_s = 0.;
             }
             *self = next;
-            return Progress::On(here);
+            return Progress::on(here);
         }
         if self.can_return(feet, solid, rules) {
-            return Progress::Ends {
-                at: self.from,
-                posture: Posture::Standing,
+            return Progress {
+                feet: self.from,
+                gives_up_for: Some(Posture::Standing),
             };
         }
         // People and gates get a while to clear the way. Stone never does.
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        if (clear || self.waiting_s >= rules.climb.crowd_wait_s)
-            && let Some(posture) = self.ends_without_a_hang(feet, rules)
-        {
-            return Progress::Ends { at: feet, posture };
+        if clear || self.waiting_s >= rules.climb.crowd_wait_s {
+            let gives_up_for = self.ends_without_a_hang(feet, rules);
+            if gives_up_for.is_some() {
+                return Progress { feet, gives_up_for };
+            }
         }
         self.waiting_s = (self.waiting_s + seconds).min(rules.climb.crowd_wait_s);
-        Progress::On(feet)
+        Progress::on(feet)
     }
 
     /// Carry the time left at the crest into a real fall. Only the contact
