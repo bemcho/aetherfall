@@ -56,10 +56,11 @@ use super::{
     city_ready,
     cover_map::CoverMap,
     driver::{HomeGame, HomeLook},
-    hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
+    hud::{ClockButtonRow, HomeHud, HomeNotice, NoticeRow, show_in_notice},
     month_window::MonthInView,
     time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds, add_buttons_beside_the_date},
     tooltips::key_cap,
+    ui_toggle::StaysUnderF1,
 };
 use crate::{
     Action, AppState,
@@ -311,6 +312,7 @@ pub(super) fn add(app: &mut App) {
                 step.in_set(Step).run_if(walking),
                 forget_where_boxes_stood.in_set(Step).after(step),
                 pose.in_set(Pose).run_if(walking),
+                keep_the_words_of_the_mark_in_sight.in_set(Pose),
                 name_the_keys.in_set(Pose).run_if(update_guide),
             ),
         )
@@ -648,6 +650,7 @@ fn start_mark() -> impl Bundle {
     (
         HomeScene,
         StartMark,
+        StaysUnderF1,
         Visibility::Hidden,
         Pickable::IGNORE,
         GlobalZIndex(10),
@@ -665,6 +668,21 @@ fn start_mark() -> impl Bundle {
 
 #[derive(Component)]
 struct StartMark;
+
+/// Without its words the player could not tell an armed start from none, and G would cancel it.
+fn keep_the_words_of_the_mark_in_sight(
+    mut commands: Commands,
+    marks: Query<(), With<StartMark>>,
+    rows: Query<(Entity, Has<StaysUnderF1>), With<NoticeRow>>,
+) {
+    for (row, stays) in &rows {
+        match (marks.is_empty(), stays) {
+            (false, false) => commands.entity(row).insert(StaysUnderF1),
+            (true, true) => commands.entity(row).remove::<StaysUnderF1>(),
+            _ => continue,
+        };
+    }
+}
 
 fn point(
     mut commands: Commands,
