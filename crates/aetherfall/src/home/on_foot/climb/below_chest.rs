@@ -2,20 +2,32 @@
 //! clip of the ordinary climb has no hold, the hands take the lip from where
 //! the walker stands, or from the jump, and the same pull carries the body on
 //! without a hang in between.
-use super::super::walker::{Walker, direction_of};
+use super::super::walker::{TURN_RATE, Walker, direction_of, turn_between, yaw_of};
 use super::{
-    grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S},
+    grip::{CATCH_S, PullsFrom, REACH_S, SHORTEST_PULL_S, ways_around},
     holds::nearest_face,
     *,
 };
 use gt_collision::Stepped;
 
-/// A lip beside the walker is not what they jump at: about 60 degrees.
+/// A lip farther aside than this from the wanted way, about 60 degrees, is not what the player
+/// wants to cross.
 const TOWARDS_IT: f32 = 0.5;
 
-fn is_before(facing: Vec2, forward: Vec3) -> bool {
-    let dot = forward.xz().dot(facing);
-    require(dot >= TOWARDS_IT, || Refusal::NotFacingIt { dot })
+/// Whether the player wants to cross the face across `forward`. Who pushed against a rail has
+/// turned along it, so the facing says nothing: somebody who stands wants any face in reach.
+fn is_wanted(wanted_way: Option<Vec2>, forward: Vec3) -> bool {
+    wanted_way.is_none_or(|way| {
+        let dot = forward.xz().dot(way);
+        require(dot >= TOWARDS_IT, || Refusal::NotTowardsIt { dot })
+    })
+}
+
+/// Whether the walker faces what lies across `forward`, or a held key leads to it.
+fn is_named(w: &Walker, forward: Vec3) -> bool {
+    [direction_of(w.facing), w.balance.heading]
+        .into_iter()
+        .any(|way| forward.xz().dot(way) >= TOWARDS_IT)
 }
 
 /// How high the chest is of somebody who stands on `ground`.
@@ -41,11 +53,13 @@ fn walk(stone: &Stone, feet: Vec3, to: Vec3, rules: &WalkRules) -> Stepped {
 
 /// The walk to the hold, in strides of one length from one place. The stone can
 /// refuse a stride of 2 cm up a bank and take one of 15 cm. So the press and every
-/// later picture ask for the same strides, however long the pictures last.
+/// later picture ask for the same strides, however long the pictures last. It goes at
+/// the walk's pace: who stands close against the stone is out of it before they turn far.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct WayToTheHold {
     from: Vec3,
     to: Vec3,
+    seconds: f32,
     strides: u16,
     made: u16,
     /// Where the strides made so far have led.
@@ -55,10 +69,12 @@ pub(super) struct WayToTheHold {
 impl WayToTheHold {
     fn new(from: Vec3, to: Vec3, rules: &WalkRules) -> Self {
         let stride = rules.body().radius_m * 0.5;
+        let level = from.xz().distance(to.xz());
         Self {
             from,
             to,
-            strides: (from.xz().distance(to.xz()) / stride).ceil().max(1.) as u16,
+            seconds: rules.scale.real(level) / rules.walk_m_s,
+            strides: (level / stride).ceil().max(1.) as u16,
             made: 0,
             feet: from,
         }
@@ -123,29 +139,63 @@ impl Climb {
             return None;
         }
         let way = WayToTheHold::new(w.feet, over.start, rules);
-        let over = over.walked_from(way, way.end(stone, rules)?, rules);
-        over.can_go_over(solid, rules).then_some(over)
+        let turn = turn_between(w.facing, yaw_of(over.forward.xz()));
+        let turns_s = turn.abs() / TURN_RATE;
+        let over = over.walked_from(way, way.end(stone, rules)?, turns_s);
+        over.can_go_over(w, solid, rules).then_some(over)
     }
 
-    /// What a jump may do with the lip it met. A high one is held. A low one
-    /// before the walker is gone over at once, and one beside them is let be.
-    pub(super) fn held_or_gone_over(self, facing: Vec2, rules: &WalkRules) -> Option<Self> {
+    /// Over the low obstacle in arm's reach that is nearest to the facing, for somebody who stands
+    /// and holds no direction key. A nearer one from the chest up is left to the jump.
+    pub(in super::super) fn straight_over_beside(
+        w: &Walker,
+        solid: &impl Footing,
+        rules: &WalkRules,
+    ) -> Option<Self> {
+        let stone = solid.climbing_stone()?;
+        let at_the_peak = Walker {
+            feet: w.feet + Vec3::Y * rules.scale.metres(rules.jump.height_m),
+            ..*w
+        };
+        for ahead in ways_around(w.facing) {
+            let Some(forward) = Self::face_ahead(w, stone, ahead.extend(0.).xzy(), rules) else {
+                continue;
+            };
+            let over = Self::straight_over(w, forward.xz(), solid, rules);
+            let chest = chest_y(w.feet, rules);
+            if over.is_some()
+                || Self::a_hand_holds_above(chest, &at_the_peak, stone, forward, rules)
+            {
+                return over;
+            }
+        }
+        None
+    }
+
+    /// What a jump may do with the lip it met. A high one is held. A low one is
+    /// gone over at once where the player wants to cross it, and else let be.
+    pub(super) fn held_or_gone_over(
+        self,
+        wanted_way: Option<Vec2>,
+        rules: &WalkRules,
+    ) -> Option<Self> {
         if self.held_lip()?.y >= chest_y(self.from, rules) {
             return Some(self);
         }
-        is_before(facing, self.forward).then(|| self.without_a_hang(PullsFrom::Jump, CATCH_S))
+        is_wanted(wanted_way, self.forward).then(|| self.without_a_hang(PullsFrom::Jump, CATCH_S))
     }
 
     /// Whether the hands of a jump from `ground` look for a lip on the face across
-    /// `forward`. Beside the walker only where one of them can hold from the chest up.
+    /// `forward`. Beside the wanted way only where one of them can hold from the chest up.
     pub(super) fn is_for_the_jump(
         w: &Walker,
+        wanted_way: Option<Vec2>,
         ground: Vec3,
         stone: &Stone,
         forward: Vec3,
         rules: &WalkRules,
     ) -> bool {
-        is_before(direction_of(w.facing), forward)
+        is_wanted(wanted_way, forward)
             || Self::a_hand_holds_above(chest_y(ground, rules), w, stone, forward, rules)
     }
 
@@ -153,13 +203,25 @@ impl Climb {
     /// way. The pictures ask for the swing from ever higher up: slanted from the
     /// ground at first and level at last. What shuts it after that ends the
     /// climb, see `falls_without_a_hang`.
-    pub(super) fn can_go_over(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
+    pub(super) fn can_go_over(&self, w: &Walker, solid: &impl Footing, rules: &WalkRules) -> bool {
         let Some(grip) = self.grip else {
             return false;
         };
-        self.can_pull(solid, rules)
-            && (self.hanging()
-                || self.swings_past_the_landing(grip.begins(), solid, rules, ClimbCheck::Launch))
+        if self.hanging() {
+            return self.can_pull(solid, rules);
+        }
+        self.may_fall_behind_it(w, rules)
+            && self.can_pull(solid, rules)
+            && self.swings_past_the_landing(grip.begins(), solid, rules, ClimbCheck::Launch)
+    }
+
+    /// A far fall is for the edge that the player faces or names. Nobody is thrown down one beside.
+    fn may_fall_behind_it(&self, w: &Walker, rules: &WalkRules) -> bool {
+        require(!self.falls_far(rules) || is_named(w, self.forward), || {
+            Refusal::FarFallAside {
+                drop_m: rules.scale.real(self.from.y - self.landing.y),
+            }
+        })
     }
 
     /// Hands that hold can wait, a pull that has begun cannot. So it only begins
@@ -187,19 +249,19 @@ impl Climb {
         )
     }
 
-    fn walked_from(mut self, way: WayToTheHold, start: Vec3, rules: &WalkRules) -> Self {
+    /// The hands reach out once the walker has turned to the obstacle, or they would reach past it.
+    fn walked_from(mut self, way: WayToTheHold, start: Vec3, turns_s: f32) -> Self {
         self.from = way.from;
         self.start = start;
         self.takeoff = start;
         if let Some(grip) = &mut self.grip {
             grip.start_from(way.from);
         }
-        let walk_s = rules.scale.real(way.from.distance(start)) / rules.walk_m_s;
-        self.without_a_hang(PullsFrom::Ground(way), walk_s.max(REACH_S))
+        self.without_a_hang(PullsFrom::Ground(way), way.seconds.max(turns_s + REACH_S))
     }
 
     /// The boots walk to where the hands take hold.
-    pub(super) fn walks_to_the_hold(&self) -> bool {
+    pub(in super::super) fn walks_to_the_hold(&self) -> bool {
         self.elapsed_s < self.approach_s
             && self
                 .grip
@@ -208,9 +270,12 @@ impl Climb {
 
     /// The feet of this picture on that walk.
     pub(super) fn walk_on(&mut self, solid: &impl Footing, rules: &WalkRules) -> Option<Vec3> {
-        let share = self.elapsed_s / self.approach_s;
+        let elapsed_s = self.elapsed_s;
         match &mut self.grip.as_mut()?.pulls_from {
-            PullsFrom::Ground(way) => way.walked(share, solid.climbing_stone()?, rules),
+            PullsFrom::Ground(way) => {
+                let share = (elapsed_s / way.seconds).min(1.);
+                way.walked(share, solid.climbing_stone()?, rules)
+            }
             PullsFrom::Hang | PullsFrom::Jump => None,
         }
     }

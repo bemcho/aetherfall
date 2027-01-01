@@ -6,7 +6,7 @@ use std::f32::consts::{FRAC_PI_4, PI, TAU};
 use serde::Deserialize;
 
 use super::{
-    Activity, Point, Pose, Role, Side, Trip, Walker,
+    Point, Pose, Role, Side, Trip, Walker,
     steps::{Gait, smooth},
     track::{left_angle, turned},
 };
@@ -48,9 +48,8 @@ pub struct BenchRules {
     pub forward: f32,
     /// How many pieces a visit has.
     pub pieces: [u16; 2],
-    /// Whoever finds no free way when the visit is over sits on for one more piece after the other,
-    /// up to so many in all. Then they get up and stand before the bench until a way is free.
-    pub most_pieces: u16,
+    /// Whoever has stood at one stop for so long and finds no free way goes to a bench to wait on.
+    pub stands_waiting_s: f32,
     /// The thousandths of the pieces in which nobody of two speaks.
     pub silent_pm: u16,
 }
@@ -66,7 +65,8 @@ impl BenchRules {
         let [fewest, most] = self.pieces;
         lengths_m
             .into_iter()
-            .all(|length_m| length_m.is_finite() && length_m > 0.0)
+            .chain([self.stands_waiting_s])
+            .all(|more_than_none| more_than_none.is_finite() && more_than_none > 0.0)
             && self.forward.is_finite()
             && self.forward >= 0.0
             && self.stands_m <= self.arrives_m
@@ -74,7 +74,6 @@ impl BenchRules {
             && self.silent_pm <= 1_000
             && 0 < fewest
             && fewest <= most
-            && most <= self.most_pieces
     }
 }
 
@@ -202,11 +201,6 @@ pub(super) fn visit_s(pieces: f32) -> f32 {
     SIT_DOWN_S + pieces * PIECE_S
 }
 
-/// How many pieces a visit has that ends `for_s` after all have turned round.
-pub(super) fn pieces_in(for_s: f32) -> u16 {
-    ((for_s - SIT_DOWN_S) / PIECE_S).round() as u16
-}
-
 /// The number of the piece a visit is in, `for_s` after all have turned round, and how much of the
 /// piece has passed. None while they still sit down.
 pub(super) fn piece_at(for_s: f32) -> Option<(u64, f32)> {
@@ -216,28 +210,14 @@ pub(super) fn piece_at(for_s: f32) -> Option<(u64, f32)> {
 
 /// The pose at `place` of somebody who has turned round there, for the rest of `trip`.
 pub(super) fn pose(place: &BenchPlace, trip: &Trip, at_s: f32) -> Pose {
-    let sits = trip.activity == Activity::Sit;
-    let (starts_s, gait) = if sits {
-        (trip.closed_s, seated(at_s - trip.closed_s))
-    } else if at_s < trip.stands_from_s {
-        let starts_s = trip.stands_from_s - GET_UP_S;
-        let done = ((at_s - starts_s) / GET_UP_S).max(0.0);
-        (starts_s, Gait::GetsUp { done })
-    } else {
-        let stands = Gait::Stands {
-            for_s: at_s - trip.stands_from_s,
-            left_s: trip.ends_s - at_s,
-        };
-        (trip.stands_from_s, stands)
-    };
     Pose {
         at: place.stands,
         facing: place.looks,
         activity: trip.activity,
         speed_m_s: 0.0,
-        starts_s,
+        starts_s: trip.closed_s,
         ends_s: trip.ends_s,
-        gait,
+        gait: seated(at_s - trip.closed_s),
     }
 }
 
@@ -442,8 +422,6 @@ mod tests {
         assert_eq!(piece_at(SIT_DOWN_S), Some((0, 0.0)));
         let (piece, done) = piece_at(SIT_DOWN_S + 2.5 * PIECE_S).unwrap();
         assert!(piece == 2 && (done - 0.5).abs() < 1e-5, "{piece} {done}");
-        for pieces in 1..=40 {
-            assert_eq!(pieces_in(visit_s(f32::from(pieces))), pieces);
-        }
+        assert_eq!(visit_s(2.0), SIT_DOWN_S + 2.0 * PIECE_S);
     }
 }

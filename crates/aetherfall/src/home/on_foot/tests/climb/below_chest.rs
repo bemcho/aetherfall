@@ -5,6 +5,7 @@ use super::{
     super::super::{
         climb::take_refusals,
         stone::{ClimbCheck, Footing},
+        walker::{TURN_RATE, turn_between, yaw_of},
     },
     grab::{held, next},
     shapes::{bar, climbing_bar, extruded, level, upright},
@@ -52,6 +53,11 @@ struct Press {
 }
 
 fn press_space(on: &Stone, start: Walker, rate: u16) -> Press {
+    press_space_with(on, start, default(), rate)
+}
+
+/// The same with these keys too in the picture of the press.
+fn press_space_with(on: &Stone, start: Walker, held_too: Steering, rate: u16) -> Press {
     let dt = 1. / f32::from(rate);
     let mut press = Press {
         hung: false,
@@ -59,9 +65,13 @@ fn press_space(on: &Stone, start: Walker, rate: u16) -> Press {
         walker: start,
     };
     for frame in 0..5 * rate {
-        let keys = Steering {
-            jumps: frame == 0,
-            ..default()
+        let keys = if frame == 0 {
+            Steering {
+                jumps: true,
+                ..held_too
+            }
+        } else {
+            default()
         };
         next(&mut press.walker, on, keys, dt);
         let w = press.walker;
@@ -330,16 +340,326 @@ fn a_running_jump_into_a_low_rail_goes_on_over_it() {
     }
 }
 
-/// A jump up beside a low rail stays a jump. Nobody is pulled over sideways.
+/// Keys that lead `degrees` to the right of straight at the rail.
+fn keys_towards(degrees: f32) -> Steering {
+    let (right, forward) = degrees.to_radians().sin_cos();
+    Steering {
+        forward,
+        right,
+        ..default()
+    }
+}
+
+fn is_over(w: &Walker) -> bool {
+    w.posture == Posture::Standing && w.feet.z < -FRONT - 0.3
+}
+
+/// Who stands beside it wants to cross it, whichever way the walk before has turned them.
 #[test]
-fn a_jump_beside_a_low_rail_stays_a_jump() {
-    let on = stone(&obstacle(1.1, THICK_M, 0.));
+fn who_walked_into_a_low_obstacle_and_let_go_gets_over_it_with_space() {
+    let mut failures = Vec::new();
+    for low in low_obstacles() {
+        for rate in RATES {
+            for slant in [10., 25., 45., 65., 80.].into_iter().flat_map(|s| [s, -s]) {
+                let mut w = at(rests_before(&low, 0.42));
+                for frame in 0..rate {
+                    let walks_in = frame < rate / 2;
+                    let keys = if walks_in {
+                        keys_towards(slant)
+                    } else {
+                        default()
+                    };
+                    next(&mut w, &low.stone, keys, 1. / f32::from(rate));
+                }
+                assert_eq!(w.velocity_m_s, Vec2::ZERO, "{}: {w:?}", low.name);
+                take_refusals();
+                let Press {
+                    hung,
+                    jumped,
+                    walker,
+                } = press_space(&low.stone, w, rate);
+                if hung || jumped || !is_over(&walker) {
+                    failures.push(format!(
+                        "{}, {slant} degrees at {rate} Hz: hung {hung} jumped {jumped}, {:?} {:?}: {:?}",
+                        low.name,
+                        walker.feet,
+                        walker.posture,
+                        take_refusals()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}: {failures:#?}", failures.len());
+}
+
+#[test]
+fn who_goes_over_what_is_beside_them_turns_to_it_little_by_little() {
+    let on = stone(&obstacle(1., THICK_M, 0.));
+    for rate in RATES {
+        let dt = 1. / f32::from(rate);
+        let mut w = at(Vec3::Z * -0.44);
+        w.facing = yaw_of(Vec2::X);
+        for frame in 0..rate {
+            let before = w.facing;
+            let keys = Steering {
+                jumps: frame == 0,
+                ..default()
+            };
+            next(&mut w, &on, keys, dt);
+            let turned = turn_between(before, w.facing).abs();
+            assert!(turned <= TURN_RATE * dt + 0.001, "{turned} at {rate} Hz");
+        }
+        let left = turn_between(w.facing, yaw_of(Vec2::NEG_Y));
+        assert!(left.abs() < 0.001, "{left} at {rate} Hz");
+    }
+}
+
+/// A wall from the chest up in front is still held, whatever low rail is beside.
+#[test]
+fn a_high_lip_ahead_comes_before_a_low_one_beside() {
+    const SIDE: f32 = 0.4;
+    let mut faces = obstacle(1., THICK_M, 0.);
+    faces.extend(upright((SIDE, 4.), (SIDE, -FRONT), 0., 2.));
+    faces.extend(level(2., (SIDE, 4.), (4., -FRONT)));
+    let on = stone(&faces);
     for rate in RATES {
         let mut start = at(Vec3::Z * -0.44);
-        start.facing = std::f32::consts::FRAC_PI_2;
+        start.facing = yaw_of(Vec2::X);
         let press = press_space(&on, start, rate);
-        assert!(!press.hung && press.jumped, "{:?}", press.walker);
-        assert!(press.walker.feet.distance(start.feet) < 0.05);
+        assert!(press.hung, "{rate} Hz: {:?}", press.walker);
+    }
+}
+
+/// Farther down than `deepest_fall_m`, and not so far under the top that the body rolls.
+const FAR_DOWN_M: f32 = 3.5;
+/// As far down as from the first landing of the west side stairs.
+const NOT_FAR_DOWN_M: f32 = 2.7;
+
+/// A low wall across +x, this far from the middle, with stone over its top: nobody gets over it.
+fn walled_up_edge_across_the_way() -> Vec<Face> {
+    const AT: f32 = 0.42;
+    const CAP_M: f32 = 0.08;
+    let across = |x: f32| ((x, 4.), (x, -FRONT));
+    let [(near, near_end), (far, far_end)] = [across(AT), across(AT + CAP_M)];
+    [
+        upright(near, near_end, 0., 1.),
+        level(1., (AT, AT + CAP_M), (4., -FRONT)),
+        upright(far, far_end, 1., 6.),
+    ]
+    .concat()
+}
+
+/// Beside a low wall with the floor `down_m` lower behind it, without and with a refused edge ahead.
+fn walls_beside_with_a_floor(down_m: f32) -> [(&'static str, Stone); 2] {
+    let open = obstacle(1., THICK_M, down_m);
+    let refused_ahead = [open.clone(), walled_up_edge_across_the_way()].concat();
+    [
+        ("nothing ahead", stone(&open)),
+        ("a refused edge ahead", stone(&refused_ahead)),
+    ]
+}
+
+/// Right beside the wall, and facing along it.
+fn beside_the_wall() -> Walker {
+    Walker {
+        facing: yaw_of(Vec2::X),
+        ..at(Vec3::Z * -0.44)
+    }
+}
+
+/// Review 3, 01/01/2027: at a refused edge Space threw the walker over the one beside, 6.42 m down.
+#[test]
+fn nobody_is_thrown_far_down_over_an_edge_beside_them() {
+    for (ahead, on) in walls_beside_with_a_floor(FAR_DOWN_M) {
+        for rate in RATES {
+            let Press {
+                hung,
+                jumped,
+                walker,
+            } = press_space(&on, beside_the_wall(), rate);
+            assert!(
+                !hung && jumped && walker.posture == Posture::Standing,
+                "{ahead}, {rate} Hz: hung {hung}, jumped {jumped}, {walker:?}"
+            );
+            assert!(
+                walker.feet.z > -FRONT && walker.feet.y.abs() < 0.01,
+                "{ahead}, {rate} Hz: {walker:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_edge_beside_with_no_far_fall_is_gone_over() {
+    for (ahead, on) in walls_beside_with_a_floor(NOT_FAR_DOWN_M) {
+        for rate in RATES {
+            let Press { hung, walker, .. } = press_space(&on, beside_the_wall(), rate);
+            assert!(!hung && is_over(&walker), "{ahead}, {rate} Hz: {walker:?}");
+        }
+    }
+}
+
+/// Who looks at the edge or holds the key towards it has asked for the fall.
+#[test]
+fn a_far_fall_is_taken_over_the_edge_faced_or_named_by_a_key() {
+    let on = stone(&obstacle(1., THICK_M, FAR_DOWN_M));
+    let faces_it = at(Vec3::Z * -0.44);
+    for (named_by, start, held_too) in [
+        ("the facing", faces_it, default()),
+        ("a key", beside_the_wall(), keys_towards(0.)),
+    ] {
+        for rate in RATES {
+            let Press { hung, walker, .. } = press_space_with(&on, start, held_too, rate);
+            assert!(
+                !hung && is_over(&walker) && (walker.feet.y + FAR_DOWN_M).abs() < 0.01,
+                "{named_by} at {rate} Hz: {walker:?}"
+            );
+        }
+    }
+}
+
+/// Hands that hold leave the choice: W pulls up and S lets go.
+#[test]
+fn a_high_edge_beside_is_held_however_far_down_it_is_behind() {
+    let on = stone(&obstacle(CHEST_M + 0.1, THICK_M, FAR_DOWN_M));
+    for rate in RATES {
+        let press = press_space(&on, beside_the_wall(), rate);
+        assert!(press.hung, "{rate} Hz: {:?}", press.walker);
+    }
+}
+
+/// Somebody beside a low rail who goes along it at `speed_m_s`, towards +x.
+fn goes_along(speed_m_s: f32) -> Walker {
+    let mut w = at(Vec3::new(-3.5, 0., -0.44));
+    w.facing = yaw_of(Vec2::X);
+    w.velocity_m_s = Vec2::X * speed_m_s;
+    w
+}
+
+/// Nobody who goes along a low rail is pulled over it sideways.
+#[test]
+fn a_jump_on_the_way_along_a_low_rail_stays_a_jump() {
+    let on = stone(&obstacle(1.1, THICK_M, 0.));
+    let WalkRules {
+        walk_m_s, run_m_s, ..
+    } = WalkRules::in_metres();
+    for rate in RATES {
+        for speed_m_s in [walk_m_s, run_m_s] {
+            for keeps_the_key in [true, false] {
+                let mut w = goes_along(speed_m_s);
+                let along = Steering {
+                    runs: speed_m_s == run_m_s,
+                    ..keys_towards(90.)
+                };
+                for frame in 0..rate {
+                    let keys = Steering {
+                        jumps: frame == 0,
+                        ..if keeps_the_key || frame == 0 {
+                            along
+                        } else {
+                            default()
+                        }
+                    };
+                    next(&mut w, &on, keys, 1. / f32::from(rate));
+                    if w.posture == Posture::Standing {
+                        break;
+                    }
+                    assert!(
+                        matches!(w.posture, Posture::InTheAir(_)),
+                        "{speed_m_s} m/s at {rate} Hz, keeps the key {keeps_the_key}: {w:?}"
+                    );
+                }
+                assert_eq!(w.posture, Posture::Standing);
+            }
+        }
+    }
+}
+
+/// A wall across the way takes the speed in the air. The player still wanted to go along the rail.
+#[test]
+fn who_hits_a_wall_in_a_jump_along_a_low_rail_is_not_pulled_over_it() {
+    let mut faces = obstacle(1.1, THICK_M, 0.);
+    faces.extend(upright((0., 4.), (0., -FRONT), 0., 6.));
+    let on = stone(&faces);
+    let WalkRules {
+        walk_m_s, run_m_s, ..
+    } = WalkRules::in_metres();
+    for rate in RATES {
+        for speed_m_s in [walk_m_s, run_m_s] {
+            for before_the_wall_m in [0.4, 0.6, 0.9] {
+                let mut w = goes_along(speed_m_s);
+                w.feet.x = -before_the_wall_m;
+                let mut was_stopped = false;
+                for frame in 0..rate {
+                    let keys = Steering {
+                        jumps: frame == 0,
+                        ..default()
+                    };
+                    next(&mut w, &on, keys, 1. / f32::from(rate));
+                    if w.posture == Posture::Standing {
+                        break;
+                    }
+                    was_stopped |= w.velocity_m_s.length() < 0.5;
+                    assert!(
+                        matches!(w.posture, Posture::InTheAir(_)),
+                        "{speed_m_s} m/s, {before_the_wall_m} m before the wall at {rate} Hz: {w:?}"
+                    );
+                }
+                assert!(was_stopped && w.posture == Posture::Standing, "{w:?}");
+            }
+        }
+    }
+}
+
+/// The key counts and not the nose, which the way along the rail turns.
+#[test]
+fn a_key_towards_a_low_rail_leads_over_it_from_a_jump_along_it() {
+    let on = stone(&obstacle(1.1, THICK_M, 0.));
+    for rate in RATES {
+        let mut w = goes_along(WalkRules::in_metres().walk_m_s);
+        for frame in 0..3 * rate {
+            let keys = match (frame, w.posture) {
+                (0, _) => Steering {
+                    jumps: true,
+                    ..keys_towards(90.)
+                },
+                (_, Posture::InTheAir(_)) => keys_towards(0.),
+                _ => default(),
+            };
+            next(&mut w, &on, keys, 1. / f32::from(rate));
+            assert!(!held(&w), "{rate} Hz: {w:?}");
+        }
+        assert!(is_over(&w), "{rate} Hz: {w:?}");
+    }
+}
+
+/// Between two low walls the walker goes over the one they rather face.
+#[test]
+fn of_two_low_walls_the_one_nearer_to_the_facing_is_gone_over() {
+    const OTHER: f32 = 0.09;
+    let mut faces = obstacle(1.1, THICK_M, 0.);
+    faces.extend(wall(OTHER, 0., 1.1));
+    faces.extend(floor(1.1, OTHER - THICK_M, OTHER));
+    faces.extend(wall(OTHER - THICK_M, 0., 1.1));
+    let on = stone(&faces);
+    let middle = at(Vec3::Z * -(FRONT + OTHER) / 2.);
+    for rate in RATES {
+        for (degrees, over_the_front) in [(75., true), (-75., true), (105., false), (-105., false)]
+        {
+            let facing = Vec2::from_angle(f32::to_radians(degrees)).rotate(Vec2::NEG_Y);
+            let start = Walker {
+                facing: yaw_of(facing),
+                ..middle
+            };
+            let Press { hung, walker, .. } = press_space(&on, start, rate);
+            let over = if over_the_front {
+                walker.feet.z < -FRONT - THICK_M
+            } else {
+                walker.feet.z > THICK_M - OTHER
+            };
+            assert!(!hung && over, "{degrees} degrees at {rate} Hz: {walker:?}");
+        }
     }
 }
 

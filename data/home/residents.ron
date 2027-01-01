@@ -46,9 +46,11 @@
         looks_ahead_s: 2.5, slant: 0.35,
     ),
     // Who sits down on a bench: grown people whose figure can, alone or in pairs, for `pieces` of six
-    // seconds each. Whoever then finds no free way sits on, up to `most_pieces`, and stands before the
-    // bench after that. `visits_pm` is how much all benches weigh against everywhere else people go,
-    // in thousandths: at 100 about 25 visits in ten minutes, and nearly five parties sit at a time.
+    // seconds each. Whoever then finds no free way sits on, piece by piece, until there is one. Who has
+    // stood at one stop for `stands_waiting_s` and finds no free way goes and waits on a bench that is
+    // `to_wait_on` (benches.ron), where the area has one that is free. `visits_pm` is how much all
+    // benches weigh against everywhere else people go, in thousandths: at 100 about 25 visits in ten
+    // minutes, and nearly five parties sit at a time.
     // The two seats are `seat_m` from the bench's middle. Somebody as large as their model comes up
     // to `arrives_m` before the seat's edge, so that their toes are clear of it, and turns round to
     // `stands_m` before it. Both grow with them, and who is over `upright_to_m` tall keeps `forward`
@@ -57,7 +59,7 @@
     benches: (
         visits_pm: 100,
         seat_m: 0.60, arrives_m: 0.26, stands_m: 0.10, upright_to_m: 1.75, forward: 0.33,
-        pieces: (10, 30), most_pieces: 40, silent_pm: 250,
+        pieces: (10, 30), stands_waiting_s: 15.0, silent_pm: 250,
     ),
     // How near the eye somebody is drawn as their figure: somebody not yet so drawn, and somebody
     // who is.

@@ -76,24 +76,24 @@ const FROM_THE_END: f32 = 1.3;
 type Shares<'a> = (&'static str, &'a [f32], &'a [f32]);
 
 /// Where the surveyor does not get over: how far up the railing, with Space from standing and with
-/// Space at a run. They jump on the spot there and never hang. Nobody gets over five railings. A wall
-/// stands 0.1 real metres behind 3-1 and 10-1 and 0.75 real metres behind east 64-3. Between east 62-4
-/// and 63-3 lies a slot 1.1 real metres wide and up to 5.8 real metres deep. At 35-1, half way up, a
-/// run ends in a jump since 01/01/2027: before, the hands turned to a low lip beside the way.
+/// Space at a run. They jump on the spot there and never hang. Nobody gets behind five railings. A wall
+/// stands 0.1 real metres behind 3-1 and 10-1 and 0.75 real metres behind east 64-3, and three quarters
+/// up 3-1 the surveyor ends on top of the railing. Between east 62-4 and 63-3 lies a slot 1.1 real
+/// metres wide and up to 5.8 real metres deep.
 #[rustfmt::skip]
 const HELD_BACK: [Shares<'static>; 15] = [
-    ("1-1", &[0.25, 0.5], &[0.25, 0.5]),
-    ("3-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
+    ("1-1", &[0.5], &[0.25, 0.5]),
+    ("3-1", &[0.25, 0.5], &[0.25, 0.5, 0.75]),
     ("10-1", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("26-1", &[0.5], &[0.5]),
+    ("26-1", &[], &[0.5]),
     ("31-0", &[0.25], &[]),
-    ("35-1", &[], &[0.25, 0.5]),
-    ("39-1", &[0.5], &[0.5, 0.75]),
+    ("35-1", &[], &[0.25]),
+    ("39-1", &[], &[0.5, 0.75]),
     ("41-0", &[], &[0.5, 0.75]),
     ("46-1", &[0.25], &[0.25]),
     ("east 62-0", &[0.25], &[]),
     ("east 62-4", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
-    ("east 63-0", &[0.75], &[0.75]),
+    ("east 63-0", &[], &[0.75]),
     ("east 63-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),
     ("east 64-0", &[0.25], &[0.5]),
     ("east 64-3", &[0.25, 0.5, 0.75], &[0.25, 0.5, 0.75]),

@@ -847,7 +847,7 @@ mod tests {
     fn ways_with_benches(is_missing: impl Fn(Cell) -> bool) -> Streets {
         let (grid, origin) = square_map(is_missing);
         let lanes = proven_lanes(&grid, origin, &ways_of(&square_runs(), HALF_WIDTH_M)).unwrap();
-        with_places(&grid, origin, lanes, &room(), &Benches::shipped()).unwrap()
+        with_places(&grid, origin, lanes, &room(), &Benches::to_visit()).unwrap()
     }
 
     /// The places to wait in, without those before the benches.
@@ -868,7 +868,7 @@ mod tests {
     fn there_is_a_way_to_every_shipped_bench_clear_of_all_who_wait() {
         let streets = ways_with_benches(|_| false);
         let room = room();
-        let shipped = Benches::shipped();
+        let shipped = Benches::to_visit();
         let benches = benches_of(&streets);
         assert_eq!(benches.len(), shipped.all.len());
         let waiting = waits_of(&streets);
@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn a_bench_before_uneven_ground_is_left_out_as_not_level() {
-        let shipped = Benches::shipped();
+        let shipped = Benches::to_visit();
         let under_it = shipped.stand_at(shipped.all[0]).map(|m| m.floor() as i32);
         let step_m = room().level_m + 0.01;
         let (grid, origin) = square_map_of(|cell| {
@@ -947,9 +947,74 @@ mod tests {
         );
     }
 
+    /// Why each of `benches` is left out of the flat square, with `things` beside its ways.
+    fn refusals(benches: &Benches, things: Vec<Circle>) -> Vec<berths::BenchRefusal> {
+        let (grid, origin) = square_map(|_| false);
+        let ways = ways_of(&square_runs(), HALF_WIDTH_M);
+        let streets = Streets {
+            in_the_way: things,
+            ..proven_lanes(&grid, origin, &ways).unwrap()
+        };
+        let places = berths::places(&grid, origin, &streets, &room(), benches).unwrap();
+        let left_out = places.benches_left_out.into_iter();
+        left_out.map(|(_, refusal)| refusal).collect()
+    }
+
+    /// The city's table of furniture names each bench, and its walk map the stones it stands on.
+    #[test]
+    fn a_bench_is_not_in_its_own_way_but_what_stands_before_it_is() {
+        let shipped = Benches::to_visit();
+        let thing = |at, radius_m| Circle { at, radius_m };
+        let mut things = Vec::new();
+        for bench in &shipped.all {
+            let [east, south] = bench.looks;
+            let beside = |ahead_m: f32, right_m: f32| {
+                let [x, z] = bench.at;
+                [
+                    x + east * ahead_m - south * right_m,
+                    z + south * ahead_m + east * right_m,
+                ]
+            };
+            things.extend([-2.1, 0.0, 2.1].map(|right_m| thing(beside(0.0, right_m), 1.7)));
+            let stones = [-3.7, 3.7].map(|right_m| thing(beside(0.5, right_m), 0.5));
+            things.extend(stones);
+        }
+        assert_eq!(refusals(&shipped, things.clone()), []);
+
+        let [x, z] = shipped.all[0].at;
+        for in_the_way in [
+            thing(shipped.stand_at(shipped.all[0]), 0.5),
+            // Its middle is the bench's own, and its edge reaches over where people stand.
+            thing([x, z], 2.5),
+        ] {
+            let with_it = [things.clone(), vec![in_the_way]].concat();
+            assert_eq!(
+                refusals(&shipped, with_it),
+                [berths::BenchRefusal::InTheWay],
+                "{in_the_way:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nobody_goes_through_a_bench_to_sit_down_on_it() {
+        let mut benches = Benches::to_visit();
+        benches.all.truncate(1);
+        assert_eq!(refusals(&benches, Vec::new()), []);
+        // The same place to stand, with the bench between it and the lane.
+        let stands_at = benches.stand_at(benches.all[0]);
+        let bench = &mut benches.all[0];
+        bench.at = [0, 1].map(|axis| 2.0 * stands_at[axis] - bench.at[axis]);
+        bench.looks = bench.looks.map(|along| -along);
+        assert_eq!(
+            refusals(&benches, Vec::new()),
+            [berths::BenchRefusal::InTheWay]
+        );
+    }
+
     #[test]
     fn a_bench_with_a_hole_on_the_way_to_it_is_left_out() {
-        let shipped = Benches::shipped();
+        let shipped = Benches::to_visit();
         let first = shipped.stand_at(shipped.all[0]);
         let ways = ways_with_benches(|_| false);
         let ways = benches_of(&ways);
@@ -969,7 +1034,7 @@ mod tests {
 
     #[test]
     fn a_bench_without_ground_before_it_is_left_out_and_the_others_stay() {
-        let shipped = Benches::shipped();
+        let shipped = Benches::to_visit();
         let at = shipped.stand_at(shipped.all[0]);
         let under_it = at.map(|m| m.floor() as i32);
 
@@ -985,7 +1050,7 @@ mod tests {
         // One bench on the only place where a party can wait at the head of the stair.
         let is_missing = |[x, z]: Cell| z > 270 && (x == -6 || x == 12);
         let (grid, origin) = square_map(is_missing);
-        let mut benches = Benches::shipped();
+        let mut benches = Benches::to_visit();
         benches.all.truncate(1);
         let to_the_place = benches.stand_at(benches.all[0]);
         let past = [3.0, 295.0 + room().row_m];

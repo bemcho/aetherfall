@@ -211,58 +211,44 @@ fn first_to_sit(life: &mut StreetLife) -> usize {
     panic!("nobody sat down in twenty minutes");
 }
 
+/// More pieces than any planned visit has.
+const WAITS_ON_FOR_PIECES: u16 = 60;
+
+/// Waiting on a bench has no limit (owner, 31/12/2026).
 #[test]
-fn who_finds_no_free_way_sits_on_by_whole_pieces_then_gets_up_and_stands() {
+fn who_finds_no_free_way_sits_on_by_whole_pieces_until_one_is_free() {
     let Some(table) = city_table() else {
         return;
     };
-    let (mut life, residents) = life_with_many_visits(&table);
-    let most_pieces = residents.benches.most_pieces;
+    let (mut life, _) = life_with_many_visits(&table);
     let index = first_to_sit(&mut life);
     let trip = &mut life.first_mut().parties[index].trip;
-    let pieces = |trip: &Trip| (trip.ends_s - trip.closed_s - SIT_DOWN_S) / PIECE_S;
 
-    while trip.activity == Activity::Sit {
-        let before = pieces(trip);
-        trip.stay_on(WAIT_S, most_pieces);
-        if trip.activity == Activity::Sit {
-            assert!((pieces(trip) - before - 1.0).abs() < 1e-3);
-            assert!(pieces(trip) < f32::from(most_pieces) + 1e-3);
-        } else {
-            assert!((before - f32::from(most_pieces)).abs() < 1e-3);
-        }
+    for _ in 0..WAITS_ON_FOR_PIECES {
+        let before_s = trip.over_s();
+        trip.stay_on(WAIT_S);
+        assert_eq!(trip.activity, Activity::Sit);
+        assert!((trip.over_s() - before_s - PIECE_S).abs() < 1e-3);
     }
 
-    let up_s = trip.departs_s + trip.stands_from_s;
-    let over_s = trip.over_s();
-    assert!((over_s - up_s - WAIT_S).abs() < 1e-3);
+    let (number, over_s) = (trip.number, trip.over_s());
     let person = life
         .walkers()
         .find(|walker| life.party_of(walker.id) == index)
         .map(|walker| walker.id)
         .unwrap();
-    let place = life.before_its_bench(person);
-    let gait_at = |clock_s: f32| {
-        let moment = life.moment(person, clock_s);
-        assert_eq!(Some(moment.at), place);
-        moment.state.gait
-    };
-    assert!(matches!(
-        gait_at(up_s - GET_UP_S * 0.5),
-        Gait::GetsUp { .. }
-    ));
-    assert!(matches!(gait_at(up_s + 0.1), Gait::Stands { .. }));
-
-    // They are on their feet as they go, however long they still wait.
-    let number = life.first().parties[index].trip.number;
-    let mut clock_s = up_s;
+    let gait_at = |life: &StreetLife, clock_s: f32| life.moment(person, clock_s).state.gait;
+    let mut clock_s = over_s - PIECE_S * 0.5;
     while life.first().parties[index].trip.number == number {
+        let gait = gait_at(&life, clock_s);
+        assert!(matches!(gait, Gait::Sits { .. }), "{gait:?} at {clock_s}");
         clock_s += PICTURE_S;
-        assert!(clock_s < up_s + 600.0, "they never left");
+        assert!(clock_s < over_s + 600.0, "they never left");
         life.advance(clock_s);
-        let gait = life.moment(person, clock_s).state.gait;
-        assert!(!is_of_a_visit(gait), "{gait:?} at {clock_s}");
     }
-    let gait = life.moment(person, clock_s + GET_UP_S * 0.5).state.gait;
-    assert!(!is_of_a_visit(gait), "{gait:?} after they left");
+    let gait = gait_at(&life, clock_s + GET_UP_S * 0.5);
+    assert!(
+        matches!(gait, Gait::GetsUp { .. }),
+        "{gait:?} as they leave"
+    );
 }

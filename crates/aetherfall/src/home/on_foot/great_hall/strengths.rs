@@ -16,7 +16,8 @@ use serde::Deserialize;
 use super::recorded_light::BoxTop;
 use crate::home::on_foot::{OnFoot, OnFootSystems};
 
-const BUILT_IN_STRENGTHS: &str = include_str!("../../../../../../data/home/great_hall_light.ron");
+pub(super) const BUILT_IN_STRENGTHS: &str =
+    include_str!("../../../../../../data/home/great_hall_light.ron");
 /// Names a changed file of strengths, instead of the one in the player's data folder.
 const STRENGTHS_VARIABLE: &str = "AETHERFALL_HALL_LIGHT";
 const STRENGTHS_IN_DATA: &str = "walk/great_hall_light.ron";

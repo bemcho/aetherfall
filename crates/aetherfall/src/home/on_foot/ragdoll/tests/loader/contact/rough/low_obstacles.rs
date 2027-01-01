@@ -5,13 +5,15 @@ use super::{
     side_flights::{BESIDE, OnTheStairs, RAILS},
     *,
 };
-use crate::home::on_foot::walker::yaw_of;
+use crate::home::on_foot::walker::{turn_between, yaw_of};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Places to stand are tried this far apart, in city units.
 const APART: f32 = 2.;
 /// One of them is walked to in this many strides.
 const STRIDES: u16 = 5;
+/// Who climbed and stands this far from where they began, in real metres, has crossed something.
+const CROSSED_M: f32 = 0.6;
 /// Feet no deeper than this under an obstacle's top, in real metres, stand on it.
 const ON_TOP_M: f32 = 0.1;
 /// An obstacle is tried once in a stretch this long, in city units.
@@ -27,6 +29,67 @@ const HIGHEST_M: f32 = 1.6;
 /// From the obstacle to the feet with Space from standing, and where a walk and a run at it begin.
 const STANDS_M: f32 = 0.42;
 const WALKS_FROM_M: f32 = 1.1;
+
+/// How somebody comes to an obstacle and presses Space.
+#[derive(Clone, Copy, Debug)]
+struct Coming {
+    keys: Keys,
+    /// From the obstacle to the feet at the start, in real metres.
+    from_m: f32,
+    /// Between the way the surveyor faces and looks at the start and the way straight at it.
+    slant_deg: f32,
+}
+
+impl Coming {
+    /// Straight at it.
+    const fn with(keys: Keys) -> Self {
+        let from_m = match keys {
+            Keys::Space | Keys::SpaceAfterWalkingIn => STANDS_M,
+            _ => WALKS_FROM_M,
+        };
+        Self {
+            keys,
+            from_m,
+            slant_deg: 0.,
+        }
+    }
+
+    /// Right before it, but facing what stands a quarter turn to one side of it.
+    const fn facing_another(slant_deg: f32) -> Self {
+        Self {
+            slant_deg,
+            ..Self::with(Keys::Space)
+        }
+    }
+
+    fn facing_to(&self, edge: &Obstacle) -> Vec2 {
+        Vec2::from_angle(self.slant_deg.to_radians()).rotate(edge.heading)
+    }
+
+    /// Nothing but where the surveyor looks says which edge the press means.
+    fn names_no_edge(&self) -> bool {
+        matches!(self.keys, Keys::Space | Keys::SpaceAfterWalkingIn)
+    }
+
+    /// W at a slant into it. The surveyor slides along it, lets go and stands beside it.
+    const fn walked_in(slant_deg: f32) -> Self {
+        Self {
+            slant_deg,
+            ..Self::with(Keys::SpaceAfterWalkingIn)
+        }
+    }
+}
+
+/// Every obstacle of the survey is tried in each of these ways.
+const EVERY_WAY: [Coming; 4] = [
+    Coming::with(Keys::Space),
+    Coming::with(Keys::SpaceWhileWalking),
+    Coming::with(Keys::SpaceAtARun),
+    Coming::walked_in(25.),
+];
+
+/// And in these where another edge stands before the surveyor then.
+const FACING_ANOTHER: [Coming; 2] = [Coming::facing_another(90.), Coming::facing_another(-90.)];
 
 const WAYS: [Vec2; 4] = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y];
 
@@ -54,6 +117,8 @@ enum Outcome {
     /// The hands held it, and then W led over it.
     HangsThenOver,
     Hangs,
+    /// Over an edge beside it in one movement.
+    OverAnother,
     Jumps,
     Nothing,
     /// Still climbing at the end of the try, and no hands hold: nobody gets out of that.
@@ -188,47 +253,77 @@ struct Try {
     /// The lip the hands hung from, over the ground the surveyor left. It can lie behind and above
     /// the obstacle's edge.
     hung_m: Option<f32>,
+    /// From where the surveyor looked at the press to the way of the climb, where there was one.
+    aside_deg: Option<f32>,
+    /// From the ground at the press down to the end, in real metres.
+    fell_m: f32,
     /// What refused on the picture of the press.
     refused: Vec<ClimbRefusal>,
     /// What let a lip be that the jump after it met.
     in_the_air: Vec<ClimbRefusal>,
 }
 
+/// A lip farther than this beside the facing is not the one the surveyor looks at.
+const FACED_DEG: f32 = 60.;
+/// What rounding leaves of an angle and of a fall.
+const ROUNDED_DEG: f32 = 0.1;
+const ROUNDED_M: f32 = 0.01;
+
 impl Try {
+    /// Over an edge that the surveyor did not look at, and far down behind it. Whoever hung from it
+    /// first chose to go on.
+    fn is_thrown_aside(&self, rules: &WalkRules) -> bool {
+        self.hung_m.is_none()
+            && self
+                .aside_deg
+                .is_some_and(|deg| deg > FACED_DEG + ROUNDED_DEG)
+            && self.fell_m > rules.jump.deepest_fall_m + ROUNDED_M
+    }
+
     fn hangs_below_the_chest(&self, rules: &WalkRules) -> bool {
         let chest_m = rules.scale.real(rules.body().height_m) * rules.climb.chest_share;
         self.hung_m.is_some_and(|lip_m| lip_m < chest_m)
     }
 }
 
-/// Space before `edge`, W while the hands hold, until the surveyor stands again. Nothing where no
-/// one can stand to try it.
-fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
+/// Where the surveyor stands so far before `edge`, in real metres. Nothing where no one can.
+fn stands_before(city: &mut OnTheStairs, edge: &Obstacle, from_m: f32) -> Option<Vec3> {
     let rules = city.rules;
     let m = |v| rules.scale.metres(v);
-    let back = match keys {
-        Keys::Space => STANDS_M,
-        _ => WALKS_FROM_M,
-    };
-    let place = edge.feet + (edge.heading * m(edge.ahead_m - back)).extend(0.).xzy();
+    let place = edge.feet + (edge.heading * m(edge.ahead_m - from_m)).extend(0.).xzy();
     let stone = city.stone_at(place);
     let (ground, _) = stone.floor(place, m(0.5), m(0.5))?;
     let limits = rules.limits();
     let stood = stone.step(place.with_y(ground), Vec2::ZERO, rules.body(), limits);
-    if stood.blocked
-        || !stone.is_clear(stood.feet, rules.body())
-        || stone.is_in_deep_water(stood.feet, limits)
-    {
-        return None;
-    }
+    let can_stand = !stood.blocked
+        && stone.is_clear(stood.feet, rules.body())
+        && !stone.is_in_deep_water(stood.feet, limits);
+    can_stand.then_some(stood.feet)
+}
+
+/// Whether another edge than `edge` is before who comes at it like this.
+fn faces_another(city: &mut OnTheStairs, edge: &Obstacle, coming: &Coming) -> bool {
+    let rules = city.rules;
+    stands_before(city, edge, coming.from_m).is_some_and(|feet| {
+        obstacle_ahead(city.stone_at(feet), feet, coming.facing_to(edge), &rules).is_some()
+    })
+}
+
+/// Space before `edge`, W while the hands hold, until the surveyor stands again. Nothing where no
+/// one can stand to try it.
+fn press(city: &mut OnTheStairs, edge: &Obstacle, coming: Coming) -> Option<Try> {
+    let Coming { keys, from_m, .. } = coming;
+    let rules = city.rules;
+    let m = |v| rules.scale.metres(v);
     let start = Walker {
-        feet: stood.feet,
-        facing: yaw_of(edge.heading),
+        feet: stands_before(city, edge, from_m)?,
+        facing: yaw_of(coming.facing_to(edge)),
         ..city.surveyor
     };
     let (mut walker, yaw) = (start, start.facing);
     let (mut hung_m, mut left) = (None, false);
-    let mut ground = start.feet.y;
+    let (mut climbed_from, mut aside_deg) = (None, None);
+    let (mut ground, mut looked) = (start.feet.y, start.facing);
     let (mut refused, mut in_the_air) = (None, Vec::new());
     for frame in 0..LONGEST {
         let hangs = matches!(walker.posture, Posture::Climbing(climb) if climb.hanging());
@@ -242,7 +337,7 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
         };
         take_refusals();
         if walker.posture == Posture::Standing {
-            ground = walker.feet.y;
+            (ground, looked) = (walker.feet.y, walker.facing);
         }
         city.step(&mut walker, steering, yaw, FRAME_S);
         if steering.jumps {
@@ -251,14 +346,21 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
             in_the_air.extend(take_refusals().into_iter().filter(|why| {
                 matches!(
                     why,
-                    ClimbRefusal::NotFacingIt { .. } | ClimbRefusal::NoPull { .. }
+                    ClimbRefusal::NotTowardsIt { .. }
+                        | ClimbRefusal::NoPull { .. }
+                        | ClimbRefusal::FarFallAside { .. }
                 )
             }));
         }
-        if let Posture::Climbing(climb) = walker.posture
-            && climb.hanging()
-        {
-            hung_m = climb.held_lip().map(|lip| rules.scale.real(lip.y - ground));
+        if let Posture::Climbing(climb) = walker.posture {
+            climbed_from.get_or_insert(climb.from);
+            aside_deg.get_or_insert_with(|| {
+                let turn = turn_between(looked, yaw_of(climb.forward.xz()));
+                turn.abs().to_degrees()
+            });
+            if climb.hanging() {
+                hung_m = climb.held_lip().map(|lip| rules.scale.real(lip.y - ground));
+            }
         }
         let busy = matches!(
             walker.posture,
@@ -274,12 +376,16 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
     let front = edge.feet.xz() + edge.heading * m(edge.ahead_m);
     let past = (walker.feet.xz() - front).dot(edge.heading) > 0.;
     let on_top = top_m > LOWEST_M && ends_m > top_m - ON_TOP_M;
+    let crossed = climbed_from.is_some_and(|from: Vec3| {
+        rules.scale.real(from.xz().distance(walker.feet.xz())) > CROSSED_M
+    });
     let stuck = matches!(walker.posture, Posture::Climbing(climb) if !climb.hanging());
     let came_to = match (past || on_top, hung_m.is_some(), left) {
         _ if stuck => Outcome::Stuck,
         (true, true, _) => Outcome::HangsThenOver,
         (true, false, _) => Outcome::Over,
         (false, true, _) => Outcome::Hangs,
+        (false, false, _) if crossed => Outcome::OverAnother,
         (false, false, true) => Outcome::Jumps,
         (false, false, false) => Outcome::Nothing,
     };
@@ -288,6 +394,8 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
         top_m,
         ends_m,
         hung_m,
+        aside_deg,
+        fell_m: rules.scale.real(ground - walker.feet.y),
         refused: refused.unwrap_or_default(),
         in_the_air,
     })
@@ -297,23 +405,29 @@ fn press(city: &mut OnTheStairs, edge: &Obstacle, keys: Keys) -> Option<Try> {
 const SURVEYORS: usize = 4;
 
 /// A line for the table: where, how high, how pressed and what it came to.
-fn row(edge: &Obstacle, keys: Keys, tried: &Try) -> String {
+fn row(edge: &Obstacle, coming: Coming, tried: &Try) -> String {
     let [east, up, south] = (edge.feet - Vec3::Y * ROOT).to_array();
     let Obstacle {
         heading, ahead_m, ..
     } = edge;
+    let Coming {
+        keys, slant_deg, ..
+    } = coming;
     let Try {
         came_to,
         top_m,
         ends_m,
         hung_m,
+        aside_deg,
+        fell_m,
         refused,
         in_the_air,
     } = tried;
     let lip = hung_m.map_or(String::new(), |lip_m| format!("{lip_m:.2}"));
+    let aside = aside_deg.map_or(String::new(), |deg| format!("{deg:.0}"));
     let [refused, in_the_air] = [refused, in_the_air].map(|whys| counted(whys.clone()));
     format!(
-        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{lip};{refused:?};{in_the_air:?}"
+        "{east:.2};{south:.2};{up:.2};{heading};{ahead_m:.2};{top_m:.2};{keys:?};{came_to:?};{ends_m:+.2};{lip};{refused:?};{in_the_air:?};{slant_deg};{aside};{fell_m:.2}"
     )
 }
 
@@ -324,6 +438,8 @@ struct Survey {
     /// The rows of those that hung below the chest, and of those that never came out of the climb.
     hung: Vec<String>,
     stuck: Vec<String>,
+    /// Of those that fell far down over an edge nobody named.
+    thrown: Vec<String>,
 }
 
 impl Survey {
@@ -331,6 +447,7 @@ impl Survey {
         self.tries += part.tries;
         self.hung.extend(part.hung);
         self.stuck.extend(part.stuck);
+        self.thrown.extend(part.thrown);
     }
 }
 
@@ -339,13 +456,22 @@ fn try_all(edges: &[Obstacle], surveyor: Walker) -> Survey {
     let mut city = OnTheStairs::with(surveyor);
     let mut survey = Survey::default();
     for edge in edges {
-        for keys in [Keys::Space, Keys::SpaceWhileWalking, Keys::SpaceAtARun] {
-            let Some(tried) = press(&mut city, edge, keys) else {
+        let mut ways = EVERY_WAY.to_vec();
+        ways.extend(
+            FACING_ANOTHER
+                .iter()
+                .filter(|way| faces_another(&mut city, edge, way)),
+        );
+        for coming in ways {
+            let Some(tried) = press(&mut city, edge, coming) else {
                 continue;
             };
-            let row = row(edge, keys, &tried);
+            let row = row(edge, coming, &tried);
             println!("LOW;{row}");
             survey.tries += 1;
+            if coming.names_no_edge() && tried.is_thrown_aside(&city.rules) {
+                survey.thrown.push(row.clone());
+            }
             if tried.came_to == Outcome::Stuck {
                 survey.stuck.push(row);
             } else if tried.hangs_below_the_chest(&city.rules) {
@@ -413,11 +539,12 @@ fn nobody_freezes_again_where_someone_did() {
             let Some(edge) = obstacle_ahead(city.stone_at(feet), feet, heading, &rules) else {
                 continue;
             };
-            let Some(tried) = press(&mut city, &edge, keys) else {
+            let coming = Coming::with(keys);
+            let Some(tried) = press(&mut city, &edge, coming) else {
                 continue;
             };
             *came_to.entry(tried.came_to).or_insert(0) += 1;
-            let row = row(&edge, keys, &tried);
+            let row = row(&edge, coming, &tried);
             println!("LOW;{row}");
             if tried.came_to == Outcome::Stuck {
                 stuck.push(row);
@@ -427,6 +554,104 @@ fn nobody_freezes_again_where_someone_did() {
         assert!(!came_to.is_empty(), "nobody can stand at {place}");
     }
     assert!(stuck.is_empty(), "{} are stuck: {stuck:#?}", stuck.len());
+}
+
+/// Lead, 01/01/2027: east, height over the root and south of the feet, and where the railing is. The
+/// owner's own on its low wall, the first landing of the west side stairs, and the hand rail of a
+/// flight, high enough up it that nobody slides past its end.
+const WALKED_INTO: [(Vec3, Vec2); 3] = [
+    (Vec3::new(-29.05, 7.5, 206.5), Vec2::NEG_X),
+    (Vec3::new(-39.05, 16.79, 203.), Vec2::X),
+    (Vec3::new(-43.05, 18.1, 197.), Vec2::X),
+];
+
+/// From straight at a railing to nearly along it, to either side.
+const SLANTS_DEG: [f32; 5] = [10., 25., 45., 65., 80.];
+
+/// The railing at one of these places.
+fn railing_at(city: &mut OnTheStairs, (place, heading): (Vec3, Vec2)) -> Obstacle {
+    let feet = city
+        .standing_at(place + Vec3::Y * (ROOT + 0.5), heading)
+        .feet;
+    let rules = city.rules;
+    obstacle_ahead(city.stone_at(feet), feet, heading, &rules).expect("a railing there")
+}
+
+/// In the corner of the landing the railing ahead may come before the one they walked into.
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn who_walked_into_a_railing_and_let_go_gets_over_it_with_space() {
+    let mut city = OnTheStairs::open();
+    let mut failures = Vec::new();
+    for place in WALKED_INTO {
+        let edge = railing_at(&mut city, place);
+        for slant_deg in SLANTS_DEG.into_iter().flat_map(|slant| [slant, -slant]) {
+            let coming = Coming::walked_in(slant_deg);
+            let tried = press(&mut city, &edge, coming).expect("room to stand there");
+            let row = row(&edge, coming, &tried);
+            println!("LOW {slant_deg} degrees;{row}");
+            if !matches!(tried.came_to, Outcome::Over | Outcome::OverAnother) {
+                failures.push(format!("{slant_deg} degrees: {row}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}: {failures:#?}", failures.len());
+}
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn who_runs_along_the_owners_railing_only_jumps() {
+    let mut city = OnTheStairs::open();
+    let edge = railing_at(&mut city, WALKED_INTO[0]);
+    for slant_deg in [90., -90.] {
+        let along = Coming {
+            slant_deg,
+            from_m: STANDS_M,
+            ..Coming::with(Keys::SpaceAtARun)
+        };
+        let tried = press(&mut city, &edge, along).expect("room to stand there");
+        let row = row(&edge, along, &tried);
+        assert_eq!(tried.came_to, Outcome::Jumps, "{slant_deg} degrees: {row}");
+    }
+}
+
+/// Review 3, 01/01/2027: east, height over the root and south of the feet before an edge that is
+/// refused, and where it is. Space led over another edge there, 6.42 and twice 4.08 m down.
+const REFUSED_AHEAD: [(Vec3, Vec2); 3] = [
+    (Vec3::new(80.5, 27.17, 69.4), Vec2::NEG_Y),
+    (Vec3::new(-45.05, 21.8, 168.6), Vec2::Y),
+    (Vec3::new(49.05, 21.8, 168.6), Vec2::Y),
+];
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn a_refused_edge_ahead_throws_nobody_far_down_over_the_one_beside() {
+    let mut city = OnTheStairs::open();
+    let mut failures = Vec::new();
+    for place in REFUSED_AHEAD {
+        let edge = railing_at(&mut city, place);
+        for coming in [Coming::with(Keys::Space), Coming::walked_in(25.)] {
+            let tried = press(&mut city, &edge, coming).expect("room to stand there");
+            let row = row(&edge, coming, &tried);
+            println!("LOW;{row}");
+            if tried.is_thrown_aside(&city.rules) {
+                failures.push(row);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}: {failures:#?}", failures.len());
+}
+
+#[test]
+#[ignore = "opens the installed walking cells and the surveyor"]
+fn space_at_the_refused_edge_over_the_deepest_fall_is_a_hop_on_the_spot() {
+    let mut city = OnTheStairs::open();
+    let edge = railing_at(&mut city, REFUSED_AHEAD[0]);
+    let coming = Coming::with(Keys::Space);
+    let tried = press(&mut city, &edge, coming).expect("room to stand there");
+    let row = row(&edge, coming, &tried);
+    assert_eq!(tried.came_to, Outcome::Jumps, "{row}");
+    assert!(tried.ends_m.abs() < ROUNDED_M, "{row}");
 }
 
 /// Prints a line for each low obstacle of the city and each way to come at it.
@@ -447,9 +672,19 @@ fn no_obstacle_below_the_chest_is_hung_from_or_freezes_anybody() {
             survey.add(one.join().expect("a surveyor's tries"));
         }
     });
-    let Survey { tries, hung, stuck } = survey;
+    let Survey {
+        tries,
+        hung,
+        stuck,
+        thrown,
+    } = survey;
     println!("LOW {tries} tries");
     assert!(tries > 1_000, "only {tries} tries");
     assert!(stuck.is_empty(), "{} are stuck: {stuck:#?}", stuck.len());
     assert!(hung.is_empty(), "{} hang: {hung:#?}", hung.len());
+    assert!(
+        thrown.is_empty(),
+        "{} are thrown: {thrown:#?}",
+        thrown.len()
+    );
 }

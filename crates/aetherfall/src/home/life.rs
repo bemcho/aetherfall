@@ -1087,6 +1087,12 @@ impl Town {
         (!are_shared).then(|| stops.iter().filter(is_for_groups).count())
     }
 
+    /// The stops before the benches that only those go to who wait for a free way.
+    fn benches_to_wait_on(&self) -> impl Iterator<Item = usize> {
+        let stops = self.streets.stops.iter().enumerate();
+        stops.filter_map(|(index, stop)| stop.is_only_to_wait_on().then_some(index))
+    }
+
     /// Whether one party at a time has `stop`.
     fn is_one_partys(&self, stop: usize) -> bool {
         self.streets.stops[stop].berth.is_some()
@@ -1120,7 +1126,7 @@ impl Town {
 /// Divide each kind's share between its nodes and then between that kind's stops
 /// on each node. Keep the two divisions in order so the same draw picks the same trip.
 /// The benches weigh `benches_pm` thousandths of the whole, and no other stop less for it: with 0
-/// every draw is as it would be without them.
+/// every draw is as it would be without them. A bench to wait on weighs nothing.
 fn stop_pulls(streets: &Streets, trips: &TripRules, benches_pm: u16) -> Vec<f32> {
     let mut pulls = vec![0.0; streets.stops.len()];
     let mut counts = vec![0_usize; streets.nodes.len()];
@@ -1143,10 +1149,11 @@ fn stop_pulls(streets: &Streets, trips: &TripRules, benches_pm: u16) -> Vec<f32>
     }
     let elsewhere: f32 = pulls.iter().sum();
     let all_benches = elsewhere * f32::from(benches_pm) / f32::from(1_000 - benches_pm);
+    let is_to_visit = |stop: &Stop| stop.is_before_a_bench() && !stop.is_only_to_wait_on();
     let benches = streets.stops.iter();
-    let benches = benches.filter(|stop| stop.is_before_a_bench()).count();
+    let benches = benches.filter(|stop| is_to_visit(stop)).count();
     for (pull, stop) in pulls.iter_mut().zip(&streets.stops) {
-        if stop.is_before_a_bench() {
+        if is_to_visit(stop) {
             *pull = all_benches / benches as f32;
         }
     }
@@ -1270,16 +1277,20 @@ impl Trip {
             .map_or(slot.side, |place| place.side)
     }
 
+    /// How long the party will have stood at its stop when the trip is over.
+    fn stood_s(&self) -> f32 {
+        match self.activity {
+            Activity::Sit => 0.0,
+            _ => self.ends_s - self.closed_s,
+        }
+    }
+
     /// Stays `by_s` longer at its stop, standing anew. A greeting is over by then. Who sits stays
-    /// for one more piece of their visit, and gets up after `most_pieces` of them.
-    fn stay_on(&mut self, by_s: f32, most_pieces: u16) {
+    /// for one more piece of their visit.
+    fn stay_on(&mut self, by_s: f32) {
         if self.activity == Activity::Sit {
-            if bench::pieces_in(self.ends_s - self.closed_s) < most_pieces {
-                self.ends_s += PIECE_S;
-                return;
-            }
-            self.activity = Activity::Stand;
-            self.ends_s += GET_UP_S;
+            self.ends_s += PIECE_S;
+            return;
         }
         self.stands_from_s = self.ends_s;
         self.ends_s += by_s;
@@ -1529,7 +1540,8 @@ impl Party {
                 0.0
             }
         })?;
-        let mut trip = Planner { town, band }.plan(0, look, home, 0.0, taken, None)?;
+        let goal = Goal::AnyBut(taken);
+        let mut trip = Planner { town, band }.plan(0, look, home, 0.0, goal, None)?;
         let left_s = if town.is_one_partys(home) {
             trip.all_left_s()
         } else {
@@ -1723,31 +1735,38 @@ impl OnBenches {
     }
 }
 
+/// Where a trip may lead.
+#[derive(Clone, Copy)]
+enum Goal<'a> {
+    /// To any stop but these, each as often as it weighs.
+    AnyBut(&'a BTreeSet<usize>),
+    /// To this stop, whatever it weighs.
+    Only(usize),
+}
+
 /// How a party is at a stop as its next trip begins.
 struct Stood {
     /// The way each companion faces.
     facings: Vec<Point>,
     /// Their places on the bench, where the stop is one.
     on_the_bench: Option<Vec<BenchPlace>>,
-    /// Whether they sit there.
-    sits: bool,
 }
 
 impl Planner<'_> {
     /// Trip `number` as looked at for the time `look`, from the stop `from` at `departs_s` on the
-    /// walk clock, to a stop that is not in `taken`. None when every other stop is. `stood` is how
-    /// the party was after the trip before; a first trip has none before it.
+    /// walk clock, to its `goal`. None when no stop is one it can go to. `stood` is how the party was
+    /// after the trip before; a first trip has none before it.
     fn plan(
         &self,
         number: u64,
         look: u64,
         from: usize,
         departs_s: f32,
-        taken: &BTreeSet<usize>,
+        goal: Goal,
         stood: Option<&Stood>,
     ) -> Option<Trip> {
         let draw = self.band.draw.on(Topic::Trip).nth(number).retried(look);
-        let (destination, route, junctions_m) = self.route(draw, from, taken)?;
+        let (destination, route, junctions_m) = self.route(draw, from, goal)?;
         let centre = self.standing_point(destination);
 
         let mut single_file = None;
@@ -1776,10 +1795,8 @@ impl Planner<'_> {
         };
         let front = FrontAt::of(&tracks, &slots);
         let itineraries = self.itineraries(tracks, &route, centre, stood);
-        let mut itineraries = on_benches.turning_round(itineraries);
-        if stood.is_none_or(|stood| stood.sits) {
-            itineraries = on_benches.getting_up(itineraries);
-        }
+        let itineraries = on_benches.turning_round(itineraries);
+        let mut itineraries = on_benches.getting_up(itineraries);
         let stages = self.stages(draw, &junctions_m, &front, &slots, &mut itineraries);
         let closed_s = itineraries
             .iter()
@@ -1858,7 +1875,7 @@ impl Planner<'_> {
     /// None where the stop is no bench.
     fn places_on_a_bench(&self, seats: &[Point], stop_number: usize) -> Option<Vec<BenchPlace>> {
         let stop = self.town.streets.stops[stop_number];
-        let (StopKind::Bench(bench), Some(berth)) = (stop.kind, stop.berth) else {
+        let (Some(bench), Some(berth)) = (stop.bench(), stop.berth) else {
             return None;
         };
         let to_the_right = if seats.len() > 1 {
@@ -1911,21 +1928,19 @@ impl Planner<'_> {
         let stop = self.town.streets.stops[stop];
         match stop.kind {
             StopKind::Plaza => self.band.spot.expect("ways into a plaza have its spots"),
-            StopKind::StreetEnd | StopKind::Hall | StopKind::Bench(_) => {
+            StopKind::StreetEnd
+            | StopKind::Hall
+            | StopKind::Bench(_)
+            | StopKind::BenchToWaitOn(_) => {
                 let node = self.town.streets.nodes[stop.node];
                 stop.berth.map_or(node, |berth| berth.at)
             }
         }
     }
 
-    /// A stop to go to, the nearer the likelier, the way there, and how far along it the party
-    /// halts at each junction.
-    fn route(
-        &self,
-        draw: Draw,
-        from: usize,
-        taken: &BTreeSet<usize>,
-    ) -> Option<(usize, Route, Vec<f32>)> {
+    /// The stop that `goal` names, or one of those it allows, the nearer the likelier. With it the way
+    /// there, and how far along it the party halts at each junction.
+    fn route(&self, draw: Draw, from: usize, goal: Goal) -> Option<(usize, Route, Vec<f32>)> {
         let town = self.town;
         let streets = &town.streets;
         let detour = f32::from(town.rules.trips.detour_pm) / 1_000.0;
@@ -1938,15 +1953,17 @@ impl Planner<'_> {
         };
         // City trips along a shared lane can go straight to their berth without a graph search.
         let ways = std::cell::LazyCell::new(find_ways);
-        let destination = town.choose_stop(draw.on(Topic::Destination), |index, stop| {
-            let is_open =
-                !taken.contains(&index) && self.band.fits(stop) && streets.is_a_trip(origin, stop);
-            if is_open {
-                town.pull_over(index, || ways.cost[stop.node])
-            } else {
-                0.0
-            }
-        })?;
+        let can_go_to = |stop: Stop| self.band.fits(stop) && streets.is_a_trip(origin, stop);
+        let destination = match goal {
+            Goal::Only(stop) => can_go_to(streets.stops[stop]).then_some(stop),
+            Goal::AnyBut(taken) => town.choose_stop(draw.on(Topic::Destination), |index, stop| {
+                if !taken.contains(&index) && can_go_to(stop) {
+                    town.pull_over(index, || ways.cost[stop.node])
+                } else {
+                    0.0
+                }
+            }),
+        }?;
 
         let to = streets.stops[destination];
         let start = self.standing_point(from);
@@ -2138,12 +2155,16 @@ impl Planner<'_> {
 
     /// What the party does once it is there, and for how long.
     fn dwell(&self, draw: Draw, destination: usize) -> (Activity, f32) {
-        if self.town.streets.stops[destination].is_before_a_bench() {
+        let stop = self.town.streets.stops[destination];
+        if stop.is_only_to_wait_on() {
+            return (Activity::Sit, bench::visit_s(1.0));
+        }
+        if stop.is_before_a_bench() {
             let pieces = draw.on(Topic::Dwell).within(self.town.benches.pieces);
             return (Activity::Sit, bench::visit_s(pieces.round()));
         }
         let rules = &self.town.rules.activities;
-        let may_play = self.town.streets.stops[destination].kind == StopKind::Plaza
+        let may_play = stop.kind == StopKind::Plaza
             && self.band.companions.iter().any(|companion| companion.plays);
         let (activity, range_s) = if may_play && draw.on(Topic::Play).chance(rules.play_pm) {
             (Activity::Play, rules.play_s)
@@ -2342,8 +2363,9 @@ impl AreaLife {
     }
 
     /// Sends the party numbered `index` on its next trip, one that meets nobody. When the trips
-    /// it looks at all do, it goes on waiting in its place and looks again. It stays a little
-    /// longer when every other stop is taken.
+    /// it looks at all do, it goes and sits down where its area has a bench to wait on, once it has
+    /// stood for long, or goes on waiting in its place and looks again. It stays a little longer when
+    /// every other stop is taken.
     fn go_on(&mut self, index: usize) {
         let over_s = self.parties[index].trip.over_s();
         let taken = self.taken_stops(index, over_s);
@@ -2361,17 +2383,22 @@ impl AreaLife {
             on_the_bench: (0..party.band.companions.len())
                 .map(|seat| party.trip.bench_place(seat).copied())
                 .collect(),
-            sits: party.trip.activity == Activity::Sit,
         };
+        let plan = |look, goal| planner.plan(number, look, from, over_s, goal, Some(&stood));
+        let is_free = |trip: &Trip| self.route_is_free(index, trip, over_s);
         let (has_somewhere_to_go, free) = {
             let mut trips = (first_look..first_look + TRIPS_LOOKED_AT)
-                .map_while(|look| planner.plan(number, look, from, over_s, &taken, Some(&stood)))
+                .map_while(|look| plan(look, Goal::AnyBut(&taken)))
                 .peekable();
             let has_somewhere_to_go = trips.peek().is_some();
-            let free = trips.find(|trip| self.route_is_free(index, trip, over_s));
-            (has_somewhere_to_go, free)
+            (has_somewhere_to_go, trips.find(is_free))
         };
-        let most_pieces = self.town.benches.most_pieces;
+        let has_stood_long = party.trip.stood_s() >= self.town.benches.stands_waiting_s;
+        let free = free.or_else(|| {
+            let benches = self.town.benches_to_wait_on();
+            let mut benches = benches.filter(|bench| has_stood_long && !taken.contains(bench));
+            benches.find_map(|bench| plan(first_look, Goal::Only(bench)).filter(is_free))
+        });
         let party = &mut self.parties[index];
         match free {
             Some(trip) => {
@@ -2379,7 +2406,7 @@ impl AreaLife {
                 party.waited = 0;
             }
             None if has_somewhere_to_go => {
-                party.trip.stay_on(WAIT_S, most_pieces);
+                party.trip.stay_on(WAIT_S);
                 party.waited += 1;
                 if party.waited == WAITS_BEFORE_WARNING {
                     warn!(
@@ -2389,7 +2416,7 @@ impl AreaLife {
                     );
                 }
             }
-            None => party.trip.stay_on(STAY_ON_S, most_pieces),
+            None => party.trip.stay_on(STAY_ON_S),
         }
     }
 
@@ -2805,7 +2832,7 @@ pub(in crate::home) fn check_party_schedule(
             town: &town,
             band: &band,
         }
-        .plan(0, 0, from, 0.0, &BTreeSet::new(), None)
+        .plan(0, 0, from, 0.0, Goal::AnyBut(&BTreeSet::new()), None)
         .expect("the other end");
         assert_eq!(trip.destination, 1 - from);
         assert_eq!(trip.centre, *points.last().unwrap());
@@ -3802,21 +3829,22 @@ mod tests {
             stop_pulls(&streets, trips, 0),
             [share, share, f32::from(trips.hall_pm), street_end, share]
         );
-        // Two benches share a tenth of all visits.
-        let bench = Stop {
-            kind: StopKind::Bench(BenchSeat {
-                edge: [0.0; 2],
-                looks: [0.0, 1.0],
-            }),
-            ..first
+        // Two benches share a tenth of all visits, and nobody sets out for the one to wait on.
+        let seat = BenchSeat {
+            edge: [0.0; 2],
+            looks: [0.0, 1.0],
         };
-        streets.stops.extend([bench; 2]);
+        let before_it = |kind| Stop { kind, ..first };
+        let [bench, to_wait_on] =
+            [StopKind::Bench(seat), StopKind::BenchToWaitOn(seat)].map(before_it);
+        streets.stops.extend([bench, bench, to_wait_on]);
         let pulls = stop_pulls(&streets, trips, 100);
         let all: f32 = pulls.iter().sum();
         assert!(
             (pulls[5] / all - 0.05).abs() < 1e-5 && pulls[5] == pulls[6],
             "{pulls:?}"
         );
+        assert_eq!(pulls[7], 0.0);
     }
 
     #[test]

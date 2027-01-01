@@ -1,6 +1,8 @@
-// The benches of the square before the Weigh House that people walk to. A bench has the place it has
-// in the city's `placements.csv`: `at` is its middle, east and south in city units, and `looks` the
-// way a seated person looks. A line taken out leaves the bench in the city, only nobody goes there.
+// The benches that people walk to: those of the square before the Weigh House, and those `to_wait_on`
+// elsewhere. Nobody sets out for the latter: whoever waits long for a free way sits down there. A bench
+// has the place it has in the city's `placements.csv`: `at` is its middle, east and south in city
+// units, and `looks` the way a seated person looks. A line taken out leaves the bench in the city, only
+// nobody goes there.
 // The order counts: where two do not fit beside each other, the first one stays. The square's other
 // ten benches are left out because each would cost the people more of their places to stand, or has
 // no whole ground on its way in. Every other length is in real metres.
@@ -22,5 +24,7 @@
         (at: (61.5, 100.25), looks: (-1.0, 0.0)),    // 02-B1-1
         (at: (-57.5, 100.25), looks: (1.0, 0.0)),    // 01-B1-1
         (at: (-57.5, 109.75), looks: (1.0, 0.0)),    // 01-B1-5
+        // The north-east terrace.
+        (at: (356.21, -288.03), looks: (0.0, -1.0), to_wait_on: true),
     ],
 )

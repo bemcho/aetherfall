@@ -305,6 +305,17 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
   a narrow way gives all of them the time of the longest way (`SingleFile::keep_to_the_pace`). To see it: Home, the benches of the square, follow two who come from the lane side by side. To measure it:
   drop `life.takes_a_narrow_way` from `nobody_hurries_on_a_trip_over_a_narrow_way`. A mend changes trips in every area
   with benches. S. Found with `task/resident-routes-connected`, 31/12/2026.
+- [ ] **[agent5]** **Benches to wait on outside the square, for the next city.** R27 has five new benches that the game
+  refuses, in the court before the Cradle, the far west yard, the west field (two) and the north-west corner: a resident
+  would stand in the way of others there. They stay as furniture. Move them in the next city to places that the game's own rule
+  (`Taken::take_bench` in `crates/aetherfall/src/home/crowd/city/berths.rs`) accepts, then mark them `to_wait_on` in
+  `data/home/benches.ron`. Found with that rule on R27 (middle east, south in city units; the way a seated person looks):
+  the west field (-384, 93) and (-384, 111), looking south; the far west yard (-393, -133), looking west, which
+  leaves 3 of 5 places to wait; the north-west corner (-403, -204), looking east; the north-east terrace west of its
+  narrow passage (323, -280), looking east, where most of the long waits stand that the bench on the other side cannot serve.
+  The court has none: all 32 places asked there are in the way of others. A bench can cost its area places to
+  wait beside it, and other furniture can take its room, so search again once the next city's furniture stands.
+  `the_installed_city_has_a_way_to_every_shipped_bench` fails on a city with a refused bench. M. Found with `task/waiting-bench`, 01/01/2027.
 - [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
   while the child stands or plays beside them. The children's clips are in their files (`BenchUp` to `BenchDown`), and
   nothing plays them yet. M.
