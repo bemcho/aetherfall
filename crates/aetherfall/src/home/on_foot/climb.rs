@@ -568,6 +568,35 @@ impl Climb {
             *self = next;
             return Progress::on(here);
         }
+        #[cfg(test)]
+        {
+            let mut again = *self;
+            let moved = again.move_on(feet, solid, rules, seconds);
+            println!(
+                "REFUSED clear={clear} moved={} phase={:.4} elapsed={:.3} approach={:.3} rise={:.3} waited={:.2} grip={} feet={feet} start={} exit={} landing={} past={:.3} swing={} solid_there={} drop={}",
+                moved.is_some(),
+                self.phase(),
+                self.elapsed_s,
+                self.approach_s,
+                self.rise_s,
+                self.waiting_s,
+                self.grip.is_some(),
+                self.start,
+                self.exit,
+                self.landing,
+                self.reach_past(rules),
+                self.swing_is_clear(feet, solid, rules, ClimbCheck::AfterCrowdWait),
+                solid.is_clear(
+                    {
+                        let mut n = *self;
+                        n.elapsed_s += seconds;
+                        n.on_the_way(rules)
+                    },
+                    rules.body()
+                ),
+                self.drops(rules),
+            );
+        }
         if self.can_return(feet, solid, rules) {
             return Progress {
                 feet: self.from,
