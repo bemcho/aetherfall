@@ -215,7 +215,9 @@ fn both_loaded_figures_clear_a_post_and_a_bevel_beside_a_wall() {
                     "Tight pull {case:?} {source:?} {hz} Hz held {held} feet {:?} peak {worst:?} {name}",
                     w.feet
                 );
-                if !held || w.posture != Posture::Standing || !at_goal || worst.0 >= 0.035 {
+                // The post stands beside a wall below the chest.
+                let hangs = matches!(case, Narrow::Bevel);
+                if held != hangs || w.posture != Posture::Standing || !at_goal || worst.0 >= 0.035 {
                     failures.push((source, case, hz));
                 }
             }

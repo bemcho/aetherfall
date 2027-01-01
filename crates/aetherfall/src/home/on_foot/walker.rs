@@ -21,17 +21,19 @@ const LONGEST_PICTURE_S: f32 = 0.25;
 /// A speed this little over the walk's pace still is the walk's pace.
 const SAME_PACE_M_S: f32 = 0.001;
 /// How fast the body turns to where it goes, in radians a second.
-const TURN_RATE: f32 = 2. * TAU;
+pub(super) const TURN_RATE: f32 = 2. * TAU;
 /// Lying, the whole length has to come round.
 const LYING_TURN_RATE: f32 = PI;
 /// Less than this share of a way is what rounding leaves of it.
 const NOISE: f32 = 0.01;
+/// Whoever goes no faster than this, in real metres a second, stands.
+const STANDS_M_S: f32 = 0.5;
 /// In a roll it is turned round before the tumble shows.
 const ROLL_TURN_RATE: f32 = PI / MELT_S;
 /// Crouches beside the key that the player chose for it.
 pub(super) const CROUCH_TOO: KeyCode = KeyCode::AltLeft;
 pub(super) const CROUCH_TOO_NAME: &str = "Left Alt";
-const AHEAD: KeyCode = KeyCode::KeyW;
+pub(super) const AHEAD: KeyCode = KeyCode::KeyW;
 const LEFT: KeyCode = KeyCode::KeyA;
 pub(super) const BACK: KeyCode = KeyCode::KeyS;
 const RIGHT: KeyCode = KeyCode::KeyD;
@@ -209,6 +211,8 @@ impl WalkRules {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Steering {
     pub(super) forward: f32,
+    /// W is down even where S or a window in view takes its effect.
+    pub(super) holds_w: bool,
     pub(super) right: f32,
     pub(super) runs: bool,
     pub(super) crouches: bool,
@@ -225,6 +229,7 @@ pub(super) fn steering(keys: &ButtonInput<KeyCode>) -> Steering {
     let held = |key| f32::from(keys.pressed(key) as u8);
     Steering {
         forward: held(AHEAD) - held(BACK),
+        holds_w: keys.pressed(AHEAD),
         right: held(RIGHT) - held(LEFT),
         runs: keys.any_pressed(RUN_KEYS),
         crouches: keys.pressed(CROUCH_TOO),
@@ -244,6 +249,20 @@ pub(super) fn yaw_of(direction: Vec2) -> f32 {
 /// The shorter way round, in radians.
 pub(super) fn turn_between(from: f32, to: f32) -> f32 {
     (to - from + PI).rem_euclid(TAU) - PI
+}
+
+/// From one yaw towards another, by no more than `most` radians.
+fn turned(from: f32, to: f32, most: f32) -> f32 {
+    from + turn_between(from, to).clamp(-most, most)
+}
+
+/// Where the player wants to go: as the keys lead, or without one as the walker goes. Nothing for
+/// somebody who stands.
+pub(super) fn wanted_way(heading: Vec2, velocity_m_s: Vec2) -> Option<Vec2> {
+    if heading != Vec2::ZERO {
+        return Some(heading);
+    }
+    (velocity_m_s.length() > STANDS_M_S).then(|| velocity_m_s.normalize())
 }
 
 /// The level direction that the keys mean, of length 1, or nothing.
@@ -324,6 +343,8 @@ impl Walker {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         {
             self.balance.forward_held = steering.forward > 0.;
+            self.balance.w_is_down = steering.holds_w || self.balance.forward_held;
+            self.balance.heading = heading(steering, view_yaw);
             let catching = matches!(self.posture, Posture::InTheAir(jump) if jump.may_grab)
                 || matches!(self.posture, Posture::Climbing(climb) if climb.hanging());
             let auto_pull =
@@ -339,7 +360,7 @@ impl Walker {
                     self.posture = Posture::InTheAir(flight);
                     self.velocity_m_s = velocity;
                 } else {
-                    climb.request_pull(self.balance.forward_held, auto_pull, solid, rules);
+                    climb.request_pull(&self.balance, auto_pull, solid, rules);
                 }
                 return;
             }
@@ -398,18 +419,20 @@ impl Walker {
         if (steering.jumps || continuing) && self.posture == Posture::Standing {
             if self.has_climb && steering.rolls.is_none() {
                 let direction = heading(steering, view_yaw);
-                let forward = if direction == Vec2::ZERO {
-                    self.velocity_m_s
-                        .try_normalize()
-                        .unwrap_or_else(|| direction_of(self.facing))
-                } else {
-                    direction
-                };
-                if let Some(climb) =
-                    Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules)
-                {
-                    self.posture = Posture::Climbing(climb);
-                    self.facing = yaw_of(climb.forward.xz());
+                let wanted_way = wanted_way(direction, self.velocity_m_s);
+                let forward = wanted_way.unwrap_or_else(|| direction_of(self.facing));
+                let over =
+                    Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules);
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                let over = over.filter(|climb| climb.may_fall_behind_it(self, rules));
+                // Only a fresh press may look any further than that.
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                let over = over.or_else(|| {
+                    (steering.jumps && self.balance.ready)
+                        .then(|| Climb::straight_over(self, forward, solid, rules))?
+                });
+                if let Some(climb) = over {
+                    self.start_climb(climb);
                     return;
                 }
                 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
@@ -419,6 +442,15 @@ impl Walker {
                 {
                     self.velocity_m_s = velocity;
                     self.posture = Posture::InTheAir(jump);
+                    return;
+                }
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                if steering.jumps
+                    && self.balance.ready
+                    && wanted_way.is_none()
+                    && let Some(climb) = Climb::straight_over_beside(self, solid, rules)
+                {
+                    self.start_climb(climb);
                     return;
                 }
             }
@@ -440,6 +472,18 @@ impl Walker {
         {
             self.posture = Posture::Rolling(Roll::new(direction, self.facing));
         }
+    }
+
+    /// A walk to the hold turns the walker on its way. Every other climb begins at the stone.
+    fn start_climb(&mut self, climb: Climb) {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        let turns_on_the_way = climb.walks_to_the_hold();
+        #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+        let turns_on_the_way = false;
+        if !turns_on_the_way {
+            self.facing = yaw_of(climb.forward.xz());
+        }
+        self.posture = Posture::Climbing(climb);
     }
 
     /// Down at once, to lie only where the whole length fits. Up again as far as there is room.
@@ -590,14 +634,21 @@ impl Walker {
         if seconds == 0. {
             return Vec2::ZERO;
         }
-        let Some(feet) = climb.advance(self.feet, solid, rules, seconds) else {
-            // The way back and the original standing place were checked
-            // against the people and stone of this very picture.
-            self.feet = climb.from;
-            self.posture = Posture::Standing;
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if climb.walks_to_the_hold() {
+            let yaw = yaw_of(climb.forward.xz());
+            self.facing = turned(self.facing, yaw, TURN_RATE * seconds);
+        }
+        let progress = climb.advance(self.feet, solid, rules, seconds);
+        let feet = progress.feet;
+        if let Some(posture) = progress.gives_up_for {
+            // The place was checked against the stone of this very picture. Somebody may stand where
+            // the climb began, as after a fall that cannot end, and the walker walks out of them.
+            self.feet = feet;
+            self.posture = posture;
             self.velocity_m_s = Vec2::ZERO;
             return Vec2::ZERO;
-        };
+        }
         let delta = feet - self.feet;
         self.feet = feet;
         self.walked_m += rules.scale.real(delta.xz().length());
@@ -783,6 +834,18 @@ impl Walker {
         matches!(self.posture, Posture::Lying(_))
     }
 
+    /// Whether a climb is under way whose whole route was checked at takeoff. Hands that only hold
+    /// check it once more before they pull.
+    pub(super) fn is_on_a_checked_way(&self) -> bool {
+        match self.posture {
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            Posture::Climbing(climb) => !climb.hanging(),
+            #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+            Posture::Climbing(_) => true,
+            _ => false,
+        }
+    }
+
     /// How far before its middle the body meets something, in city units.
     pub(super) fn reach(&self, rules: &WalkRules) -> f32 {
         let radius = rules.body().radius_m;
@@ -825,10 +888,9 @@ impl Walker {
             Posture::Lying(_) => LYING_TURN_RATE,
         };
         let limit = rate * counted(seconds);
-        let turn = turn_between(self.facing, yaw).clamp(-limit, limit);
-        let facing = self.facing + turn;
+        let facing = turned(self.facing, yaw, limit);
         if let Posture::Lying(lying) = &mut self.posture {
-            if turn == 0. {
+            if facing == self.facing {
                 return;
             }
             let Some(turned) = room_to_lie(self.feet, facing, solid, rules) else {
@@ -2356,7 +2418,11 @@ mod tests {
             -level_way(forward(), 0., 1.4, 0.05)
         );
         keys.press(KeyCode::KeyW);
-        assert_eq!(steering(&keys), Steering::default());
+        let nowhere = Steering {
+            holds_w: true,
+            ..default()
+        };
+        assert_eq!(steering(&keys), nowhere);
     }
 
     #[test]

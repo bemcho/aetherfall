@@ -24,13 +24,14 @@ use super::{
     hud_model::proved_card,
     layout::Place,
     library::OpenLibrary,
+    month_words::date_words,
     pick::HomeSelection,
     preview::{
         PROGRESS_SCALE, Session, advance_hint, bench_progress_caption, header_row, progress_track,
     },
     refusal::home_refusal_line,
     scene::proved_findings,
-    text::{HomeText, away_line, board_proved_line, date_line, discovery_name, due_line},
+    text::{HomeText, away_line, board_proved_line, discovery_name, due_line},
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     trial_card::{ShowTheTrial, waiting_trial},
     ui_toggle::{HomeWindows, OpenInFull, WindowsInFull},
@@ -46,8 +47,6 @@ const WINDOW_WIDTH_PX: f32 = 560.0;
 const WINDOW_MAX_PERCENT: f32 = 96.0;
 /// Two halls stand side by side from here on; a narrower window puts them under each other.
 const HALL_MIN_WIDTH_PX: f32 = 220.0;
-/// Under the tree wall and the cards, which its buttons open over it.
-const WINDOW_LAYER: i32 = 2;
 
 /// The window, with every word it shows.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
@@ -173,7 +172,7 @@ fn show_the_science_bench(
 impl ScienceBench {
     fn of(sim: &HomeSim, text: &HomeText, advance: &'static str) -> Self {
         Self {
-            date: date_line(sim, sim.ledger().day),
+            date: date_words(sim, text),
             advance,
             halls: hall_lines(sim, text, PROGRESS_SCALE).map(|line| Hall::of(sim, &line, text)),
             findings: findings(sim, text),
@@ -430,7 +429,6 @@ fn spawn_window(commands: &mut Commands) -> Entity {
             FirstLine::TITLE,
             widgets::dialog_at(node),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
-            GlobalZIndex(WINDOW_LAYER),
             SCIENCE_BENCH_WINDOW,
         ))
         .observe(close_on_escape)

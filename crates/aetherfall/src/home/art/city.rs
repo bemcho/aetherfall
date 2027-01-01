@@ -158,12 +158,14 @@ struct FilePin<'a> {
 /// the four lantern pillars. The two lantern towers have a door, a stair and a terrace one can walk on,
 /// and their boxes in the table are as wide as the terraces. Streets, heights, water, maps and plants
 /// still match R26.
+/// R28 closes the stone inside both lantern towers, so that neither sky nor water shows through a wall
+/// one looks at from the stair. Only their near models and the walking ground differ from R27.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r27/city",
+    folder_in_data: "release-2c4e6706-r28/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea",
-        register_pin: "a5199a6169748e80da9974b88105e4c99140f177c2d38822939240f84480e7be",
+        placement_pin: "e5d731cda8dfb542b1aca4b915b3b2b5adb6be5b458c88729a79d6fd21c988ad",
+        register_pin: "b86004561800a8bf5724386ad824cf4857dc29b68daffe5c89184ac7cb0db0e0",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

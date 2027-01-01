@@ -26,6 +26,7 @@ use bevy::{
 use super::{
     BELOW_TOP_ROW_PX, HomeScene,
     driver::{HomeGame, HomeLook, HomeReplay, HomeSystems},
+    escape::{ClosesOnEscape, EscapePressed},
     hud::area_ink,
     hud_format::whole_aether,
     input::{ClickSolids, place_under},
@@ -84,10 +85,8 @@ const PANEL_WIDTH_PX: f32 = CARDS_AND_TILE_WIDTH_PX
     + FIELD_WIDTH_PX
     + COLUMN_GAP_PX
     + (CARD_INSET_PX + SURFACE_BORDER_PX) * 2.0;
-/// The panel sits above the home hint (z 1) and the preview panels (z 2), below the news digest
-/// (z 4 and 5); the dragged card's ghost rides above all of them and below the template dialogs.
-const PANEL_LAYER: i32 = 3;
-const GHOST_LAYER: i32 = 6;
+/// The dragged card's ghost rides above every window and below the modals.
+const GHOST_LAYER: i32 = widgets::FRONT_LAYER + 1;
 /// The ghost hangs this far right of and below the pointer, so the drop place stays visible.
 const GHOST_OFFSET_PX: Vec2 = Vec2::new(12.0, 12.0);
 /// The five ring fields with no cards in the slice, in ring order (V2 L597, L1525).
@@ -329,15 +328,21 @@ fn close_on_leaving_home(mut open: ResMut<TreeWallOpen>, mut drag: ResMut<TreeDr
 fn mount_panel(
     open: Res<TreeWallOpen>,
     panels: Query<Entity, With<TreeWallPanel>>,
+    ghosts: Query<Entity, With<TreeGhost>>,
+    mut drag: ResMut<TreeDrag>,
     game: Res<HomeGame>,
-    look: Res<HomeLook>,
-    theme: Res<UiTheme>,
+    (look, theme): (Res<HomeLook>, Res<UiTheme>),
     mut commands: Commands,
 ) {
     if !open.0 {
         for panel in &panels {
             commands.entity(panel).despawn();
         }
+        // Nothing is left that would hear the release of a dragged card.
+        for ghost in &ghosts {
+            commands.entity(ghost).despawn();
+        }
+        drag.cancel();
     } else if panels.is_empty() {
         let wall = WallLook {
             theme: &theme,
@@ -448,12 +453,13 @@ fn spawn_panel(commands: &mut Commands, wall: WallLook) {
             HomeScene,
             TREE_WALL_WINDOW,
             HeaderIsFull,
-            GlobalZIndex(PANEL_LAYER),
+            ClosesOnEscape,
             widgets::panel_at(panel_node()),
             UiTransform::from_translation(Val2::percent(-50.0, 0.0)),
         ))
         // The panel takes the pointer, so a release over it is never a release over the world.
         .insert(Pickable::default())
+        .observe(close_on_escape)
         .with_children(|panel| {
             spawn_header_row(panel, wall);
             let mut scroll = panel.spawn(scrolling_columns());
@@ -703,6 +709,10 @@ fn spawn_hint(row: &mut ChildSpawnerCommands, wall: WallLook) {
 }
 
 fn close_panel(_activate: On<Activate>, mut open: ResMut<TreeWallOpen>) {
+    open.0 = false;
+}
+
+fn close_on_escape(_escape: On<EscapePressed>, mut open: ResMut<TreeWallOpen>) {
     open.0 = false;
 }
 
@@ -1945,6 +1955,27 @@ mod tests {
         drag_end(&mut app, window, card, hall);
         let storm_salt = assign_job(BENCH_1, research(STORM_SALT));
         assert_eq!(outbox(&app), [storm_salt]);
+    }
+
+    /// As Escape does with the button still down.
+    #[test]
+    fn a_wall_that_closes_during_a_drag_ends_the_drag() {
+        let scratch = Scratch::new("tree-wall-close-in-drag");
+        let (mut app, window) = wall_app(&scratch);
+        let long_count = card_entity(&mut app, LONG_COUNT);
+        drag_start(&mut app, window, long_count);
+        assert_eq!(ghosts(&mut app), 1);
+
+        app.world_mut().resource_mut::<TreeWallOpen>().0 = false;
+        app.update();
+        assert_eq!(ghosts(&mut app), 0);
+        assert!(drag_is_idle(&app));
+
+        app.world_mut().resource_mut::<TreeWallOpen>().0 = true;
+        app.update();
+        let storm_salt = card_entity(&mut app, STORM_SALT);
+        drag_start(&mut app, window, storm_salt);
+        assert_eq!(ghosts(&mut app), 1, "the next card can be dragged");
     }
 
     #[test]

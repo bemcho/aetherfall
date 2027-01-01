@@ -95,10 +95,12 @@ use super::{
         summary_v3_lines, tender_card_text, use_button_lines, use_object_name, was_fixed_line,
     },
     trial_card::{TrialPutAside, trial_on_screen},
-    ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
+    ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, home_ui_shown},
     views::confirm_label,
+    window_order::WindowOrder,
 };
 use crate::{
+    camera::a_card_picks_with_the_arrows,
     driver::LookAt,
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
@@ -107,7 +109,7 @@ use crate::{
         Elevation, FirstLine, SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme,
         icons::ResearchPill, whole_rows,
     },
-    widgets::{self, Draggable, MODAL_LAYER, TextStyle, WindowHeader},
+    widgets::{self, Draggable, MODAL_LAYER, OpensInFront, TextStyle, WindowHeader},
 };
 
 // Look values from MOCK TenderCard: the panel's width and padding, the seal columns' gap, padding
@@ -146,8 +148,6 @@ const CLOSE_DIALOG_WIDTH_PX: f32 = 520.0;
 const FREE_USE_ROW_RULE_PX: f32 = 1.0;
 const CALL_BANNER_WIDTH_PX: f32 = 420.0;
 const CALL_BANNER_BELOW_DOOR_PX: f32 = 12.0;
-// Above the HUD panels and the key hint chip.
-const CARD_Z: i32 = 10;
 const TENDER_WINDOW: Draggable = Draggable("tender");
 const FREE_USE_WINDOW: Draggable = Draggable("free_use");
 const BENCH_PANEL_WINDOW: Draggable = Draggable("bench_panel");
@@ -347,7 +347,7 @@ pub fn add_cards(app: &mut App) {
             Update,
             (
                 press_the_default_button_on_enter,
-                move_the_quiet_pick_with_the_arrows,
+                move_the_quiet_pick_with_the_arrows.run_if(a_card_picks_with_the_arrows),
             )
                 .in_set(HomeSystems::Input)
                 .run_if(keys_on_world())
@@ -493,26 +493,26 @@ fn take_down_the_filed_toast(
     }
 }
 
-/// Enter presses the enabled default button of the topmost card the player sees in full; a disabled
-/// one (Confirm before a seal is picked) ignores it.
+/// Enter presses the enabled default button of the card in front; a disabled one (Confirm before a
+/// seal is picked) ignores it. Under another window the card is not in front: the player may not
+/// see what Enter would order.
 fn press_the_default_button_on_enter(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
-    cards: Query<(Entity, &GlobalZIndex, &ZIndex), With<HomeCard>>,
-    in_full: WindowsInFull,
+    cards: Query<Entity, With<HomeCard>>,
+    order: WindowOrder,
     children: Query<&Children>,
     defaults: Query<(), (With<DefaultButton>, Without<InteractionDisabled>)>,
 ) {
     if !keys.just_pressed(KeyCode::Enter) {
         return;
     }
-    let Some((topmost, ..)) = cards
-        .iter()
-        .filter(|(card, ..)| in_full.shows_panel(*card))
-        .max_by_key(|(_, layer, within)| (layer.0, within.0))
-    else {
+    let Some(topmost) = order.front_of(cards) else {
         return;
     };
+    if order.lies_under_a_window(topmost) {
+        return;
+    }
     let pressed = children
         .iter_descendants(topmost)
         .find(|&entity| defaults.contains(entity));
@@ -652,7 +652,7 @@ pub(super) fn spawn_raised_card(
             BackgroundColor(UiTheme::PANEL_BG),
             BorderColor::all(UiTheme::PANEL_BORDER),
             UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
-            GlobalZIndex(CARD_Z),
+            OpensInFront,
             Pickable::default(),
         ))
         .id()
@@ -2803,14 +2803,22 @@ fn show_the_free_use_panel(
     let wanted = (free_use_open(&game.sim) && !later.0 && !covered)
         .then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)))
         .filter(|rows| !rows.0.is_empty());
-    if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
+    let shown = shown.iter().next();
+    if shown.map(|(_, rows)| rows) == wanted.as_ref() {
         return;
     }
-    for (panel, _) in &shown {
-        commands.entity(panel).despawn();
-    }
-    if let Some(rows) = wanted {
-        spawn_free_use_panel(&mut commands, &theme, &look.text, rows);
+    match (shown, wanted) {
+        (Some((panel, _)), Some(rows)) => {
+            // New words are no new opening: the panel keeps its place among the windows.
+            commands.entity(panel).despawn_children();
+            write_free_use_panel(&mut commands, panel, &theme, &look.text, rows);
+        }
+        (Some((panel, _)), None) => commands.entity(panel).despawn(),
+        (None, Some(rows)) => {
+            let panel = spawn_free_use_panel(&mut commands);
+            write_free_use_panel(&mut commands, panel, &theme, &look.text, rows);
+        }
+        (None, None) => {}
     }
 }
 
@@ -2864,20 +2872,24 @@ fn put_the_free_use_panel_aside(_activate: On<Activate>, mut later: ResMut<FreeU
 }
 
 /// The title, one row per button, then the note beside "Later", the default.
-fn spawn_free_use_panel(
-    commands: &mut Commands,
-    theme: &UiTheme,
-    text: &HomeText,
-    rows: FreeUseRows,
-) {
-    let card = spawn_raised_card(
+fn spawn_free_use_panel(commands: &mut Commands) -> Entity {
+    spawn_raised_card(
         commands,
         FREE_USE_PANEL_WIDTH_PX,
         FirstLine::TITLE,
         (FreeUsePanel, FREE_USE_WINDOW, HoldsTheClock),
         CardSurface::Panel,
         percent(96),
-    );
+    )
+}
+
+fn write_free_use_panel(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    text: &HomeText,
+    rows: FreeUseRows,
+) {
     commands.spawn((
         ChildOf(card),
         WindowHeader,
@@ -3839,28 +3851,10 @@ mod tests {
         app
     }
 
-    // Picking turns WindowEvent into PointerScroll. The Table reads the raw wheel separately.
     fn wheel_at(app: &mut App, point: Vec2, y: f32) {
-        use bevy::{
-            input::{
-                mouse::{MouseScrollUnit, MouseWheel},
-                touch::TouchPhase,
-            },
-            window::WindowEvent,
-        };
-        let window = the_one::<PrimaryWindow>(app);
-        ui_fixtures::point_at(app, window, point);
-        let wheel = MouseWheel {
-            unit: MouseScrollUnit::Pixel,
-            x: 0.,
-            y,
-            window,
-            phase: TouchPhase::Moved,
-        };
-        app.world_mut().write_message(wheel);
-        app.world_mut()
-            .write_message(WindowEvent::MouseWheel(wheel));
-        app.update();
+        let screen = the_one::<PrimaryWindow>(app);
+        let unit = bevy::input::mouse::MouseScrollUnit::Pixel;
+        ui_fixtures::wheel_at(app, screen, point, unit, y);
     }
 
     fn check_card_wheel<C: Component, B: Component>(app: &mut App) {
@@ -4336,7 +4330,9 @@ mod tests {
                             assert_eq!(rows.len(), 2);
                             rows.truncate(count_rows);
                             let rows = FreeUseRows(rows);
-                            spawn_free_use_panel(&mut commands, &theme, &look.text, rows.clone());
+                            let panel = spawn_free_use_panel(&mut commands);
+                            let text = &look.text;
+                            write_free_use_panel(&mut commands, panel, &theme, text, rows.clone());
                             spawn_close_dialog(&mut commands, &theme, &look.text, rows);
                             spawn_gate_card(&mut commands, &theme, &look.text);
                         },
@@ -5334,6 +5330,21 @@ mod tests {
 
     fn ids(buttons: &[(Entity, String)]) -> Vec<&str> {
         buttons.iter().map(|(_, id)| id.as_str()).collect()
+    }
+
+    /// As a new window it would jump before one that the player opened over it.
+    #[test]
+    fn a_free_use_panel_with_new_rows_stays_the_same_window() {
+        let mut app = free_use_app(free_use_sim());
+        let panel = the_one::<FreeUsePanel>(&mut app);
+        let world = app.world_mut();
+        world.get_mut::<FreeUseRows>(panel).unwrap().0.pop();
+
+        frames(&mut app, 2);
+
+        assert_eq!(the_one::<FreeUsePanel>(&mut app), panel);
+        let buttons = free_use_buttons(&mut app);
+        assert_eq!(ids(&buttons), ["PLA-2c.People", "PLA-2c.Planet"]);
     }
 
     #[test]

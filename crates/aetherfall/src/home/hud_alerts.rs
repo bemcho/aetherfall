@@ -16,12 +16,13 @@ use gt_settings::{Actions, settings_closed};
 
 use super::{
     HomeLook,
+    alert_rows::{BarFit, add_alert_rows, more_notices, notice_rows, turn_the_rows},
     driver::{HomeEventMsg, HomeGame, HomeSystems},
     hud::{
         BOARD_MEASURES, BoardCause, BoardValue, HomeHud, HudState, fly, sync_board, sync_text,
         update_hud_state, write_text,
     },
-    hud_model::{Alert, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
+    hud_model::{Alert, AlertKind, Alerts, BenchView, CARD_FACTIONS, SelectionView, alert_for},
     layout::Place,
     text::{HomeText, faction_name, measure_name},
 };
@@ -152,8 +153,10 @@ pub(crate) fn add(app: &mut App) {
         .add_systems(
             Update,
             (
-                collect_alerts.run_if(resource_exists::<HomeGame>),
-                sync_alerts_bar.after(collect_alerts),
+                (collect_alerts, take_the_notices_of_benches_at_work)
+                    .chain()
+                    .run_if(resource_exists::<HomeGame>),
+                sync_alerts_bar.after(take_the_notices_of_benches_at_work),
                 sync_selection_panel
                     .after(update_hud_state)
                     .before(sync_board),
@@ -175,6 +178,7 @@ pub(crate) fn add(app: &mut App) {
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         );
+    add_alert_rows(app);
 }
 
 /// Fill the alert list from the frame's events, one home step at a time: a step's events decide
@@ -223,6 +227,12 @@ fn prompt_answered_by(event: &HomeEvent) -> Option<Prompt> {
         HomeEvent::TrialChosen { discovery, .. } => Some(Prompt::Trial {
             discovery: discovery.clone(),
         }),
+        HomeEvent::EventAnswered { id, .. } => Some(Prompt::Event { id: id.clone() }),
+        HomeEvent::LeadPicked { project, .. } => Some(Prompt::Leads { project: *project }),
+        HomeEvent::TenderFiled { .. } => Some(Prompt::Tender),
+        HomeEvent::Called => Some(Prompt::Call),
+        HomeEvent::WeighingRecorded { .. } => Some(Prompt::AwaitResult),
+        HomeEvent::MonthClosed => Some(Prompt::Close),
         _ => None,
     }
 }
@@ -249,6 +259,23 @@ fn take_the_answered(alerts: &mut Alerts, prompt: Prompt, sim: &HomeSim, look: &
         .rposition(|alert| raised_on(alert.day).is_some_and(|raised| raised.text == alert.text));
     if let Some(index) = answered {
         alerts.take(index);
+    }
+}
+
+/// "Bench 1 is free" holds until the Bench has a job, whoever gave it. As the fixed nets end, both
+/// Benches are called free while a last round may still run: the Bench card does not call that one
+/// free, and neither does the bar.
+fn take_the_notices_of_benches_at_work(game: Res<HomeGame>, mut alerts: ResMut<HomeAlerts>) {
+    let benches = &game.sim.ledger().benches;
+    let is_over = |alert: &Alert| match (alert.kind, alert.place) {
+        (AlertKind::BenchFree, Some(Place::BenchHall(bench))) => {
+            benches[usize::from(bench.0)].project.is_some()
+        }
+        _ => false,
+    };
+    // Asked first: a list that is written to is drawn again.
+    if alerts.0.list().iter().any(is_over) {
+        alerts.0.take_all(is_over);
     }
 }
 
@@ -303,7 +330,7 @@ fn sync_alerts_bar(
     mut commands: Commands,
     theme: Res<UiTheme>,
     alerts: Res<HomeAlerts>,
-    bars: Query<Entity, With<AlertsBar>>,
+    bars: Query<(Entity, &widgets::DragBounds), With<AlertsBar>>,
     notifications: Query<Entity, With<Notification>>,
     mut shown: Local<Vec<Alert>>,
 ) {
@@ -317,8 +344,9 @@ fn sync_alerts_bar(
     }
     shown.clear();
     shown.extend_from_slice(list);
-    for bar in bars.iter().chain(notifications.iter()) {
-        commands.entity(bar).despawn();
+    let old_bars = bars.iter().map(|(bar, _)| bar);
+    for old in old_bars.chain(notifications.iter()) {
+        commands.entity(old).despawn();
     }
     if !wanted {
         return;
@@ -348,26 +376,34 @@ fn sync_alerts_bar(
             ),
         ),
     ));
+    // The letters keep their size, which goes by the room that the bar had.
+    let bounds = bars.iter().next().map(|(_, bounds)| bounds.0);
     commands
         .spawn((
             HomeHud,
             DespawnOnExit(AppState::Home),
             AlertsBar,
-            widgets::DragBounds::default(),
-            bevy::ui_widgets::ScrollArea,
+            widgets::DragBounds(bounds.unwrap_or_default()),
+            BarFit::default(),
             widgets::panel(Corner::AboveStrip),
             Draggable("alerts"),
             // The bar has no title, so the face around its buttons takes hold of it.
             WindowHeader,
         ))
+        .observe(turn_the_rows)
         .with_children(|bar| {
-            for (index, alert) in list.iter().enumerate() {
-                bar.spawn((
-                    HomeHud,
-                    widgets::alert_button(&theme, &alert.text, AlertButton(index)),
-                    AlertText,
-                ))
-                .observe(on_alert_click);
+            bar.spawn(notice_rows()).with_children(|rows| {
+                for (index, alert) in list.iter().enumerate() {
+                    rows.spawn((
+                        HomeHud,
+                        widgets::alert_button(&theme, &alert.text, AlertButton(index)),
+                        AlertText,
+                    ))
+                    .observe(on_alert_click);
+                }
+            });
+            for left_out in 1..list.len() {
+                bar.spawn(more_notices(&theme, left_out));
             }
         });
 }
@@ -443,7 +479,7 @@ pub(super) fn live_key_hint_height_px() -> f32 {
 }
 
 /// The height of one line of `text_px` text at Bevy's default line height.
-fn one_line_px(text_px: f32) -> f32 {
+pub(super) fn one_line_px(text_px: f32) -> f32 {
     match LineHeight::default() {
         LineHeight::RelativeToFont(scale) => text_px * scale,
         LineHeight::Px(px) => px,
@@ -867,16 +903,18 @@ mod tests {
         command::HomeEvent,
         ids::{BenchId, PlotId},
         ledger::TrialManner,
-        testkit::{Staged, act_accepted, run_to_tick, staged},
+        testkit::{Staged, act_accepted, open_event, run_to_tick, staged},
         time::dusk_of,
+        weighing::ResultName,
     };
+    use af_sim::ids::Faction;
     use bevy::{ecs::message::MessageCursor, input::ButtonState};
 
     use super::*;
     use crate::{
         home::{
             KeyHint,
-            cards::card_homes::quiet_say_sim,
+            cards::card_homes::{quiet_say_sim, staged_at},
             home_app_mounting,
             hud::{add_hud, fly_line, fly_to},
             input::isolate_walk_events,
@@ -1139,6 +1177,54 @@ mod tests {
         alerts.iter().map(|alert| alert.text.clone()).collect()
     }
 
+    /// The night of day 12, when Bench 1 is idle.
+    fn with_a_free_bench_on_the_bar() -> App {
+        let mut app = alert_app_on(staged_at(dusk_of(12) + 1));
+        app.update();
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert!(sim.ledger().benches[0].project.is_none());
+        let tick = sim.tick();
+        for event in [
+            HomeEvent::ShelfBuilt { plot: PlotId(0) },
+            HomeEvent::BenchFree { bench: BenchId(0) },
+        ] {
+            app.world_mut().write_message(HomeEventMsg { tick, event });
+        }
+        app.update();
+        app.update();
+        assert_eq!(alert_words(&app)[0], "Bench 1 is free, day 12");
+        app
+    }
+
+    #[test]
+    fn a_bench_that_has_work_again_takes_its_notice_off_the_bar_and_leaves_the_others() {
+        let mut app = with_a_free_bench_on_the_bar();
+        let job = app.world().resource::<HomeGame>().sim.offers(BenchId(0))[0].clone();
+        let bench = BenchId(0);
+        app.world_mut()
+            .resource_mut::<HomeGame>()
+            .outbox
+            .push(HomeAction::Assign { bench, job });
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let sim = &app.world().resource::<HomeGame>().sim;
+        assert!(sim.ledger().benches[0].project.is_some());
+        let words = alert_words(&app);
+        assert_eq!(words.len(), 1, "{words:?}");
+        assert!(!words[0].contains("is free"), "{words:?}");
+    }
+
+    #[test]
+    fn a_notice_of_a_free_bench_stays_while_the_bench_is_idle() {
+        let mut app = with_a_free_bench_on_the_bar();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(alert_words(&app)[0], "Bench 1 is free, day 12");
+    }
+
     #[test]
     fn naming_the_use_takes_its_alert_off_the_bar_and_leaves_the_others() {
         let mut app = alert_app_on(quiet_say_sim());
@@ -1202,6 +1288,80 @@ mod tests {
         };
         raise(&mut app, vec![chosen]);
         assert_eq!(alert_words(&app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn answering_an_event_takes_its_alert_off_the_bar() {
+        const HARVEST: &str = "bumper-harvest";
+        let mut sim = staged_at(dusk_of(12) + 1);
+        open_event(&mut sim, HARVEST);
+        let mut app = alert_app_on(sim);
+        app.update();
+        let asked = Prompt::Event { id: HARVEST.into() };
+        raise(&mut app, vec![HomeEvent::PromptOpened(asked.clone())]);
+        assert_eq!(alert_words(&app), ["Bumper harvest, day 12"]);
+
+        let answer = HomeAction::AnswerEvent {
+            id: HARVEST.into(),
+            choice: "share".into(),
+            bench: None,
+            project: None,
+        };
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.outbox.push(answer);
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let game = app.world().resource::<HomeGame>();
+        assert!(
+            !game.sim.ledger().prompts.contains(&asked),
+            "it is answered"
+        );
+        assert_eq!(alert_words(&app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_answer_takes_the_alert_of_its_own_question() {
+        let mut app = alert_app_on(trial_sim());
+        app.update();
+        let ledger = app.world().resource::<HomeGame>().sim.ledger();
+        let project = *ledger.projects.keys().next().expect("a topic at work");
+        let answers = [
+            (
+                Prompt::Leads { project },
+                HomeEvent::LeadPicked {
+                    project,
+                    card: LONG_COUNT.into(),
+                    by_default: true,
+                },
+            ),
+            (
+                Prompt::Tender,
+                HomeEvent::TenderFiled {
+                    faction: Faction::Tidewardens,
+                    area: Area::People,
+                    by_keepers: true,
+                },
+            ),
+            (Prompt::Call, HomeEvent::Called),
+            (
+                Prompt::AwaitResult,
+                HomeEvent::WeighingRecorded {
+                    result: ResultName::Weighed,
+                },
+            ),
+            (Prompt::Close, HomeEvent::MonthClosed),
+        ];
+        let questions = answers.iter().map(|(asked, _)| asked.clone());
+        raise(&mut app, questions.map(HomeEvent::PromptOpened).collect());
+        let mut left = alert_words(&app);
+        assert_eq!(left.len(), answers.len());
+        for (asked, answer) in answers {
+            raise(&mut app, vec![answer]);
+            left.pop();
+            assert_eq!(alert_words(&app), left, "{asked:?} is answered");
+        }
     }
 
     #[test]

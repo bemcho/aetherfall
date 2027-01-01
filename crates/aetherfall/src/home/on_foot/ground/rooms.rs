@@ -2,6 +2,7 @@
 //! cells, and what the walk asks of the house.
 
 use bevy::prelude::*;
+use gt_collision::BodySize;
 use serde::Deserialize;
 
 use super::{
@@ -25,6 +26,8 @@ pub(super) struct Rooms {
     /// Where the rooms' file answers: the rooms and the cells' border round them, as the baker writes
     /// it, so that a body at the box's face meets the same stone from both files.
     asked: Extent,
+    /// The rooms themselves, from the front's glass on. Nobody climbs in there.
+    behind_the_glass: Extent,
     pub(super) indoors: Indoors,
 }
 
@@ -46,8 +49,10 @@ impl Rooms {
             low: low + Vec3::Y * root,
             high: high + Vec3::Y * root,
         };
+        let to_the_glass = high.with_z(high.z.min(entry.glass_south));
         Ok(Self {
             asked: raised(asked_low, asked_high),
+            behind_the_glass: raised(low, to_the_glass),
             indoors: Indoors::behind(entry.glass_south, raised(low, high)),
         })
     }
@@ -58,25 +63,49 @@ impl Rooms {
 
     /// Between which shares of the straight way it leads through the box where the rooms answer.
     pub(super) fn part_of_way(&self, from: Vec3, to: Vec3) -> Option<(f32, f32)> {
-        let (mut enter, mut leave) = (0_f32, 1_f32);
-        for axis in 0..3 {
-            let (start, way) = (from[axis], to[axis] - from[axis]);
-            let (low, high) = (self.asked.low[axis], self.asked.high[axis]);
-            if way == 0.0 {
-                if start < low || start > high {
-                    return None;
-                }
-                continue;
-            }
-            let (one, other) = ((low - start) / way, (high - start) / way);
-            enter = enter.max(one.min(other));
-            leave = leave.min(one.max(other));
-        }
-        (enter < leave).then_some((enter, leave))
+        part_of_way_in(self.asked, from, to)
+    }
+
+    /// Whether `body`, on the straight way of its feet, comes into the box where the rooms answer.
+    pub(super) fn are_asked_on(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        is_met_by(self.asked, from, to, body)
+    }
+
+    /// Whether `body`, on the straight way of its feet, comes behind the glass of the front.
+    pub(super) fn are_entered_on(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        is_met_by(self.behind_the_glass, from, to, body)
     }
 
     /// From `at` to the box where the rooms answer, 0 inside it.
     pub(super) fn distance(&self, at: Vec3) -> f32 {
         at.distance(at.clamp(self.asked.low, self.asked.high))
     }
+}
+
+fn is_met_by(extent: Extent, from: Vec3, to: Vec3, body: BodySize) -> bool {
+    let aside = Vec3::new(body.radius_m, 0., body.radius_m);
+    let for_the_feet = Extent {
+        low: extent.low - aside - Vec3::Y * body.height_m,
+        high: extent.high + aside,
+    };
+    part_of_way_in(for_the_feet, from, to).is_some()
+}
+
+/// Between which shares of the straight way it leads through `extent`.
+fn part_of_way_in(extent: Extent, from: Vec3, to: Vec3) -> Option<(f32, f32)> {
+    let (mut enter, mut leave) = (0_f32, 1_f32);
+    for axis in 0..3 {
+        let (start, way) = (from[axis], to[axis] - from[axis]);
+        let (low, high) = (extent.low[axis], extent.high[axis]);
+        if way == 0.0 {
+            if start < low || start > high {
+                return None;
+            }
+            continue;
+        }
+        let (one, other) = ((low - start) / way, (high - start) / way);
+        enter = enter.max(one.min(other));
+        leave = leave.min(one.max(other));
+    }
+    (enter < leave).then_some((enter, leave))
 }

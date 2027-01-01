@@ -44,6 +44,7 @@ use super::{
     covenant_scene::tally_text,
     hud_format::{signed, whole_aether},
     hud_model::job_name,
+    month_words::words_of_day,
     save_slot::SaveError,
     tree_wall::can_ever_ask,
     views::hall_lines,
@@ -496,7 +497,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("saves.slot", &["n"]),
     ("saves.autosave", &[]),
     ("saves.empty", &[]),
-    ("saves.month", &["month", "day", "phase", "age"]),
+    ("saves.month", &["month", "date", "phase", "age"]),
     ("saves.earlier_rules", &["month"]),
     ("saves.age.now", &[]),
     ("saves.age.minute", &[]),
@@ -637,7 +638,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tallis", &[]),
     // The window "The Month".
     ("month.title", &[]),
-    ("month.date", &["date", "days"]),
+    ("month.date", &["d", "days"]),
     ("month.aim", &["n"]),
     ("month.purse", &["n"]),
     ("month.today", &[]),
@@ -721,6 +722,8 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("next.price", &["aether"]),
     ("next.free", &[]),
     ("next.time_until", &["d"]),
+    ("next.time_dawn", &["d"]),
+    ("next.time_dusk", &[]),
     ("next.time", &[]),
     ("next.begin_month", &[]),
     ("next.why.month_closed", &[]),
@@ -730,6 +733,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("next.why.short_aim", &["aim", "lacks", "gains"]),
     ("next.why.clock_waits", &[]),
     ("next.why.settled_on", &["d"]),
+    ("next.why.settled_at_once", &[]),
     ("next.why.settled_by_going", &[]),
     ("next.why.nothing_open", &[]),
     ("next.warn.purse_aim", &["n"]),
@@ -918,8 +922,8 @@ pub(super) fn check_placeholders(text: &str, placeholders: &[&str]) -> Result<()
     }
 }
 
-/// The date of `day` of the Month `sim` plays. Every date a window names comes from here, so none
-/// can name another Month's.
+/// The city's own date on `day` of the Month that `sim` plays, as the clock and the Tally lines name
+/// it. The windows count the days of the Month: `month_words::words_of_day`.
 pub fn date_line(sim: &HomeSim, day: Day) -> String {
     let date = sim.date_of(day);
     format!("Year {}, Month {}, day {}", date.year, date.month, date.day)
@@ -2228,7 +2232,7 @@ fn consequence_rows(say: &SayRecord, sim: &HomeSim, t: &HomeText) -> Vec<(String
     ]
 }
 
-/// "30 days, to Year 340, Month 2, day 15": the length, to the lamp's last covenant day.
+/// "30 days, to Day 45 of 45": the length, to the lamp's last covenant day.
 fn covenant_value(covenant: &Covenant, sim: &HomeSim, t: &HomeText) -> String {
     let key = match covenant.rider {
         Some(Rider::Shorten) => "say_card.covenant_days_shorten",
@@ -2237,7 +2241,7 @@ fn covenant_value(covenant: &Covenant, sim: &HomeSim, t: &HomeText) -> String {
     let last_day = covenant.day_begun + covenant.length_days - 1;
     t.line(key)
         .replace("{days}", &covenant.length_days.to_string())
-        .replace("{date}", &date_line(sim, last_day))
+        .replace("{date}", &words_of_day(last_day, sim, t))
 }
 
 /// "Lit, People, 30 / 30": the lamp, its area and the rings left of the covenant's length.
@@ -3155,7 +3159,7 @@ mod tests {
             let row = card.rows.iter().find(|(name, _)| name == label);
             row.unwrap().1.as_str()
         };
-        assert_eq!(value("Covenant"), "30 days, to Year 340, Month 3, day 30");
+        assert_eq!(value("Covenant"), "30 days, to Day 45 of 45");
         assert_eq!(value("Tally Wall"), weighed);
         let sim = closed(sim);
         let lines = summary_more_lines(&summary_of(&sim), &sim, &text);
@@ -4367,7 +4371,7 @@ mod tests {
             value(7),
             "300 banked (held 410 at the bell; at most 300). Not halved: you destroyed 3 anchors, not more than 4"
         );
-        assert_eq!(value(9), "30 days, to Year 340, Month 2, day 15");
+        assert_eq!(value(9), "30 days, to Day 45 of 45");
         assert_eq!(value(10), "Lit, People, 30 / 30");
         assert_eq!(
             value(12),

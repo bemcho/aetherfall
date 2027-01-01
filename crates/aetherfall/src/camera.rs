@@ -17,7 +17,7 @@ use gt_settings::{Actions, Dialog, ReduceMotion, settings_closed};
 use crate::convert::mix;
 use crate::driver::{LookAt, Match};
 use crate::home::{
-    HomeMode, MonthInView, ShownHouse,
+    HomeMode, MonthInView, MonthWindow, ShownHouse, WindowOrder,
     cards::QuietSayCard,
     cover_map::{self, CoverMap, HeightMap},
     driver::{HomeGame, HomeLook},
@@ -265,20 +265,45 @@ fn disable_edge_pan(mut cameras: Query<&mut OrbitControls, Added<OrbitControls>>
 
 type ArrowCards = Or<(With<QuietSayCard>, With<TrialCard>)>;
 
-pub(crate) fn a_card_picks_with_the_arrows(cards: Query<&Visibility, ArrowCards>) -> bool {
-    cards.iter().any(|shown| *shown != Visibility::Hidden)
+/// What the left and right arrows pick on. Neither a card nor The Month gets them under a window that
+/// the player can drag.
+#[derive(SystemParam)]
+pub(crate) struct ArrowPicks<'w, 's> {
+    cards: Query<'w, 's, (Entity, &'static Visibility), ArrowCards>,
+    months: Query<'w, 's, Entity, With<MonthWindow>>,
+    month: MonthInView<'w, 's>,
+    order: WindowOrder<'w, 's>,
 }
 
-/// The arrows pick on the Quiet Say card and on a Trial's while one is on screen, and a day in The
-/// Month while it is open. The mouse still moves the camera.
+impl ArrowPicks<'_, '_> {
+    fn are_on_a_card(&self) -> bool {
+        self.cards.iter().any(|(card, shown)| {
+            *shown != Visibility::Hidden && !self.order.lies_under_a_window(card)
+        })
+    }
+
+    fn are_in_the_month(&self) -> bool {
+        let is_covered = |month| self.order.lies_under_a_window(month);
+        !self.are_on_a_card() && self.month.is_in_view() && !self.months.iter().any(is_covered)
+    }
+}
+
+pub(crate) fn a_card_picks_with_the_arrows(picks: ArrowPicks) -> bool {
+    picks.are_on_a_card()
+}
+
+pub(crate) fn the_month_picks_with_the_arrows(picks: ArrowPicks) -> bool {
+    picks.are_in_the_month()
+}
+
+/// The camera pans with the arrows while nothing picks with them. The mouse still moves it.
 /// It runs in `Last`, where a card that F1 or F3 hides from the player is hidden, so an arrow held
 /// as the card comes on screen pans for one more frame.
 fn lend_the_arrows_to_what_picks_with_them(
-    cards: Query<&Visibility, ArrowCards>,
-    month: MonthInView,
+    picks: ArrowPicks,
     mut cameras: Query<&mut OrbitControls>,
 ) {
-    let are_lent = a_card_picks_with_the_arrows(cards) || month.is_in_view();
+    let are_lent = picks.are_on_a_card() || picks.are_in_the_month();
     let pan_keys = (!are_lent).then_some(PAN_KEYS);
     for mut controls in &mut cameras {
         if controls.pan_keys != pan_keys {

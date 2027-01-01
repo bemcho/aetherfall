@@ -17,7 +17,7 @@ use crate::{
         driver::HomeLook,
         hud::{HomeNotice, fly, show_in_notice},
         layout::Place,
-        month_window::OpenTheMonth,
+        month_window::{MonthView, OpenTheMonth},
         on_foot::OnFoot,
         pick::HomeSelection,
         tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
@@ -103,6 +103,7 @@ pub(super) struct Ways<'w, 's> {
     look: Res<'w, HomeLook>,
     clock_holders: Query<'w, 's, &'static Draggable, With<HoldsTheClock>>,
     tree_wall: ResMut<'w, TreeWallOpen>,
+    month: ResMut<'w, MonthView>,
     selection: ResMut<'w, HomeSelection>,
     tenders: MessageWriter<'w, OpenTenderCard>,
     looks: MessageWriter<'w, LookAt>,
@@ -135,12 +136,14 @@ impl Ways<'_, '_> {
         }
     }
 
-    /// On foot the view is the walker's own, and no flight moves it.
+    /// The Month would lie over the place. On foot the view is the walker's own, and no flight
+    /// moves it.
     fn show_from_above(&mut self, place: Place) {
         if self.walk.is_some() {
             let words = self.look.text.line("next.seen_from_above");
             show_in_notice(&mut self.notices, words);
         } else {
+            self.month.set_if_neq(MonthView::default());
             fly(&self.look.table, place, &mut self.looks);
         }
     }

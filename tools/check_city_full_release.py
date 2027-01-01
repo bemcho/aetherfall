@@ -6,7 +6,7 @@
 --version 2c4e6706-r16-ktx2 (R17's city too), --version 2c4e6706-r18-ktx2,
 --version 2c4e6706-r19-ktx2, --version 2c4e6706-r20-ktx2, --version 2c4e6706-r21-ktx2,
 --version 2c4e6706-r22-ktx2 --version 2c4e6706-r23-ktx2 --version 2c4e6706-r24-ktx2 --version 2c4e6706-r25-ktx2 --version 2c4e6706-r26-ktx2
-or --version 2c4e6706-r27-ktx2.
+--version 2c4e6706-r27-ktx2 or --version 2c4e6706-r28-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -84,7 +84,7 @@ RC09 = {
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8,
-# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23, R24, R25, R26 and the installed R27. R7 differs from R6 in its placement, maps, register,
+# R8e1, R9, R10, R11, R12, R13, R14, R15, R16, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27 and the installed R28. R7 differs from R6 in its placement, maps, register,
 # island, street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
 # maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
@@ -1479,6 +1479,8 @@ class LevelledKind(NamedTuple):
     earlier_counts: tuple = ()  # by kind, what other numbers a city before had: one mapping a city
     shortest: Mapping = MappingProxyType({})  # by kind whose pieces share a mesh at several
                                               # lengths, the least share of its size in depth
+    levels_apart: Mapping = MappingProxyType({})  # by kind whose shapes share a mesh name, the
+                                                  # most that each side of a piece's levels differs
 
     def allows(self, shape, scale):
         """Whether a piece of the kind `shape` may have the scale `scale`. A shortened piece is
@@ -1531,6 +1533,12 @@ SIDE_RAIL_COUNTS = {"bay": 205, "end": 205, "tip": 80}
 SIDE_RAIL_COUNTS_TO_R25 = {"bay": 40, "end": 14, "tip": 0}
 # The flights' bays of one rise share a mesh, and each is as long as its own scale makes it.
 SHORTEST_SIDE_RAIL = {"bay": 0.39}
+# East, up and south in the mesh's own units, the length of a run lying south. Measured on R27 and
+# R13's railing: the feet of a bay's bars end up to 0.612 apart, its ends 0.067, an end post's
+# sides 0.109.
+SIDE_RAIL_LEVELS_APART = {
+    "bay": {"min": (0.12, 0.62, 0.07), "max": (0.12, 0.08, 0.03)},
+    "end": {"min": (0.02, 0.01, 0.11), "max": (0.02, 0.01, 0.09)}}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
@@ -1559,7 +1567,8 @@ LEVELLED_KINDS = MappingProxyType({
                                turned=frozenset(SIDE_RAIL_COUNTS),
                                earlier_counts=(SIDE_RAIL_COUNTS_TO_R25,),
                                near_only=frozenset({"tip"}),
-                               shortest=SHORTEST_SIDE_RAIL),
+                               shortest=SHORTEST_SIDE_RAIL,
+                               levels_apart=SIDE_RAIL_LEVELS_APART),
     SHORT_STEP_PART: stone_kind("step of the short stairs", {"short": 216}),
     ROOF_GARDEN_PART: stone_kind("piece of the roof garden", ROOF_GARDEN_COUNTS,
                                  turned=frozenset({"stud"}), without_far=frozenset({"stud"}),
@@ -1673,6 +1682,28 @@ def levelled_pieces(doc, kind):
     return distances, stands
 
 
+def level_shapes(doc, kind):
+    """By piece and level, the box of the mesh that is placed, before its stand."""
+    shapes = defaultdict(dict)
+    for node in doc["nodes"]:
+        found = kind.name.fullmatch(node["name"])
+        boxes = primitive_boxes(doc, doc["meshes"][node["mesh"]])
+        shapes[found["kind"], found["place"] or ""][found["distance"]] = placed_bounds(
+            boxes, (0, 0, 0))
+    return shapes
+
+
+def require_one_shape(doc, kind):
+    """The levels of a piece are one shape, where the mesh's name cannot tell it from another's."""
+    for (shape, place), levels in level_shapes(doc, kind).items():
+        for side, limits in kind.levels_apart.get(shape, {}).items():
+            for axis, limit in enumerate(limits):
+                reached = {level: box[side][axis] for level, box in levels.items()}
+                require(max(reached.values()) - min(reached.values()) <= limit,
+                        f"{kind.noun} {shape}-{place}: its levels are not one shape, "
+                        f"{side} {'xyz'[axis]} {reached}, at most {limit} apart")
+
+
 def require_own_places(stands, kind):
     """No two pieces of one kind stand at one place, so that a doubled one cannot hide a lost one.
     Pieces of two kinds may: a rail stands at the place of its bars."""
@@ -1704,6 +1735,7 @@ def levelled_boxes(doc, name, kind):
         require(wanted, f"{kind.noun} {shape}-{place}: has no level in the {tier} tier")
         require(sorted(held) == sorted(wanted),
                 f"{kind.noun} {shape}-{place}: not one level each for {', '.join(wanted)}")
+    require_one_shape(doc, kind)
     require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
             f"a mesh that no node places {name}")
     return [box for node in doc["nodes"] for box in levelled_node_boxes(doc, node)]
@@ -1723,11 +1755,13 @@ def levelled_node_boxes(doc, node):
 
 def levelled_places(raw, name, kind):
     """What the two tiers of such a part have alike: each piece that is drawn at more than one
-    distance, where it stands and its turn."""
+    distance, where it stands, its turn and the shapes of the levels that both tiers have."""
     doc, _ = glb_chunks(raw, name)
     _, stands = levelled_pieces(doc, kind)
-    return sorted((piece, stand) for piece, stand in stands.items()
-                  if piece[0] not in kind.near_only)
+    shapes = level_shapes(doc, kind)
+    return sorted((piece, stand, [shapes[piece].get(level)
+                                  for level in kind.levels_of(piece[0], "distance")])
+                  for piece, stand in stands.items() if piece[0] not in kind.near_only)
 
 
 class NamedKind(NamedTuple):
@@ -3277,14 +3311,23 @@ R27_KTX2 = R26_KTX2._replace(
     table="b7ed8b36a357cd8e61919cf8dfb7f7fe5c18997f6d47b19f21cd040cccb63897",
     distance_bounds="155f2307e042a91c7cfa35c18015f2ab70e742c6992438e123b7e4b424be284d",
     sums="0b36197bf9c88d71ebf2e15bf1997612fe34e30038c17d4e5f217eff126d8383")
+# R28 closes the stone inside the two lantern towers, in their near models alone.
+R28_KTX2 = R27_KTX2._replace(
+    name="2c4e6706-r28-ktx2",
+    pins=MappingProxyType({
+        **R27_KTX2.pins,
+        PLACEMENT: "e5d731cda8dfb542b1aca4b915b3b2b5adb6be5b458c88729a79d6fd21c988ad",
+    }),
+    register="b86004561800a8bf5724386ad824cf4857dc29b68daffe5c89184ac7cb0db0e0",
+    sums="f45d008780adff70def82e64175e0d2a24b96d69a37031bf659d37aead7e58d2")
 # The release the game reads, for the tools that look at the installed city alone.
-INSTALLED = R27_KTX2
+INSTALLED = R28_KTX2
 COMPRESSED = MappingProxyType(
     {version.name: version
      for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2,
                      R12_KTX2, R13_KTX2, R14_KTX2, R15_KTX2, R16_KTX2,
                      R18_KTX2, R19_KTX2, R20_KTX2, R21_KTX2, R22_KTX2, R23_KTX2, R24_KTX2, R25_KTX2,
-                     R26_KTX2, R27_KTX2)})
+                     R26_KTX2, R27_KTX2, R28_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

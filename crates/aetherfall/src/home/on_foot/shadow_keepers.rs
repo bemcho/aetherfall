@@ -1,12 +1,14 @@
 //! Parts of the city that the eye looks through and the sun does not.
 
+use std::iter;
+
 use bevy::{camera::visibility::RenderLayers, ecs::system::SystemParam, prelude::*};
 
 /// What only the sun sees: it throws its shadow and is in no picture.
 pub(super) const FOR_THE_SUN: usize = 1;
 
-/// Takes what a node of the city draws out of the picture and leaves its shadow. Layers do not go
-/// down to a node's children, so each surface gets its own.
+/// Takes what a node of the city, or one surface of it, draws out of the picture and leaves its
+/// shadow. Layers do not go down to a node's children, so each surface gets its own.
 #[derive(SystemParam)]
 pub(super) struct ShadowKeepers<'w, 's> {
     commands: Commands<'w, 's>,
@@ -21,7 +23,7 @@ impl ShadowKeepers<'_, '_> {
         } else {
             RenderLayers::layer(FOR_THE_SUN)
         };
-        for surface in self.children.iter_descendants(node) {
+        for surface in iter::once(node).chain(self.children.iter_descendants(node)) {
             let Ok(layers) = self.surfaces.get(surface) else {
                 continue;
             };

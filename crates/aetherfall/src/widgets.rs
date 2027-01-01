@@ -20,7 +20,7 @@ use bevy::{
         },
     },
     prelude::*,
-    text::{Justify, LetterSpacing, LineBreak, LineHeight, TextLayout},
+    text::{ComputedTextBlock, Justify, LetterSpacing, LineBreak, LineHeight, TextLayout},
     transform::TransformSystems,
     ui::{
         ComputedUiRenderTargetInfo, InteractionDisabled, Pressed, UiScale, UiSystems,
@@ -38,7 +38,7 @@ use crate::{
         ButtonLook, ButtonState, CAPTION_LINE_PX, CAPTION_PX, CARD_BODY_LINE_PX, CARD_BODY_PX,
         CARD_INSET_PX, CARD_TITLE_PX, CONTROL_LABEL_PADDING, DIALOG_TITLE_LINE_PX, DIALOG_TITLE_PX,
         Elevation, MOTION_QUICK, PRESS_SINK_PX, RADIUS_BUTTON_PX, SECTION_SPACING_PX,
-        SECTION_TEXT_PX, UiFont, UiTheme,
+        SECTION_TEXT_PX, SURFACE_BORDER_PX, UiFont, UiTheme,
     },
 };
 
@@ -50,6 +50,9 @@ pub(crate) const CHIP_PADDING: UiRect = UiRect::axes(Val::Px(10.0), Val::Px(4.0)
 
 /// The `GlobalZIndex` of a Home modal: above every draggable window, so none can cover it.
 pub(crate) const MODAL_LAYER: i32 = 12;
+/// The cards and the windows that were brought to the front share this layer, the newest before the
+/// others: over the HUD's panels and the key hint, under the tray and the modals.
+pub(crate) const FRONT_LAYER: i32 = MODAL_LAYER - 2;
 
 pub(crate) const DOCKET_TOP_PX: f32 = 92.0;
 const GAP_PX: f32 = 8.0;
@@ -458,6 +461,40 @@ pub(crate) fn alert_button<M: Component>(theme: &UiTheme, text: &str, marker: M)
     raised_button(marker, ButtonLook::Brass, face, words)
 }
 
+/// The faces and words of the alert buttons, to size one that has no layout yet.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct AlertFaces<'w, 's> {
+    children: Query<'w, 's, &'static Children>,
+    faces: Query<'w, 's, &'static Node, (With<LiftVisual>, Without<DragBounds>)>,
+    words: Query<
+        'w,
+        's,
+        (
+            &'static ComputedTextBlock,
+            &'static ComputedUiRenderTargetInfo,
+        ),
+        With<AlertLabel>,
+    >,
+}
+
+impl AlertFaces<'_, '_> {
+    /// The size that the layout will give `button` with its words on one line. It is right between
+    /// `UiSystems::Content`, which measures the words, and the layout. Words that the layout wraps
+    /// into three or more lines are higher than this, so such a notice is cut in its first frame.
+    pub(crate) fn size_on_one_line(&self, button: Entity) -> Option<Vec2> {
+        let inner = |entity| self.children.get(entity).ok()?.first().copied();
+        let face = inner(button)?;
+        let (words, screen) = self.words.get(inner(face)?).ok()?;
+        let Val::Px(side) = self.faces.get(face).ok()?.padding.left else {
+            return None;
+        };
+        let words = words.buffer();
+        let words = Vec2::new(words.full_width(), words.height()).ceil() / screen.scale_factor();
+        let frame = Vec2::new(side + SURFACE_BORDER_PX, SURFACE_BORDER_PX) * 2.;
+        Some((words + frame).max(Vec2::splat(ACTION_HEIGHT_PX)))
+    }
+}
+
 /// Leave room for two lines inside a 44 px hit when the HUD only fits one narrow column.
 pub(crate) fn fit_alert_labels(
     bars: Query<&DragBounds>,
@@ -465,6 +502,9 @@ pub(crate) fn fit_alert_labels(
     mut faces: Query<&mut Node, With<LiftVisual>>,
 ) {
     let Ok(bounds) = bars.single() else { return };
+    if bounds.0.is_empty() {
+        return;
+    }
     const COMPACT_ALERT_WIDTH_PX: f32 = 300.;
     let (size, padding) = if bounds.0.width() < COMPACT_ALERT_WIDTH_PX {
         (SMALL_TEXT_PX, UiRect::horizontal(px(ACTION_GAP_PX / 2.)))
@@ -919,8 +959,10 @@ pub(crate) struct WindowPlaces {
     corners: BTreeMap<&'static str, Vec2>,
     /// Windows held where they stand until they are let go, unless the player moves them.
     pins: BTreeMap<&'static str, Vec2>,
-    /// The drags so far. Each raises its window above those dragged before it.
-    drags: i32,
+    /// Windows that come to the front with the next picture.
+    to_front: Vec<Draggable>,
+    /// How many windows came to the front so far. Each stands before those that came earlier.
+    turns: i32,
 }
 
 impl WindowPlaces {
@@ -944,6 +986,16 @@ impl WindowPlaces {
         self.pins.insert(window.0, corner);
     }
 
+    /// The window stands in front from the next picture on, if it is open by then.
+    pub(crate) fn bring_to_front(&mut self, window: Draggable) {
+        self.to_front.push(window);
+    }
+
+    fn next_turn(&mut self) -> ZIndex {
+        self.turns += 1;
+        ZIndex(self.turns)
+    }
+
     /// The window returns to the place the player gave it, or else to its own.
     pub(crate) fn unpin(&mut self, window: Draggable) {
         self.pins.remove(window.0);
@@ -953,6 +1005,30 @@ impl WindowPlaces {
         self.corners
             .get_mut(window.0)
             .or_else(|| self.pins.get_mut(window.0))
+    }
+}
+
+/// Stands before every window that is open when it opens, and again when this is inserted anew.
+#[derive(Component, Default)]
+#[require(GlobalZIndex = GlobalZIndex(FRONT_LAYER))]
+pub(crate) struct OpensInFront;
+
+/// A window that opened keeps its own layer, which a modal has over the others.
+fn bring_windows_to_the_front(
+    mut places: ResMut<WindowPlaces>,
+    opened: Query<Entity, Changed<OpensInFront>>,
+    windows: Query<(Entity, &Draggable)>,
+    mut commands: Commands,
+) {
+    for window in &opened {
+        commands.entity(window).insert(places.next_turn());
+    }
+    for name in std::mem::take(&mut places.to_front) {
+        for (window, _) in windows.iter().filter(|(_, window)| **window == name) {
+            commands
+                .entity(window)
+                .insert((GlobalZIndex(FRONT_LAYER), places.next_turn()));
+        }
     }
 }
 
@@ -1084,12 +1160,10 @@ fn move_grabbed_window(world: &mut World, window: Entity, from: Vec2, delta: Vec
     let mut places = world.resource_mut::<WindowPlaces>();
     places.corners.insert(name, corner);
     if raise {
-        places.drags += 1;
-        let z = ZIndex(places.drags);
-        let mut layers = world.query_filtered::<&GlobalZIndex, With<Draggable>>();
-        let top = layers.iter(world).map(|layer| layer.0).fold(0, i32::max);
-        let layer = GlobalZIndex(top);
-        world.entity_mut(window).insert((Dragged, layer, z));
+        let turn = places.next_turn();
+        world
+            .entity_mut(window)
+            .insert((Dragged, GlobalZIndex(FRONT_LAYER), turn));
     }
 }
 
@@ -1241,6 +1315,10 @@ pub(crate) fn add_widget_behaviour(app: &mut App) {
         .add_observer(forget_the_spot_of_a_label_off_the_scene)
         .add_systems(First, drag_windows.in_set(PickingSystems::PostInput))
         .add_systems(OnExit(AppState::Home), forget_window_places)
+        .add_systems(
+            PostUpdate,
+            bring_windows_to_the_front.before(UiSystems::Stack),
+        )
         .add_systems(
             PostUpdate,
             (keep_moved_windows_in_place, let_go_of_the_window)
@@ -1821,7 +1899,11 @@ pub(crate) mod ui_fixtures {
         asset::{AssetEventSystems, handle_internal_asset_events},
         camera::{CameraPlugin, visibility::update_frusta},
         image::{ImagePlugin, TextureAtlasPlugin},
-        input::{ButtonState, mouse::MouseButtonInput},
+        input::{
+            ButtonState,
+            mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel},
+            touch::TouchPhase,
+        },
         mesh::MeshPlugin,
         picking::DefaultPickingPlugins,
         render::{camera::camera_system, texture::ManualTextureViews},
@@ -2246,6 +2328,28 @@ pub(crate) mod ui_fixtures {
     /// The last update shows the layout the release left.
     pub(crate) fn release(app: &mut App, screen: Entity) {
         left_button(app, screen, ButtonState::Released);
+        app.update();
+    }
+
+    /// Picking turns the `WindowEvent` into a `PointerScroll`. The Table reads the raw wheel.
+    pub(crate) fn wheel_at(
+        app: &mut App,
+        screen: Entity,
+        position: Vec2,
+        unit: MouseScrollUnit,
+        y: f32,
+    ) {
+        point_at(app, screen, position);
+        let wheel = MouseWheel {
+            unit,
+            x: 0.,
+            y,
+            window: screen,
+            phase: TouchPhase::Moved,
+        };
+        app.world_mut().write_message(wheel);
+        app.world_mut()
+            .write_message(WindowEvent::MouseWheel(wheel));
         app.update();
     }
 
@@ -3198,7 +3302,7 @@ mod tests {
         settle(&mut app);
         let start = corner + ON_THE_HEADER;
         press_at(&mut app, screen, start);
-        assert_eq!(app.world().resource::<WindowPlaces>().drags, 0);
+        assert_eq!(app.world().resource::<WindowPlaces>().turns, 0);
         point_at(&mut app, screen, start + Vec2::Y * 60.0);
         assert!(app.world().get::<Dragged>(window).is_some());
         app.world_mut()
@@ -3389,7 +3493,7 @@ mod tests {
         );
         release(&mut app, screen);
         assert_eq!(app.world().get::<ZIndex>(window), Some(&ZIndex(0)));
-        assert_eq!(app.world().resource::<WindowPlaces>().drags, 0);
+        assert_eq!(app.world().resource::<WindowPlaces>().turns, 0);
         assert_eq!(corner_of(&app, window), corner);
         assert!(app.world().resource::<WindowPlaces>().corners.is_empty());
     }

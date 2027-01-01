@@ -98,6 +98,10 @@ pub(super) struct Balance {
     pub(super) climbing: super::climb_mode::ClimbInput,
     pub(super) reach: super::climb::ArmReach,
     pub(super) forward_held: bool,
+    /// The key itself, also where it does not lead forward.
+    pub(super) w_is_down: bool,
+    /// Where the direction keys lead in this picture, on (x, z). Zero without one.
+    pub(super) heading: Vec2,
     pub(super) ready: bool,
     pressed: bool,
     held: bool,

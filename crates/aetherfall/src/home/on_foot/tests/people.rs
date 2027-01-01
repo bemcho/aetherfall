@@ -32,6 +32,7 @@ const NEARLY: f32 = 0.001;
 const STONES_TOUCH: f32 = 0.002;
 const NORTH: Steering = Steering {
     forward: 1.,
+    holds_w: false,
     right: 0.,
     runs: false,
     crouches: false,
@@ -206,6 +207,7 @@ fn grip_waits_when_somebody_steps_onto_the_landing() {
     }
     let hanging = |w: Walker| matches!(w.posture, Posture::Climbing(c) if c.hanging());
     assert!(hanging(w));
+    assert!(!w.is_on_a_checked_way(), "the stone is read on");
     let adult = Somebody::at(0.1, -1.67).on_ground_at(2.28);
     let crowd = AmongPeople::of(adult.posts(), rules.body().radius_m, &on);
     let feet = w.feet;
@@ -216,6 +218,7 @@ fn grip_waits_when_somebody_steps_onto_the_landing() {
     );
     w.follow_keys(NORTH, 0., &on, &rules);
     assert!(!hanging(w));
+    assert!(w.is_on_a_checked_way(), "the stone stays as it is");
     for _ in 0..180 {
         climb::advance(&mut w, &on, 1. / 60.);
         if w.posture == Posture::Standing {
@@ -242,6 +245,28 @@ fn a_person_on_the_far_side_prevents_a_climb_even_after_takeoff() {
     assert_eq!(walker.posture, Posture::Standing);
     assert_eq!(walker.feet, Vec3::ZERO);
     assert_eq!(walker.velocity_m_s, Vec2::ZERO);
+}
+
+/// The same behind a low wall that only the hands take.
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+#[test]
+fn a_person_behind_a_low_wall_leaves_a_jump_and_no_hang() {
+    let on = climb::stone(&climb::obstacle(1., 0.3, 0.));
+    let rules = WalkRules::in_metres();
+    let adult = Somebody::at(0.1, -1.75);
+    let among = AmongPeople::of(adult.posts(), rules.body().radius_m, &on);
+    for rate in RATES {
+        let mut w = climb::ready();
+        w.balance.ready = true;
+        w.feet.z = -0.44;
+        climb::space(&mut w, &among);
+        assert!(matches!(w.posture, Posture::InTheAir(_)), "{w:?}");
+        for _ in 0..rate {
+            climb::advance(&mut w, &among, 1. / f32::from(rate));
+            assert!(!matches!(w.posture, Posture::Climbing(_)), "{w:?}");
+        }
+        assert!(w.posture == Posture::Standing && w.feet.z > -0.79, "{w:?}");
+    }
 }
 
 /// Start on clear stone, then let somebody enter the old or the remaining

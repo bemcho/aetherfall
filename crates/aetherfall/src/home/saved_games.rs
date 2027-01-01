@@ -40,6 +40,7 @@ use super::{
     },
     finished_months::{self, KeptMonth},
     hud_alerts::HomeAlerts,
+    month_words::date_words,
     save_slot::{SaveError, saved_line},
     text::{HomeText, phase_name},
     travel::Weighing,
@@ -698,7 +699,8 @@ impl SavedGames<'_> {
         }
     }
 
-    /// "Month 1, day 19, Dawn, 12 minutes ago", of the Month that `open` makes of the save.
+    /// "Month 1: Day 19 of 45, Dawn, 12 minutes ago", of the Month that `open` makes of the save. The
+    /// Month has the number that its finished save is named by.
     fn contents(
         &self,
         stored: Option<&StoredSave>,
@@ -707,11 +709,10 @@ impl SavedGames<'_> {
         let stored = stored.ok_or(Refusal::Unreadable)?;
         let sim = open(stored.file.clone())?;
         let text = &self.look.text;
-        let date = sim.date_of(sim.day());
         let month = text
             .line("saves.month")
-            .replace("{month}", &date.month.to_string())
-            .replace("{day}", &date.day.to_string())
+            .replace("{month}", &sim.month().to_string())
+            .replace("{date}", &date_words(&sim, text))
             .replace("{phase}", phase_name(text, sim.phase()))
             .replace("{age}", &age_line(stored.written, SystemTime::now(), text));
         Ok(if stored.file.made_with_other_rules(sim.data()) {
@@ -1224,9 +1225,11 @@ mod tests {
             hud_model::{Alert, AlertKind},
             input::PreviousSpeed,
             layout::Place,
+            month_window::OpenTheMonth,
             pick::HomeSelection,
             reach_tick, save_on_disk,
             save_slot::set_aside_path,
+            texts,
             unread_days::fixtures::{
                 FINISHED_DAYS_UNREAD, PAST_DAYS_UNREAD, block_the_copy, with_unread_days,
                 write_unread_days,
@@ -1479,7 +1482,7 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         assert_eq!(
             row(&mut app, FIRST).detail,
-            "Month 2, day 16, Dawn, just now"
+            "Month 2: Day 1 of 45, Dawn, just now"
         );
     }
 
@@ -1500,7 +1503,7 @@ mod tests {
         );
         let saved = row(&mut app, FIRST);
         assert_eq!(saved.name, "Slot 1");
-        assert_eq!(saved.detail, "Month 1, day 5, Night, just now");
+        assert_eq!(saved.detail, "Month 1: Day 5 of 45, Night, just now");
         assert_eq!(row(&mut app, SECOND).detail, "Empty");
         assert!(!autosave_path(&scratch).exists());
     }
@@ -1878,7 +1881,7 @@ mod tests {
         open(&mut app, SlotList::Load);
         assert_eq!(
             row(&mut app, Slot::Autosave).detail,
-            "Month 1, day 8, Commons, just now"
+            "Month 1: Day 8 of 45, Commons, just now"
         );
         load_from_the_open_window(&mut app, Slot::Autosave);
         assert_eq!(game(&app).sim.tick(), staged("board_day8").state.tick);
@@ -1969,7 +1972,7 @@ mod tests {
         assert!(shown.enabled);
         assert_eq!(
             shown.detail,
-            "Month 1, day 8, Commons, just now, with earlier rules"
+            "Month 1: Day 8 of 45, Commons, just now, older rules"
         );
         load_from_the_open_window(&mut app, FIRST);
         assert_eq!(game(&app).sim.tick(), file.state.tick);
@@ -2324,6 +2327,21 @@ mod tests {
 
         assert_eq!(game(&app).sim.state_hash(), finished.state_hash());
         assert_eq!(game(&app).sim.day_book(), &days);
+    }
+
+    #[test]
+    fn the_month_of_a_finished_month_that_is_looked_at_says_its_last_day() {
+        let scratch = Scratch::new("slots-finished-month-title");
+        let (mut app, _) = home_on_screen(&scratch);
+        keep_a_month(&scratch, 1);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+
+        load_a_finished_month(&mut app);
+        app.world_mut().trigger(OpenTheMonth);
+        frames(&mut app, 4);
+
+        let words = texts::<Text>(&mut app);
+        assert!(words.contains(&"Day 45 of 45".to_owned()), "{words:?}");
     }
 
     #[test]
@@ -2901,7 +2919,7 @@ mod tests {
             open_fully(&mut app, SlotList::Load);
             assert_eq!(
                 row(&mut app, FIRST).detail,
-                "Month 2, day 15, Commons, 59 minutes ago, with earlier rules"
+                "Month 1: Day 45 of 45, Commons, 59 minutes ago, older rules"
             );
             let drawn = Drawn::of(&mut app);
             drawn.assert_rows(&app, count);

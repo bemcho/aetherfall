@@ -1,4 +1,4 @@
-"""R27 stone at the west lodge and beyond the new terrace stairs, at both detail levels."""
+"""R28 stone at the west lodge and beyond the new terrace stairs, at both detail levels."""
 
 import os
 from pathlib import Path
@@ -33,9 +33,9 @@ class InstalledLodge(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        city = Path(os.environ.get("AETHERFALL_CITY_DIR") or data / "aetherfall/release-2c4e6706-r27/city")
+        city = Path(os.environ.get("AETHERFALL_CITY_DIR") or data / "aetherfall/release-2c4e6706-r28/city")
         if not city.exists() and not os.environ.get("AETHERFALL_CITY_DIR"):
-            raise unittest.SkipTest("R27 is not installed")
+            raise unittest.SkipTest("R28 is not installed")
         _, rows = registered_parts(city)
         parts = {p["id"]: p for p in rows}
         cls.lodge, cls.stairs = {}, {}

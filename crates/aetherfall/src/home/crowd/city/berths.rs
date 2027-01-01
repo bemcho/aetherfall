@@ -220,7 +220,8 @@ impl Spot {
 pub(super) enum BenchRefusal {
     /// No lane has room to turn off to it.
     NoWayIn,
-    /// The place before it lies in a lane or too near a bench already taken, or its way in does.
+    /// The place before it lies in a lane, or too near a bench already taken or something that stands
+    /// before it, or its way in does. Or the way in comes from behind, through the bench.
     InTheWay,
     /// The ground before it or on its way in has a hole.
     NoGround,
@@ -288,7 +289,15 @@ impl Taken<'_> {
             way_in: way_in(berth),
             reach_m: benches.reach_m,
         };
-        if !self.is_free(&spot) {
+        // The city names the bench itself among the things beside the ways.
+        let mut others = self.spots.iter();
+        let is_clear_of_others = others.all(|other| {
+            benches.is_at_or_behind(bench, other.at(), other.reach_m)
+                || spot.is_clear_of(other, self.room.between_parties_m)
+        });
+        let comes_from_before_it =
+            off_path_m(&spot.way_in, bench.at) >= distance(spot.at(), bench.at) - ROUNDING_M;
+        if !(self.is_off_every_lane(&spot) && is_clear_of_others && comes_from_before_it) {
             return Err(BenchRefusal::InTheWay);
         }
         if !self.carries_to_a_side(berth, benches.side_m) {
@@ -298,7 +307,13 @@ impl Taken<'_> {
             return Err(BenchRefusal::NotLevel);
         }
         self.spots.push(spot);
-        Ok(stop(node, StopKind::Bench(benches.seat_of(bench)), berth))
+        let seat = benches.seat_of(bench);
+        let kind = if bench.to_wait_on {
+            StopKind::BenchToWaitOn(seat)
+        } else {
+            StopKind::Bench(seat)
+        };
+        Ok(stop(node, kind, berth))
     }
 
     /// The shortest way in to a bench's place `at`, with the node it is reached from. People turn
@@ -327,16 +342,18 @@ impl Taken<'_> {
 
     /// Whether those in `spot` keep out of every lane and clear of everybody in a place taken.
     fn is_free(&self, spot: &Spot) -> bool {
+        let mut others = self.spots.iter();
+        self.is_off_every_lane(spot)
+            && others.all(|other| spot.is_clear_of(other, self.room.between_parties_m))
+    }
+
+    fn is_off_every_lane(&self, spot: &Spot) -> bool {
         let mut lanes = self.streets.lanes.iter();
         let is_clear_of = |lane: &Lane| {
             let off_middle_m = lane.half_width_m + spot.reach_m - ROUNDING_M;
             off_path_m(&lane.path, spot.at()) >= off_middle_m
         };
         lanes.all(is_clear_of)
-            && self
-                .spots
-                .iter()
-                .all(|other| spot.is_clear_of(other, self.room.between_parties_m))
     }
 
     /// Whether the walk map carries a party on its way in and in its berth. A party has the lane's

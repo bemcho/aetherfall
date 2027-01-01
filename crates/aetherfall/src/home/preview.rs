@@ -26,6 +26,7 @@ use super::{
     cards::BenchPanelCard,
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
     layout::Place,
+    month_words::date_words,
     scene::proved_findings,
     text,
     ui_toggle::RockCityView,
@@ -399,7 +400,7 @@ fn spawn(
                 body.spawn(header_row()).with_children(|details| {
                     details.spawn(widgets::styled_text(
                         theme,
-                        text::date_line(sim, sim.ledger().day),
+                        date_words(sim, &look.text),
                         TextStyle::Figure,
                     ));
                     label(
@@ -1395,7 +1396,7 @@ mod tests {
             &[
                 "Home overview",
                 "Preview",
-                "Year 340, Month 1, day 2",
+                "Day 2 of 45",
                 "125 Aether · Income +15 / day",
                 "Shelves · 0/2 built",
                 "ready on day 5",
@@ -1440,7 +1441,7 @@ mod tests {
         testkit::play_a_month(&mut first, "PLA-2c", Area::People);
         app.world_mut().resource_mut::<HomeGame>().sim = testkit::month_after(&first);
         tap(&mut app, KeyCode::F7);
-        assert_text(&mut app, &["Year 340, Month 2, day 16"]);
+        assert_text(&mut app, &["Day 1 of 45"]);
     }
 
     #[test]
@@ -1453,7 +1454,7 @@ mod tests {
         assert_panel(&app, Some(Panel::Home));
         assert!(app.world().get_entity(science_root).is_err());
         tap(&mut app, KeyCode::F5);
-        assert_text(&mut app, &["Year 340, Month 1, day 3"]);
+        assert_text(&mut app, &["Day 3 of 45"]);
         tap(&mut app, KeyCode::F8);
         assert_panel(&app, Some(Panel::Science));
         assert_text(&mut app, &["Long Count 2 / 10", "8 days left 20%"]);

@@ -4,6 +4,8 @@ use bevy::prelude::*;
 use gt_collision::{Flown, RollDirection, StepLimits, Support};
 use serde::Deserialize;
 
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+use super::walker::wanted_way;
 use super::{
     roll::{RollShow, Rolled},
     stone::Footing,
@@ -53,6 +55,10 @@ pub(super) struct Jump {
     /// Dropping or kicking backwards keeps the body facing the wall.
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     pub(super) from_grip: bool,
+    /// Where the player wanted to go at the take-off, or by the last key held since. A wall can
+    /// take the speed that shows it.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    wanted_way: Option<Vec2>,
     pub(super) from: Vec3,
     peak_y: f32,
     pub(super) rises_m_s: f32,
@@ -81,6 +87,8 @@ impl Jump {
             may_grab: true,
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
             from_grip: false,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            wanted_way: wanted_way(heading, velocity_m_s),
             level_m_s: if is_held_up {
                 heading * rules.walk_m_s
             } else {
@@ -102,6 +110,16 @@ impl Jump {
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
             may_grab: false,
             ..Self::new(from, velocity_m_s, Vec2::ZERO, rules)
+        }
+    }
+
+    /// Where the player wants to go: as the keys lead now, or without one as they did last.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn wanted_way(&self, heading: Vec2) -> Option<Vec2> {
+        if heading == Vec2::ZERO {
+            self.wanted_way
+        } else {
+            Some(heading)
         }
     }
 
@@ -132,6 +150,10 @@ impl Jump {
             self.pushed_m_s = Vec2::ZERO;
             (velocity_m_s, velocity_m_s)
         } else {
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            {
+                self.wanted_way = Some(heading);
+            }
             let (wanted, most) = (heading * self.fastest_m_s, rules.jump.bend_m_s2 * seconds);
             (self.level_m_s, self.level_m_s.move_towards(wanted, most))
         };

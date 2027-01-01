@@ -11,7 +11,7 @@ use super::{
 const BACK: f32 = 3.;
 
 /// A face `past` metres behind the front plane at each height, from x0 to x1.
-fn extruded(profile: &[(f32, f32)], x0: f32, x1: f32) -> Vec<Face> {
+pub(super) fn extruded(profile: &[(f32, f32)], x0: f32, x1: f32) -> Vec<Face> {
     profile
         .windows(2)
         .flat_map(|ends| {
@@ -67,7 +67,7 @@ fn stepped(tops: &[(f32, f32)], last_x: f32) -> Stone {
 }
 
 /// A wall between two points of the ground, `(x, z)`.
-fn upright(a: (f32, f32), b: (f32, f32), low: f32, high: f32) -> [Face; 2] {
+pub(super) fn upright(a: (f32, f32), b: (f32, f32), low: f32, high: f32) -> [Face; 2] {
     quad(
         Vec3::new(a.0, low, a.1),
         Vec3::new(b.0, low, b.1),
@@ -76,7 +76,7 @@ fn upright(a: (f32, f32), b: (f32, f32), low: f32, high: f32) -> [Face; 2] {
     )
 }
 
-fn level(y: f32, (x0, x1): (f32, f32), (z0, z1): (f32, f32)) -> [Face; 2] {
+pub(super) fn level(y: f32, (x0, x1): (f32, f32), (z0, z1): (f32, f32)) -> [Face; 2] {
     quad(
         Vec3::new(x0, y, z0),
         Vec3::new(x1, y, z0),
@@ -513,7 +513,7 @@ fn an_inner_corner_is_climbed_with_a_hand_on_each_wall() {
 }
 
 /// A bar along the whole face, from `front` to `back` metres past the plane.
-fn bar((front, back): (f32, f32), (low, high): (f32, f32)) -> Vec<Face> {
+pub(super) fn bar((front, back): (f32, f32), (low, high): (f32, f32)) -> Vec<Face> {
     let [near, far] = [front, back].map(|past| -(FRONT + past));
     [
         upright((-4., near), (4., near), low, high),
@@ -563,7 +563,7 @@ fn a_rail_over_a_wall_is_the_hold_and_the_floor_behind_the_finish() {
 }
 
 /// A bar at the front plane that climbs `rise` metres a metre across it.
-fn climbing_bar((low, high): (f32, f32), rise: f32) -> Vec<Face> {
+pub(super) fn climbing_bar((low, high): (f32, f32), rise: f32) -> Vec<Face> {
     let (near, far) = (-FRONT, -(FRONT + 0.08));
     let sheet = |(y0, z0): (f32, f32), (y1, z1): (f32, f32)| {
         let at = |x: f32, y: f32, z: f32| Vec3::new(x, y + rise * x, z);
@@ -652,22 +652,6 @@ fn a_bar_with_a_wall_close_behind_is_not_taken() {
 fn goes_over(on: &Stone, past: f32) {
     let w = climbs(on, SHORT_OF_THE_FACE, 0.);
     assert!(w.feet.y.abs() < 0.01 && w.feet.z < -(FRONT + past), "{w:?}");
-}
-
-/// Too thick for the clip's rear boot and too low for the vault to be tried
-/// again: the hands take it from the jump.
-#[test]
-fn a_low_wall_the_clip_does_not_fit_is_gone_over_by_the_hands() {
-    for (height, depth) in [(1., 0.2), (1., 0.3), (1.2, 0.2), (1.2, 0.3)] {
-        goes_over(&stone(&obstacle(height, depth, 0.)), depth);
-    }
-}
-
-#[test]
-fn a_low_handrail_on_a_slope_is_gone_over() {
-    let mut faces = floor(0., -5., 6.).to_vec();
-    faces.extend(climbing_bar((0.97, 1.), 0.30));
-    goes_over(&stone(&faces), 0.08);
 }
 
 /// A broad enough coping takes two boots side by side even when it is

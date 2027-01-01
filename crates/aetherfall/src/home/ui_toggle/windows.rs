@@ -32,7 +32,8 @@ const ICON_LINE_PX: f32 = 2.0;
 const TRAY_LEFT_PX: f32 = 220.0;
 const TRAY_MAX_WIDTH_PX: f32 = 636.0;
 
-/// The player opened this window, so it shows in full whatever they did with it before.
+/// The player opened this window, so it shows in full and in front, whatever they did with it
+/// before.
 #[derive(Event)]
 pub(crate) struct OpenInFull(pub Draggable);
 
@@ -454,6 +455,7 @@ fn bring_back_in_full(
 ) {
     let window = opened.event().0;
     places.unpin(window);
+    places.bring_to_front(window);
     match put_away.0.remove(window.0) {
         Some(PutAway::Minimized { .. }) => info!("Home window {} restored", window.0),
         Some(PutAway::Hidden) => info!("Home window {} shown", window.0),
@@ -769,7 +771,7 @@ mod tests {
     use af_cards::testkit::test_pack;
     use af_home::{ids::BenchId, sim::HomeSim, testkit::home, time::dusk_of};
     use af_news::date::day_of;
-    use bevy::{picking::hover::HoverMap, ui_widgets::ButtonPlugin};
+    use bevy::{input::mouse::MouseScrollUnit, picking::hover::HoverMap, ui_widgets::ButtonPlugin};
 
     use super::{
         fixtures::{
@@ -780,6 +782,7 @@ mod tests {
     use crate::{
         home::{
             HomeMode,
+            alert_rows::{BarFit, NoticeRows},
             cards::{
                 OpenTenderCard, add_cards,
                 card_homes::{free_use_sim, staged_at},
@@ -810,7 +813,7 @@ mod tests {
             ui_fixtures::{
                 EDGE_TOLERANCE_PX, SCREEN, add_ui_layout, drag, header_of, load_theme_fonts,
                 open_the_screen, point_at, press_at, rect_on_screen, release, resize_view,
-                window_named,
+                wheel_at, window_named,
             },
         },
     };
@@ -1747,14 +1750,19 @@ mod tests {
         }
     }
 
-    fn check_alert_scroll(app: &mut App) {
+    fn check_alert_scroll(app: &mut App, screen: Entity) {
         let bar = window_named(app, UNTITLED_BAR);
         let frame = rect_on_screen(app, bar);
-        let buttons = app.world().get::<Children>(bar).unwrap();
+        let rows = single_part::<NoticeRows>(app);
+        let buttons = app.world().get::<Children>(rows).unwrap();
         assert_eq!(buttons.len(), 4);
         let first = rect_on_screen(app, buttons[0]);
         let last = buttons[3];
-        assert!(frame.contains(first.min) && frame.contains(first.max));
+        assert!(
+            frame.contains(first.min) && frame.contains(first.max),
+            "{first:?} leaves {frame:?}, {:?}",
+            app.world().get::<BarFit>(bar)
+        );
         assert!(first.min.y - frame.min.y >= ACTION_GAP_PX);
         assert!(rect_on_screen(app, last).min.y > first.max.y);
         for &hit in buttons {
@@ -1763,15 +1771,18 @@ mod tests {
             assert!(rect.min.x - frame.min.x >= ACTION_GAP_PX);
             assert!(frame.max.x - rect.max.x >= ACTION_GAP_PX);
         }
-        app.world_mut().get_mut::<ScrollPosition>(bar).unwrap().y = 10000.;
-        settle(app);
+        let wheel = |app: &mut App, lines| {
+            wheel_at(app, screen, frame.center(), MouseScrollUnit::Line, lines);
+            settle(app);
+        };
+        wheel(app, -10.);
         let end = rect_on_screen(app, last);
         assert!(
             frame.contains(end.min) && frame.contains(end.max),
             "{frame:?} {end:?}"
         );
         assert!(frame.max.y - end.max.y >= ACTION_GAP_PX);
-        app.world_mut().get_mut::<ScrollPosition>(bar).unwrap().y = 0.;
+        wheel(app, 10.);
     }
 
     #[test]
@@ -1785,7 +1796,7 @@ mod tests {
                 resize_view(&mut app, screen, size, 1.);
                 settle(&mut app);
                 check_alert_neighbours(&mut app, size, link, readout, count);
-                check_alert_scroll(&mut app);
+                check_alert_scroll(&mut app, screen);
             }
             if count > 0 {
                 let tray = the_tray(&mut app);

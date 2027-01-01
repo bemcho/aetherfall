@@ -46,6 +46,23 @@ impl Ground {
     pub(in super::super) fn hold_around(&mut self, feet: Vec3, heading: Vec2) {
         self.hold_for_walker(feet, heading, BODY.radius_m);
     }
+
+    pub(in super::super) const fn is_reading(&self) -> bool {
+        self.coming.is_some()
+    }
+
+    pub(in super::super) const fn cell_units(&self) -> f32 {
+        self.cell_units
+    }
+
+    pub(in super::super) fn finish_reading(&mut self) {
+        let start = Instant::now();
+        while self.is_reading() {
+            assert!(start.elapsed() < WAIT, "the read never ends");
+            self.take_the_finished_read();
+            std::thread::yield_now();
+        }
+    }
 }
 
 const HOME: Cell = Cell { east: 0, south: 0 };
@@ -346,13 +363,20 @@ fn climbing_a_rail_across_cells_needs_both_tiles_a_clear_exit_and_dry_ground() {
     let start = Vec3::new(CELL - 0.79 * 3., HIGH_ROOT, 16.);
     let offset = start.with_y(0.);
     let rules = WalkRules::trial();
-    for (name, blocked, wet, missing) in [
-        ("clear", false, false, false),
-        ("wall", true, false, false),
-        ("pond", false, true, false),
-        ("lost", false, false, true),
+    // The clip takes the rail, and the hands alone the thicker wall. Its top
+    // is still too narrow to stand on.
+    let (rail, thick) = ((0.07, false), (0.22, true));
+    for (name, (depth, by_the_hands), blocked, wet, missing) in [
+        ("clear", rail, false, false, false),
+        ("wall", rail, true, false, false),
+        ("pond", rail, false, true, false),
+        ("lost", rail, false, false, true),
+        ("thick-clear", thick, false, false, false),
+        ("thick-wall", thick, true, false, false),
+        ("thick-pond", thick, false, true, false),
+        ("thick-lost", thick, false, false, true),
     ] {
-        let mut faces: Vec<_> = obstacle(1., 0.07, 0.)
+        let mut faces: Vec<_> = obstacle(1., depth, 0.)
             .into_iter()
             .map(|face| face.map(|p| offset + Vec3::new(-p.z, p.y, p.x) * 3.))
             .collect();
@@ -384,6 +408,7 @@ fn climbing_a_rail_across_cells_needs_both_tiles_a_clear_exit_and_dry_ground() {
             facing: -std::f32::consts::FRAC_PI_2,
             ..default()
         };
+        walker.balance.ready = by_the_hands;
         walker.follow_keys(
             Steering {
                 jumps: true,
@@ -398,13 +423,22 @@ fn climbing_a_rail_across_cells_needs_both_tiles_a_clear_exit_and_dry_ground() {
                 matches!(walker.posture, Posture::InTheAir(_)),
                 "{name}: {walker:?}"
             );
+            for _ in 0..120 {
+                walker.follow_keys(default(), 0., &on, &rules);
+                let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, 1. / 60.);
+                walker.step(&on, way, &rules, 1. / 60.);
+                assert!(
+                    !matches!(walker.posture, Posture::Climbing(_)),
+                    "{name}: {walker:?}"
+                );
+            }
             continue;
         }
         assert!(
             matches!(walker.posture, Posture::Climbing(_)),
             "{name}: {walker:?}"
         );
-        for _ in 0..120 {
+        for _ in 0..150 {
             walker.follow_keys(default(), 0., &on, &rules);
             let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, 1. / 60.);
             walker.step(&on, way, &rules, 1. / 60.);

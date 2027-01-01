@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import struct
 import tempfile
+from types import MappingProxyType
 from typing import NamedTuple
 import unittest
 from unittest.mock import patch
@@ -850,6 +851,10 @@ RETIRED_R26 = {"45578b8d1631abca9e6f0928715434b24fc81c441c2242ea489136cdc4fa40db
                "4db11c652b3011e6fded57be1432eee719696af11a98eadccaccd75d92a04c72",
                "53e0f991f8056a87a95c13e81db126dbc28c762446308f4af152893fa12059f2",
                "099d94ac4916ee263518e57f643197b3e0b64e6b2e417e70617f688b2028ade1"}
+# R27 pins replaced by the closed stone inside the lantern towers. Its table and far models stay.
+RETIRED_R27 = {"7f6835d982c391cda785b2d49c0e94a815bb91726f7e5bfcc4fbfe36661816ea",
+               "a5199a6169748e80da9974b88105e4c99140f177c2d38822939240f84480e7be",
+               "0b36197bf9c88d71ebf2e15bf1997612fe34e30038c17d4e5f217eff126d8383"}
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -2310,8 +2315,8 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(field=field):
                 self.assertEqual(getattr(r26, field), getattr(r25, field))
 
-    def test_the_r27_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
-        r26, r27 = release.R26_KTX2, release.INSTALLED
+    def test_the_r27_ktx2_pins_are_fixed(self):
+        r26, r27 = release.R26_KTX2, release.R27_KTX2
         self.assertEqual(r27.name, "2c4e6706-r27-ktx2")
         self.assertIs(release.COMPRESSED[r27.name], r27)
         self.assertEqual(r27.pins, dict(r26.pins) | {
@@ -2328,6 +2333,22 @@ class R6Ktx2Release(SyntheticCity):
         for field in set(r27._fields) - {"name", "pins", *own}:
             with self.subTest(field=field):
                 self.assertEqual(getattr(r27, field), getattr(r26, field))
+
+    def test_the_r28_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
+        r27, r28 = release.R27_KTX2, release.INSTALLED
+        self.assertEqual(r28.name, "2c4e6706-r28-ktx2")
+        self.assertIs(release.COMPRESSED[r28.name], r28)
+        self.assertEqual(r28.pins, dict(r27.pins) | {
+            release.PLACEMENT: "e5d731cda8dfb542b1aca4b915b3b2b5adb6be5b458c88729a79d6fd21c988ad",
+        })
+        own = {"register": "b86004561800a8bf5724386ad824cf4857dc29b68daffe5c89184ac7cb0db0e0",
+               "sums": "f45d008780adff70def82e64175e0d2a24b96d69a37031bf659d37aead7e58d2"}
+        for field, pin in own.items():
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r28, field), pin)
+        for field in set(r28._fields) - {"name", "pins", *own}:
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r28, field), getattr(r27, field))
 
     def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
@@ -2404,7 +2425,13 @@ class R6Ktx2Release(SyntheticCity):
                                   | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15
                                   | RETIRED_R16 | RETIRED_R18 | RETIRED_R19 | RETIRED_R20 | RETIRED_R21
                                   | RETIRED_R22 | RETIRED_R23 | RETIRED_R24
-                                  | RETIRED_R25 | RETIRED_R26)):
+                                  | RETIRED_R25 | RETIRED_R26),
+                                 (release.R28_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
+                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
+                                  | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15
+                                  | RETIRED_R16 | RETIRED_R18 | RETIRED_R19 | RETIRED_R20 | RETIRED_R21
+                                  | RETIRED_R22 | RETIRED_R23 | RETIRED_R24
+                                  | RETIRED_R25 | RETIRED_R26 | RETIRED_R27)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
                     with self.subTest(field=field):
@@ -2428,7 +2455,7 @@ class R6Ktx2Release(SyntheticCity):
                         release.R12_KTX2, release.R13_KTX2, release.R14_KTX2,
                         release.R15_KTX2, release.R16_KTX2, release.R18_KTX2, release.R19_KTX2,
                         release.R20_KTX2, release.R21_KTX2, release.R22_KTX2, release.R23_KTX2, release.R24_KTX2, release.R25_KTX2,
-                        release.R26_KTX2, release.R27_KTX2):
+                        release.R26_KTX2, release.R27_KTX2, release.R28_KTX2):
             with self.subTest(version=version.name):
                 with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
                         patch("sys.argv", ["check", "city", "--version", version.name]), \
@@ -5273,7 +5300,7 @@ class HouseDomes(DomesCity):
         for later in (release.R12_KTX2, release.R13_KTX2, release.R14_KTX2, release.R15_KTX2,
                       release.R16_KTX2, release.R18_KTX2, release.R19_KTX2,
                       release.R20_KTX2, release.R21_KTX2, release.R22_KTX2, release.R23_KTX2, release.R24_KTX2, release.R25_KTX2,
-                        release.R26_KTX2, release.R27_KTX2):
+                        release.R26_KTX2, release.R27_KTX2, release.R28_KTX2):
             self.assertEqual(earlier.pop(later.name).dome_parts, frozenset(release.DOME_KINDS))
         for version in (release.original(), *earlier.values(), release.R8_FORM,
                         release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
@@ -5888,7 +5915,8 @@ class IslandSeams(unittest.TestCase):
         self.assertEqual([name for name, version in release.COMPRESSED.items() if version.seam_part],
                          [release.R18_KTX2.name, release.R19_KTX2.name, release.R20_KTX2.name,
                           release.R21_KTX2.name, release.R22_KTX2.name, release.R23_KTX2.name, release.R24_KTX2.name, release.R25_KTX2.name,
-                          release.R26_KTX2.name, release.R27_KTX2.name])
+                          release.R26_KTX2.name, release.R27_KTX2.name,
+                          release.R28_KTX2.name])
 
     def test_one_file_of_the_seams_makes_a_draft_an_r18(self):
         for tier in release.TIERS:
@@ -5999,6 +6027,74 @@ class PiecesOfR13(PieceRules, TowersCity):
         self.assertAlmostEqual(wide[1], wide[0] / 2)
         self.assertAlmostEqual(short["max"][1], whole["max"][1])
         self.assertAlmostEqual(short["min"][2], whole["min"][2])
+
+
+class ShapesOfTheSideRails(unittest.TestCase):
+    """All bays of one level bear one mesh name, however long they are, so the name cannot tell
+    that a level is another piece's."""
+
+    KIND = release.LEVELLED_KINDS["side-rails"]._replace(
+        counts={"bay": 2, "end": 1, "tip": 1}, earlier_counts=())
+    DEPTHS = {"bay-long": 12, "bay-short": 9, "end-last": 1, "tip-last": 0.5}
+
+    def railing(self, tier="detail", drawn=MappingProxyType({}), moved_side=None):
+        """The GLB JSON of a railing whose pieces each have meshes of their own. `drawn` says by
+        piece and level whose mesh is placed instead. `moved_side` is a piece, a level, a side, an
+        axis and how far that side of its mesh lies further out."""
+        doc = {"nodes": [], "meshes": [], "accessors": []}
+        for number, piece in enumerate(self.DEPTHS):
+            shape, place = piece.split("-")
+            for level in self.KIND.levels_of(shape, tier):
+                box = {"min": [0, 0, 0], "max": [1, 4, self.DEPTHS[drawn.get((piece, level), piece)]]}
+                if moved_side and moved_side[:2] == (piece, level):
+                    _, _, side, axis, outward = moved_side
+                    box[side][axis] += outward if side == "max" else -outward
+                doc["nodes"].append({
+                    "name": f"{shape}-{level}-{place}", "mesh": len(doc["meshes"]),
+                    "translation": [2 * number, 5, 0], "scale": [0.55] * 3})
+                doc["meshes"].append({
+                    "name": f"stair-lantern-{level}",
+                    "primitives": [{"attributes": {"POSITION": len(doc["accessors"])}}]})
+                doc["accessors"].append(box)
+        return doc
+
+    def judge(self, doc, tier="detail"):
+        return release.levelled_boxes(doc, f"modules/{tier}/side-rails.glb", self.KIND)
+
+    def test_a_whole_railing_passes(self):
+        for tier in release.TIERS:
+            with self.subTest(tier=tier):
+                self.assertTrue(self.judge(self.railing(tier), tier))
+
+    def test_two_bays_with_one_level_swapped_are_refused(self):
+        for tier, levels in (("detail", ALL_LEVELS), ("distance", ("middle", "far"))):
+            for level in levels:
+                swapped = {("bay-long", level): "bay-short", ("bay-short", level): "bay-long"}
+                with self.subTest(tier=tier, level=level), \
+                        self.assertRaisesRegex(ValueError, "bay-long: its levels are not one shape"):
+                    self.judge(self.railing(tier, swapped), tier)
+
+    def test_an_end_post_in_a_bays_place_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "bay-long: its levels are not one shape"):
+            self.judge(self.railing(drawn={("bay-long", "far"): "end-last"}))
+
+    def test_each_side_of_a_piece_has_its_own_limit(self):
+        for piece, side, axis in itertools.product(("bay-long", "end-last"), ("min", "max"), range(3)):
+            limit = self.KIND.levels_apart[piece.split("-")[0]][side][axis]
+            with self.subTest(piece=piece, side=side, axis=axis):
+                self.judge(self.railing(moved_side=(piece, "far", side, axis, 0.99 * limit)))
+                with self.assertRaisesRegex(ValueError, f"{piece}: its levels are not one shape"):
+                    self.judge(self.railing(moved_side=(piece, "far", side, axis, 1.01 * limit)))
+
+    def test_the_far_file_has_the_shapes_of_the_near_one(self):
+        """A bay whose every level there is another bay's agrees with itself."""
+        def places(tier, drawn=MappingProxyType({})):
+            raw = packed_glb(self.railing(tier, drawn), b"")
+            return release.levelled_places(raw, "side-rails", self.KIND)
+
+        others = {("bay-long", level): "bay-short" for level in ("middle", "far")}
+        self.assertEqual(places("detail"), places("distance"))
+        self.assertNotEqual(places("detail"), places("distance", others))
 
 
 class DrawnMoreThanNeeded(SyntheticCity):
@@ -6475,12 +6571,29 @@ class InstalledR27Ktx2(SealedCompressedRelease, unittest.TestCase):
                 self.assertEqual(hashlib.sha256(sums).hexdigest(), expected)
 
 
+class InstalledR28Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R28_KTX2
+    PACKAGE = "release-2c4e6706-r28"
+    LABEL = "R28"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 369 maps are more files than the original has.
+
+    def test_the_gardens_greenhouse_and_walking_ground_match_the_closed_towers(self):
+        for folder, expected in (
+            ("gardens", "113a3f54350d7e3a31a03b0ec0d53b0b9920f1fd4233ac94acf89d39e8e42e38"),
+            ("greenhouse", "2f5271f52e68f77707288ac43dd1832804e78afa26ca3a8ab7eb25d2503cd1e6"),
+            ("walk", "80f94967879f878a707767fd94aefdfaebaed6985ba4cc7446c7438e54a3990e"),
+        ):
+            with self.subTest(folder=folder):
+                sums = (self.city.parent / folder / release.SUMS).read_bytes()
+                self.assertEqual(hashlib.sha256(sums).hexdigest(), expected)
+
+
 class InstalledOthers(unittest.TestCase):
     """The retired releases on disk stay distinct inputs: the installed Version refuses them."""
 
-    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r26(self):
+    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r27(self):
         for other in ("r8e1", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18",
-                      "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26"):
+                      "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27"):
             city = Path(os.environ.get(f"AETHERFALL_{other.upper()}_CITY_DIR",
                                        data_home() / f"release-2c4e6706-{other}/city"))
             with self.subTest(other=other):

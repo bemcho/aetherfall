@@ -352,6 +352,30 @@ fn with_nothing_to_do_it_opens_the_month() {
 }
 
 #[test]
+fn the_way_to_a_plot_takes_the_month_off_it() {
+    let scratch = Scratch::new("hint-to-plot");
+    let (mut app, _) = table(&scratch);
+    paused_in(&mut app, staged_save("board_day8"));
+    app.world_mut().trigger(OpenTheMonth);
+    settle(&mut app);
+    assert!(is_open(&mut app, MONTH_WINDOW));
+    let place_a_shelf = NextStep::LetTimeRun {
+        until: None,
+        open: Some(OpenOrder::PlaceShelf {
+            plot: PlotId(1),
+            price: aether(90),
+            purse_aim: PurseAim::Kept,
+        }),
+    };
+    always_answer(&mut app, place_a_shelf);
+
+    tap(&mut app, KeyCode::KeyN);
+    settle(&mut app);
+
+    assert!(!is_open(&mut app, MONTH_WINDOW));
+}
+
+#[test]
 fn each_step_has_the_place_where_it_can_be_done() {
     let sim = staged_save("board_day8");
     let look_at = |card| NextStep::LookAt {
