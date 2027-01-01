@@ -432,11 +432,14 @@ mod tests {
             ..late.clone()
         };
         for (work, why) in [
-            (late, "Or Bench 1: Storm Salt, 200 Aether, ends late."),
-            (stopped, "Or Bench 1 again: Storm Salt, free, ends late."),
+            (late, "Or Bench 1: Storm Salt, 200 Aether, ends too late."),
+            (
+                stopped,
+                "Or Bench 1 again: Storm Salt, free, ends too late.",
+            ),
             (
                 question,
-                "Or Bench 1: ask about climate, 200 Aether, ends late. \
+                "Or Bench 1: ask about climate, 200 Aether, ends too late. \
                  Aether aim then 40 short, unless more comes.",
             ),
         ] {
