@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import struct
 import tempfile
+from types import MappingProxyType
 from typing import NamedTuple
 import unittest
 from unittest.mock import patch
@@ -5999,6 +6000,74 @@ class PiecesOfR13(PieceRules, TowersCity):
         self.assertAlmostEqual(wide[1], wide[0] / 2)
         self.assertAlmostEqual(short["max"][1], whole["max"][1])
         self.assertAlmostEqual(short["min"][2], whole["min"][2])
+
+
+class ShapesOfTheSideRails(unittest.TestCase):
+    """All bays of one level bear one mesh name, however long they are, so the name cannot tell
+    that a level is another piece's."""
+
+    KIND = release.LEVELLED_KINDS["side-rails"]._replace(
+        counts={"bay": 2, "end": 1, "tip": 1}, earlier_counts=())
+    DEPTHS = {"bay-long": 12, "bay-short": 9, "end-last": 1, "tip-last": 0.5}
+
+    def railing(self, tier="detail", drawn=MappingProxyType({}), moved_side=None):
+        """The GLB JSON of a railing whose pieces each have meshes of their own. `drawn` says by
+        piece and level whose mesh is placed instead. `moved_side` is a piece, a level, a side, an
+        axis and how far that side of its mesh lies further out."""
+        doc = {"nodes": [], "meshes": [], "accessors": []}
+        for number, piece in enumerate(self.DEPTHS):
+            shape, place = piece.split("-")
+            for level in self.KIND.levels_of(shape, tier):
+                box = {"min": [0, 0, 0], "max": [1, 4, self.DEPTHS[drawn.get((piece, level), piece)]]}
+                if moved_side and moved_side[:2] == (piece, level):
+                    _, _, side, axis, outward = moved_side
+                    box[side][axis] += outward if side == "max" else -outward
+                doc["nodes"].append({
+                    "name": f"{shape}-{level}-{place}", "mesh": len(doc["meshes"]),
+                    "translation": [2 * number, 5, 0], "scale": [0.55] * 3})
+                doc["meshes"].append({
+                    "name": f"stair-lantern-{level}",
+                    "primitives": [{"attributes": {"POSITION": len(doc["accessors"])}}]})
+                doc["accessors"].append(box)
+        return doc
+
+    def judge(self, doc, tier="detail"):
+        return release.levelled_boxes(doc, f"modules/{tier}/side-rails.glb", self.KIND)
+
+    def test_a_whole_railing_passes(self):
+        for tier in release.TIERS:
+            with self.subTest(tier=tier):
+                self.assertTrue(self.judge(self.railing(tier), tier))
+
+    def test_two_bays_with_one_level_swapped_are_refused(self):
+        for tier, levels in (("detail", ALL_LEVELS), ("distance", ("middle", "far"))):
+            for level in levels:
+                swapped = {("bay-long", level): "bay-short", ("bay-short", level): "bay-long"}
+                with self.subTest(tier=tier, level=level), \
+                        self.assertRaisesRegex(ValueError, "bay-long: its levels are not one shape"):
+                    self.judge(self.railing(tier, swapped), tier)
+
+    def test_an_end_post_in_a_bays_place_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "bay-long: its levels are not one shape"):
+            self.judge(self.railing(drawn={("bay-long", "far"): "end-last"}))
+
+    def test_each_side_of_a_piece_has_its_own_limit(self):
+        for piece, side, axis in itertools.product(("bay-long", "end-last"), ("min", "max"), range(3)):
+            limit = self.KIND.levels_apart[piece.split("-")[0]][side][axis]
+            with self.subTest(piece=piece, side=side, axis=axis):
+                self.judge(self.railing(moved_side=(piece, "far", side, axis, 0.99 * limit)))
+                with self.assertRaisesRegex(ValueError, f"{piece}: its levels are not one shape"):
+                    self.judge(self.railing(moved_side=(piece, "far", side, axis, 1.01 * limit)))
+
+    def test_the_far_file_has_the_shapes_of_the_near_one(self):
+        """A bay whose every level there is another bay's agrees with itself."""
+        def places(tier, drawn=MappingProxyType({})):
+            raw = packed_glb(self.railing(tier, drawn), b"")
+            return release.levelled_places(raw, "side-rails", self.KIND)
+
+        others = {("bay-long", level): "bay-short" for level in ("middle", "far")}
+        self.assertEqual(places("detail"), places("distance"))
+        self.assertNotEqual(places("detail"), places("distance", others))
 
 
 class DrawnMoreThanNeeded(SyntheticCity):

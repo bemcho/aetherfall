@@ -13,17 +13,6 @@
   first look on a Mac is `unzip -Z1 ARCHIVE > /dev/null; echo $?` on the joined archive. It only lists:
   0 is a good sign, not yet the proof. If it fails, offer the city as archives below 4 GiB.
 
-## The release checker lets a level of the side stairs' railing hold another piece's shape
-
-- **What and where:** `tools/check_city_full_release.py` compares a railing mesh with its name and distance only
-  (`levelled_pieces`). All shapes of one level share one name, 44 of them in the city of 26/12/2026. The
-  lone post of an end in a bay's place, a bay of another length or slope, or far geometry under a near name passes.
-  Counts, places and sizes stay right, so nothing else tells. Roofs have such a check (`require_levels_alike`).
-- **How it would show:** a piece of the railing jumps or changes its form when the eye comes near.
-- **Found:** 26/12/2026, review of `task/side-rails-rule`, finding 1; not known in any sealed city.
-- **Suggested fix:** Require that the levels of one railing piece have about the same box along the run, with a test
-  that swaps two meshes of one level. Measure the spread in the sealed city first.
-
 ## A player who has only the previous city downloads the whole base again
 
 A first installation of R25 keeps R25 alone, without R22. `install.sh` and
