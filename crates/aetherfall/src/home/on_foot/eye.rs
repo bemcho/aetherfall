@@ -5,7 +5,8 @@ use gt_camera::OrbitCamera;
 use gt_settings::ReduceMotion;
 
 use super::{
-    OnFoot, fixtures::MovingSolids, gate, rooms::House, stone::Stone, walker::PeopleScale,
+    OnFoot, fixtures::MovingSolids, gate, lantern_towers::LanternTowers, rooms::House,
+    stone::Stone, walker::PeopleScale,
 };
 use crate::home::{cover_map::CoverMap, driver::HomeLook};
 
@@ -18,7 +19,7 @@ const COMPANION_M: f32 = 8.;
 const TURN_PER_PIXEL: f32 = 0.002;
 /// The room the eye needs. From the eyes' height it stays below the crown, so a lintel that the
 /// person passes does not press the eye onto them.
-const BALL_M: f32 = 0.11;
+pub(super) const BALL_M: f32 = 0.11;
 /// After a look aside about two thirds of the way back are done in this time.
 const BACK_S: f32 = 0.10;
 /// How fast the eye comes nearer in a narrow room and goes back out of it, as shares of its distance
@@ -308,7 +309,8 @@ pub(super) struct Surroundings<'w> {
 }
 
 impl Surroundings<'_> {
-    fn way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
+    /// The share of a way that a ball gets before it touches.
+    pub(super) fn way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
         let before_the_walls = self.stone.ball_way(from, to, radius);
         let root = Vec3::Y * self.look.table.root_height_m();
         let before_the_leaves = gate::way_before_the_leaves(from - root, to - root, radius);
@@ -321,6 +323,7 @@ impl Surroundings<'_> {
 pub(super) fn place(
     mut person: ResMut<OnFoot>,
     around: Surroundings,
+    towers: Res<LanternTowers>,
     time: Res<Time<Real>>,
     reduced: Option<Res<ReduceMotion>>,
     mut cameras: Query<(&mut OrbitCamera, &mut Transform)>,
@@ -333,6 +336,10 @@ pub(super) fn place(
         0.
     };
     let reduced = reduced.is_some_and(|motion| motion.on());
+    let root_m = around.look.table.root_height_m();
+    let way = |from, to, radius| {
+        towers.way_through(root_m, [from, to], |from, to| around.way(from, to, radius))
+    };
     let wanted_m = walk.rules.eye_height_m(walk.walker.posture);
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     let wanted_m = {
@@ -348,13 +355,13 @@ pub(super) fn place(
     } else {
         // Above somebody who comes down there may be a beam that they have just passed.
         let trailing = eyes - Vec3::Y * scale.metres(behind_m);
-        eyes.lerp(trailing, around.way(eyes, trailing, scale.metres(BALL_M)))
+        eyes.lerp(trailing, way(eyes, trailing, scale.metres(BALL_M)))
     };
     let stone = &around.stone;
     let has_the_house_behind = stone.leads_indoors(pivot, walk.eye.wheels_place(pivot, scale));
     walk.eye
         .follow_out(stone.is_indoors(walk.walker.feet), has_the_house_behind);
-    let room_m = stone.reach_m(walk.walker.feet);
+    let room_m = stone.reach_m(walk.walker.feet).or(towers.reach_m());
     let behind_somebody_who_left = walk.eye.follows_out.then_some(COMPANION_M);
     walk.eye
         .settle_into(room_m.or(behind_somebody_who_left), seconds, reduced);
@@ -362,7 +369,7 @@ pub(super) fn place(
     let position = walk.eye.position(
         pivot,
         scale,
-        |from, to, radius| around.way(from, to, radius),
+        way,
         |at| {
             if stone.knows(at) || may_be_indoors && stone.is_indoors(at) {
                 None

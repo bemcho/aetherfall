@@ -78,6 +78,10 @@ impl HingedDoor {
         self.progress >= 1.
     }
 
+    pub fn is_shut(&self) -> bool {
+        self.progress <= 0.
+    }
+
     pub fn angular_speed(&self) -> f32 {
         self.spin
     }
