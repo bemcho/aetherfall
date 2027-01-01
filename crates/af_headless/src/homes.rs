@@ -8,8 +8,9 @@ use af_cards::{
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::{ClampRules, HomeData, HomeDataError, QuestionRules},
+    day_book::DayBook,
     playtest::{CovenantSpeed, MonthRow, append},
-    save::{write_save, write_save_text},
+    save::{SaveFile, write_save, write_save_text},
     sim::{HomeSetupError, HomeSim},
     summary::summary_lines,
     time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
@@ -908,9 +909,14 @@ fn with_hearth(sim: &HomeSim, hearth: i32) -> Result<HomeSim, HomeSetupError> {
     HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
 }
 
-/// Writes `sim` beside the log that was staged into it, and returns the lines that tell it.
+/// Writes `sim` beside the log that was staged into it, and returns the lines that tell it. The
+/// save holds no day book: a staged save is a start state, and no walk's file changes with the book.
 fn write_staged_save(log_path: &Path, log: &HomeLog, sim: &HomeSim) -> Result<String, String> {
-    write_save(&log_path.with_extension("ron"), &sim.save())?;
+    let save = SaveFile {
+        day_book: DayBook::default(),
+        ..sim.save()
+    };
+    write_save(&log_path.with_extension("ron"), &save)?;
     let pack_line = refresh_staged_header(log_path, log, sim)?;
     Ok(format!(
         "{pack_line}home rerecorded save {}: tick {}, hash {:016x}\n",
@@ -1718,6 +1724,55 @@ mod tests {
         fs::copy(&source, &copy).unwrap();
         rerecord_saves(&saves.0).unwrap();
         assert_same_bytes(&copy, &source, &["log", "ron"]);
+    }
+    fn repo_folder(path: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path)
+    }
+    fn copy_folder(from: &Path, to: &ScratchDir) {
+        for entry in fs::read_dir(from).unwrap() {
+            let path = entry.unwrap().path();
+            fs::copy(&path, to.0.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    fn assert_same_folder(copy: &ScratchDir, source: &Path) {
+        let mut files = 0;
+        for entry in fs::read_dir(source).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap();
+            assert!(
+                fs::read(copy.0.join(name)).unwrap() == fs::read(&path).unwrap(),
+                "{} differs",
+                name.display()
+            );
+            files += 1;
+        }
+        assert_eq!(fs::read_dir(&copy.0).unwrap().count(), files);
+    }
+    #[test]
+    fn home_rerecord_gives_every_committed_fixture_and_staged_save_byte_for_byte() {
+        let (fixtures, saves) = (
+            ScratchDir::new("all-fixtures"),
+            ScratchDir::new("all-saves"),
+        );
+        let (recorded, staged) = (repo_folder(FIXTURES), repo_folder(SAVES));
+        copy_folder(&recorded, &fixtures);
+        copy_folder(&staged, &saves);
+        rerecord_into(&fixtures, &saves).unwrap();
+        assert_same_folder(&fixtures, &recorded);
+        assert_same_folder(&saves, &staged);
+    }
+    #[test]
+    fn a_staged_save_holds_no_day_book() {
+        let saves = ScratchDir::new("no-day-book");
+        staged_log_on(Some(installed_hash()), &saves, "say_people_win");
+        rerecord_saves(&saves.0).unwrap();
+        let path = saves.join("say_people_win.ron");
+        assert!(af_home::save::read_save(&path).unwrap().day_book.is_empty());
+        // The one a player's home writes does.
+        let played = loaded(&path, installed());
+        assert!(!played.save().day_book.is_empty());
     }
     #[test]
     fn home_rerecord_stops_at_a_staged_command_the_home_refuses() {

@@ -85,6 +85,7 @@ pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
 mod save_folder;
+mod save_on_disk;
 pub mod save_slot;
 mod saved_games;
 pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_offer};
@@ -92,6 +93,8 @@ mod scene;
 pub(crate) mod script;
 mod sounds;
 mod sun_shadows;
+#[cfg(test)]
+mod table_fixture;
 pub mod text;
 mod time_buttons;
 pub(crate) mod tooltips;
@@ -117,6 +120,9 @@ mod hud_model;
 mod input;
 mod kite;
 mod library;
+mod month_window;
+pub(crate) use month_window::MonthInView;
+mod month_words;
 pub(crate) mod nature;
 #[allow(
     dead_code,
@@ -125,6 +131,8 @@ pub(crate) mod nature;
 mod news;
 mod news_fetch;
 mod news_panel;
+mod next_step_line;
+mod next_step_words;
 
 #[cfg(test)]
 pub(crate) use news_panel::TestNewsCache;
@@ -138,6 +146,7 @@ mod row_conditions;
 mod tree_wall;
 pub(crate) mod trial_card;
 mod ui_toggle;
+mod unread_days;
 mod walkers;
 mod watch;
 
@@ -296,6 +305,8 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
         light::add_light(app);
         hud::add_hud(app);
         time_buttons::add_time_buttons(app);
+        month_window::add_month_window(app);
+        next_step_line::add_next_step_line(app);
         if flags.offers_walk() {
             on_foot::add(app);
         }
@@ -306,6 +317,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
             driver::register_slots(app, flags);
         }
     }
+    next_step_line::add_row(app);
     picture::add(app, flags);
     app.insert_resource(mode)
         .add_systems(OnEnter(AppState::Home), spawn_home)

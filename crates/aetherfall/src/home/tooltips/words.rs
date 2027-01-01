@@ -87,6 +87,7 @@ tips! {
 
     DocketWindow = "docket.window" [],
     DocketDays = "docket.days" [],
+    DocketTitle = "docket.title" [],
     DayToday = "docket.today" [],
     DayPast = "docket.past" [],
     DayMarked = "docket.key" [],
@@ -178,6 +179,10 @@ tips! {
     WeighingBanner = "weighing.banner" [],
     WeighingUnfinished = "weighing.unfinished" [],
     MonthWindow = "month.window" [],
+    CalendarWindow = "calendar.window" [],
+    CalendarDay = "calendar.day" [],
+    CalendarClose = "calendar.close" [],
+    NextStep = "next_step.line" [],
     TenderFiled = "tender.filed" [],
 
     LibraryOpen = "library.open" [],

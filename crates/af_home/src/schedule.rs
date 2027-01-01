@@ -394,7 +394,8 @@ fn check_enough_events(data: &HomeData) -> Result<(), HomeDataError> {
 }
 
 /// Every window finds an event that fits it and is none of `last_events`, whatever the later
-/// windows took. The Month before never has too many; a changed file can say it had.
+/// windows took. The rules of the Month before made sure of that; a changed file, or later rules
+/// with fewer events a Month, can leave too few.
 fn check_events_are_left(last_events: &[String], data: &HomeData) -> Result<(), ScheduleError> {
     let windows = &data.event_plan.drawn.windows;
     for (taken_later, window) in windows.iter().rev().enumerate() {

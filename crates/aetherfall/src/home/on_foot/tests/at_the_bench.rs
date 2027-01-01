@@ -76,6 +76,26 @@ fn a_window_out_of_view_leaves_the_pointer_to_the_walk() {
 }
 
 #[test]
+fn the_month_takes_the_pointer_as_the_bench_does() {
+    let scratch = Scratch::new("foot-month-pointer");
+    let (mut app, window) = walker_in_the_square(&scratch);
+    tap(&mut app, KeyCode::KeyM);
+    app.update();
+    assert_eq!(showing(&mut app, "month"), Showing::InFull);
+    assert!(!is_locked(&app, window));
+
+    let at = feet(&app);
+    key(&mut app, KeyCode::KeyW, Pressed);
+    updates(&mut app, 5);
+    assert_eq!(feet(&app), at);
+    key(&mut app, KeyCode::KeyW, Released);
+
+    tap(&mut app, KeyCode::KeyM);
+    app.update();
+    assert!(is_locked(&app, window));
+}
+
+#[test]
 fn other_windows_leave_the_pointer_to_the_walk_as_before() {
     let scratch = Scratch::new("foot-bench-others");
     let (mut app, window) = walker_in_the_square(&scratch);
