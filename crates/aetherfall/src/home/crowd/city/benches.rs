@@ -127,7 +127,7 @@ impl Benches {
     }
 
     /// Whether what reaches `reach_m` round `at` is the bench itself or close beside or behind it, and
-    /// ends before the place where people stand: nobody who comes to sit down from before it meets it.
+    /// ends before the middle of the place where people stand. The last step back to the seat is not asked.
     pub fn is_at_or_behind(&self, bench: Bench, at: Point, reach_m: f32) -> bool {
         let ahead_m: f32 = [0, 1]
             .map(|axis| (at[axis] - bench.at[axis]) * bench.looks[axis])
