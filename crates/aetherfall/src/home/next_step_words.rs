@@ -319,11 +319,13 @@ mod tests {
     use crate::home::table_fixture::{
         a_shelf_to_place, after_a_close_weighing, with_both_benches_at_work,
     };
+    use af_cards::use_row::Area;
     use af_home::{
+        command::HomeAction,
         ids::{BenchId, ProjectId},
         measures::Measures,
         next_step::next_step,
-        testkit::{home, run_quietly_to_tick, set_measures, with_purse},
+        testkit::{act_accepted, home, run_quietly_to_tick, set_measures, with_purse},
         time::{dawn_of, dusk_of},
     };
 
@@ -610,6 +612,9 @@ mod tests {
         let mut hints = vec![];
         for day in 22..=45 {
             for tick in [dawn_of(day), dawn_of(day) + 1, dusk_of(day)] {
+                if sim.blocked() {
+                    act_accepted(&mut sim, HomeAction::NameQuietArea { area: Area::War });
+                }
                 run_quietly_to_tick(&mut sim, tick);
                 let words = hint_words(&next_step(&sim), &sim, &t);
                 let said = format!("{} {}", words.what, words.why);

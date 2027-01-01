@@ -30,7 +30,7 @@ use crate::{
         ui_toggle::fixtures::{Showing, hide, minimize, press_the_chip_of, showing},
     },
     tests::{Scratch, tap},
-    ui_theme::whole_rows::FADE_PX,
+    ui_theme::{ACTION_GAP_PX, whole_rows::FADE_PX},
     widgets::ui_fixtures::{
         EDGE_TOLERANCE_PX, SCREEN, drag, point_at, press_at, rect_on_screen, release, resize_view,
     },
