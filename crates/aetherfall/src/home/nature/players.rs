@@ -69,14 +69,18 @@ impl Clip {
 pub(super) struct View {
     pub root: Vec3,
     pub focus: Vec3,
+    pub eye: Vec3,
     pub rotation: Quat,
-    pub distance: f32,
     pub hour: SolarHour,
     pub air: Air,
     pub running: bool,
 }
 
 impl View {
+    pub fn distance(&self) -> f32 {
+        self.eye.distance(self.focus)
+    }
+
     fn moment(self, real_s: f64) -> Moment {
         Moment {
             real_s,
@@ -229,13 +233,13 @@ impl Listening {
     pub(in crate::home) fn perspective(&self) -> Option<(Vec3, Vec3, f32)> {
         self.view
             .filter(|_| self.visible)
-            .map(|view| (view.focus, view.root, view.distance))
+            .map(|view| (view.focus, view.root, view.distance()))
     }
 
     /// `None` while the city is not shown.
     pub(in crate::home) fn hearer(&self) -> Option<Hearer> {
         self.view.filter(|_| self.visible).map(|view| Hearer {
-            eye: view.focus + view.rotation * Vec3::Z * view.distance,
+            eye: view.eye,
             hour: view.hour.0,
             clock_runs: view.running,
         })
@@ -248,8 +252,8 @@ impl Listening {
             view: Some(View {
                 root: Vec3::ZERO,
                 focus: hearer.eye,
+                eye: hearer.eye,
                 rotation: Quat::IDENTITY,
-                distance: 0.,
                 hour: SolarHour(hearer.hour),
                 air: super::climate::air(SolarHour(hearer.hour), 0., 0.),
                 running: hearer.clock_runs,
@@ -280,7 +284,7 @@ impl Listening {
             envelope,
             garden_gain: 1.,
         };
-        let volume = voice.gain(moment, self.fade * altitude_gain(view.distance));
+        let volume = voice.gain(moment, self.fade * altitude_gain(view.distance()));
         let [east, _, south] = call.at.0;
         info!(
             "Nature: {} clip {} at ({east:.1}, {south:.1}) {:.1} C",
@@ -321,7 +325,7 @@ pub(super) fn mix(
         listener.rotation = view.rotation;
     }
     let moment = view.moment(now);
-    let level = listening.fade * altitude_gain(view.distance);
+    let level = listening.fade * altitude_gain(view.distance());
     let mut count = 0;
     let mut water = 0;
     listening.singing.clear();
@@ -414,11 +418,13 @@ mod tests {
 
     fn view(tick: u32) -> View {
         let hour = solar_hour(tick);
+        let focus = Vec3::new(185., 1598.45, 165.);
+        let rotation = Quat::from_rotation_y(0.7);
         View {
             root: Vec3::Y * 1600.,
-            focus: Vec3::new(185., 1598.45, 165.),
-            rotation: Quat::from_rotation_y(0.7),
-            distance: 45.,
+            focus,
+            eye: focus + rotation * Vec3::Z * 45.,
+            rotation,
             hour,
             air: air(hour, 0., 0.),
             running: true,

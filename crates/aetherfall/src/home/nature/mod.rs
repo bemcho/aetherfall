@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use af_home::{command::HomeEvent, time::tick_of_day};
 use bevy::{camera::primitives::Aabb, ecs::system::SystemParam, prelude::*};
-use gt_camera::OrbitView;
+use gt_camera::OrbitCamera;
 use serde::Deserialize;
 
 use self::{
@@ -132,7 +132,7 @@ struct CityView<'w, 's> {
     light: Option<Res<'w, TableLight>>,
     storm: Option<Res<'w, Storm>>,
     covers: Query<'w, 's, (), With<HomeCover>>,
-    cameras: Query<'w, 's, (&'static OrbitView, &'static Transform), With<HomeScene>>,
+    cameras: Query<'w, 's, (&'static OrbitCamera, &'static Transform), With<HomeScene>>,
 }
 
 impl CityView<'_, '_> {
@@ -143,7 +143,9 @@ impl CityView<'_, '_> {
         }
         let game = self.game.as_deref()?;
         let (orbit, camera) = self.cameras.single().ok()?;
-        let focus = Vec3::from(orbit.focus());
+        // `OrbitView` holds the focus as shown, which a walk leaves where it began. Home's camera eases
+        // no focus, so above the city both are the same.
+        let focus = Vec3::from(orbit.0.focus);
         let tick = if mode == HomeMode::Live {
             tick_of_day(game.sim.tick())
         } else {
@@ -161,7 +163,7 @@ impl CityView<'_, '_> {
             root,
             focus,
             rotation: camera.rotation,
-            distance: camera.translation.distance(focus),
+            eye: camera.translation,
             hour,
             air: air(hour, clouds, storm),
             running: mode == HomeMode::Live && game.speed != HomeSpeed::Paused,
@@ -280,7 +282,7 @@ pub(super) mod tests {
     use std::time::Duration;
 
     use bevy::{ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy};
-    use gt_camera::{Orbit, OrbitCamera};
+    use gt_camera::Orbit;
 
     use super::*;
     use crate::{
@@ -383,7 +385,7 @@ pub(super) mod tests {
         let view = listening.view.unwrap();
         assert_eq!(view.hour, solar_hour(30));
         assert!(!view.running);
-        assert_eq!(view.distance, 40.);
+        assert_eq!(view.distance(), 40.);
         assert!(listening.garden.is_none());
 
         app.world_mut()

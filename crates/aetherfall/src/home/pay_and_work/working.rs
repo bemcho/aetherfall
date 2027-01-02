@@ -254,7 +254,8 @@ fn voice_of(clip: String, recording: Handle<AudioSource>, at: Vec3, reach: f32) 
         },
         HomeScene,
         AudioPlayer(recording),
-        // The gain is ours: within reach the scale leaves only the side it comes from.
+        // The gain is ours: while the ears, at the camera's focus, are within reach too, the scale
+        // leaves only the side it comes from. Farther off it takes some more away.
         PlaybackSettings::DESPAWN
             .with_spatial(true)
             .with_spatial_scale(SpatialScale::new(1. / reach)),
