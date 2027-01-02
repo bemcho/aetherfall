@@ -53,7 +53,8 @@ three_times=873:28
 close_the_month=640:517
 # The lit button at the foot of the closing page.
 start_a_new_month=640:549
-begin=640:374
+# The start card of a Month after a finished one names the findings kept and the uses that stand.
+begin=640:406
 
 fail() {
     printf 'month-end: %s\n' "$*" >&2
@@ -362,9 +363,9 @@ expect_change("call", "stores", (480, 20, 720, 36), "the day on the date line")
 expect_change("call", "stores", (16, 16, 193, 87), "the stores")
 expect_brass("closed", (440, 440, 840, 720), 1000, "the closing page's button")
 expect_no_brass("new-month", (405, 527, 875, 571), 1000, "closing page's button")
-expect_brass("new-month", (598, 366, 684, 412), 2000, "the start card's Begin")
+expect_brass("new-month", (598, 384, 684, 430), 2000, "the start card's Begin")
 expect_change("closed", "new-month", (480, 20, 720, 36), "the day on the date line")
-expect_no_brass("new-month-runs", (598, 366, 684, 412), 1000, "start card's Begin")
+expect_no_brass("new-month-runs", (598, 384, 684, 430), 1000, "start card's Begin")
 PY
 }
 
