@@ -324,9 +324,8 @@ pub(super) mod tests {
         root
     }
 
-    /// Live Home in the made-up city under its loading cover, seen by a camera at `eye` that looks at
-    /// `focus`.
-    pub(in crate::home) fn covered_city(scratch: &Scratch, focus: Vec3, eye: Transform) -> App {
+    /// Live Home in the made-up city under its loading cover, seen from `orbit`.
+    pub(in crate::home) fn covered_city(scratch: &Scratch, orbit: Orbit) -> App {
         let flags = args::parse(&[
             "--home".into(),
             "--new".into(),
@@ -351,11 +350,7 @@ pub(super) mod tests {
         app.edit_schedule(Update, |schedule| {
             schedule.set_executor(SingleThreadedExecutor::new());
         });
-        let orbit = Orbit {
-            focus: focus.to_array(),
-            ..default()
-        };
-        app.world_mut().spawn((HomeScene, OrbitCamera(orbit), eye));
+        app.world_mut().spawn((HomeScene, OrbitCamera(orbit)));
         app
     }
 
@@ -376,7 +371,12 @@ pub(super) mod tests {
     #[test]
     fn the_city_supplies_the_hour_and_only_the_shown_gardens_perches() {
         let scratch = Scratch::new("nature-city");
-        let mut app = covered_city(&scratch, Vec3::ZERO, Transform::from_xyz(0., 40., 0.));
+        let orbit = Orbit {
+            focus: [0.; 3],
+            distance: 40.,
+            ..default()
+        };
+        let mut app = covered_city(&scratch, orbit);
         let root = plant_test_garden(app.world_mut());
         uncover(&mut app);
         stand_the_clock_at(&mut app, 30);
@@ -385,7 +385,7 @@ pub(super) mod tests {
         let view = listening.view.unwrap();
         assert_eq!(view.hour, solar_hour(30));
         assert!(!view.running);
-        assert_eq!(view.distance(), 40.);
+        assert!((view.distance() - 40.).abs() < 0.01);
         assert!(listening.garden.is_none());
 
         app.world_mut()

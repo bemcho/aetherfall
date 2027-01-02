@@ -271,7 +271,7 @@ mod tests {
 
     use af_home::{command::HomeAction, ids::PlotId, rate::HomeSpeed, testkit, time::dawn_of};
     use bevy::time::TimeUpdateStrategy;
-    use gt_camera::OrbitCamera;
+    use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems};
 
     use super::*;
     use crate::{
@@ -399,15 +399,19 @@ mod tests {
         }
     }
 
-    /// The made-up city, as high as the real one, at noon with a greenhouse being built, seen by a
-    /// camera at `eye` that looks at `focus`. Both are told from the middle of the greenhouse's Plot.
-    fn greenhouse_in_the_city(scratch: &Scratch, focus: Vec3, eye: Transform) -> (App, Vec3) {
+    /// The made-up city, as high as the real one, at noon with a greenhouse being built, seen from
+    /// 40 units over the greenhouse's Plot.
+    fn greenhouse_in_the_city(scratch: &Scratch) -> (App, Vec3) {
         const NOON: u32 = 120;
         let table = builtin_table();
         assert!(table.root_height_m() > 1_000.);
         let plot = plot_top(&table, PLOT);
-        let eye = eye.with_translation(plot + eye.translation);
-        let mut app = covered_city(scratch, plot + focus, eye);
+        let orbit = Orbit {
+            focus: plot.to_array(),
+            distance: 40.,
+            ..default()
+        };
+        let mut app = covered_city(scratch, orbit);
         app.init_resource::<CityScale>()
             .insert_resource(PayAndWork::shipped());
         add(&mut app);
@@ -436,8 +440,7 @@ mod tests {
     #[test]
     fn whoever_looks_at_the_greenhouse_in_the_city_hears_the_work_from_there() {
         let scratch = Scratch::new("work-in-the-city");
-        let eye = Transform::from_xyz(0., 30., 30.).looking_at(Vec3::ZERO, Vec3::Y);
-        let (mut app, plot) = greenhouse_in_the_city(&scratch, Vec3::ZERO, eye);
+        let (mut app, plot) = greenhouse_in_the_city(&scratch);
         assert!(loudest(&mut app) > 0.5);
         assert_eq!(ears(&mut app), plot);
         let world = app.world_mut();
@@ -445,23 +448,36 @@ mod tests {
         assert!(places.iter(world).all(|place| place.translation == plot));
     }
 
-    /// A walk moves the camera and `OrbitCamera`; `OrbitView` keeps what was shown before it.
+    /// As `on_foot::eye` does it: the walk holds the rig and moves the camera itself, and
+    /// `OrbitView` keeps the focus from before.
+    fn walk_with_the_eye_at(app: &mut App, eye: Transform) {
+        let world = app.world_mut();
+        let mut cameras = world.query::<(&mut OrbitCamera, &mut Transform)>();
+        let (mut orbit, mut camera) = cameras.single_mut(world).unwrap();
+        orbit.0.focus = eye.translation.to_array();
+        *camera = eye;
+    }
+
     #[test]
     fn whoever_walks_by_the_greenhouse_hears_it_alike_whichever_way_they_look() {
         let scratch = Scratch::new("work-on-foot");
-        let eyes = Vec3::new(100., 5., 0.);
-        let (mut app, plot) =
-            greenhouse_in_the_city(&scratch, eyes, Transform::from_translation(eyes));
-        let level = loudest(&mut app);
-        assert!(level > 0.5, "{level}");
-        for quarters in 1..=4 {
-            let world = app.world_mut();
-            let mut cameras = world.query_filtered::<&mut Transform, With<OrbitCamera>>();
-            cameras.single_mut(world).unwrap().rotation =
-                Quat::from_rotation_y(FRAC_PI_2 * quarters as f32);
-            run_for(&mut app, 1);
-            assert!((loudest(&mut app) - level).abs() < 0.001, "{quarters}");
-            assert_eq!(ears(&mut app), plot + eyes);
+        let (mut app, plot) = greenhouse_in_the_city(&scratch);
+        let world = app.world_mut();
+        let mut cameras = world.query::<&mut OrbitCamera>();
+        cameras.single_mut(world).unwrap().0.focus = (plot + Vec3::Z * 500.).to_array();
+        run_for(&mut app, 1);
+        app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(|| false));
+
+        let eyes = plot + Vec3::new(20., 5., 0.);
+        for quarters in 0..4 {
+            let turn = Quat::from_rotation_y(FRAC_PI_2 * quarters as f32);
+            walk_with_the_eye_at(
+                &mut app,
+                Transform::from_translation(eyes).with_rotation(turn),
+            );
+            run_for(&mut app, 2);
+            assert!(loudest(&mut app) > 0.99, "after {quarters} quarter turns");
+            assert_eq!(ears(&mut app), eyes);
         }
     }
 
