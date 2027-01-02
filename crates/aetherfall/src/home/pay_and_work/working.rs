@@ -273,11 +273,23 @@ fn voice_of(
 mod tests {
     use std::{collections::BTreeSet, time::Duration};
 
-    use af_home::{command::HomeAction, ids::PlotId, testkit, time::dawn_of};
-    use bevy::time::TimeUpdateStrategy;
+    use af_home::{command::HomeAction, ids::PlotId, rate::HomeSpeed, testkit, time::dawn_of};
+    use bevy::{ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy};
+    use gt_camera::OrbitView;
 
     use super::*;
-    use crate::home::home_app_mounting;
+    use crate::{
+        args,
+        home::{
+            HomeMode,
+            art::city,
+            driver::{HomeEventMsg, build_home},
+            home_app_mounting,
+            nature::add_nature,
+        },
+        scene::HomeCover,
+        tests::{Scratch, base_app},
+    };
 
     const PLOT: PlotId = PlotId(0);
     const ENDED_S: f64 = 50.;
@@ -394,6 +406,64 @@ mod tests {
                 world.despawn(entity);
             }
         }
+    }
+
+    /// The whole way from the camera to the sound, in a city that lies as high as the real one.
+    #[test]
+    fn whoever_looks_at_the_greenhouse_in_the_city_hears_the_work_from_there() {
+        const NOON: u32 = 120;
+        let scratch = Scratch::new("work-in-the-city");
+        let save = scratch.0.join("month.ron");
+        let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()].map(String::from);
+        let flags = args::parse(&flags).unwrap();
+        let mut app = base_app(&scratch, &[]);
+        app.insert_state(AppState::Home)
+            .insert_resource(HomeMode::Live)
+            .insert_resource(build_home(&flags).unwrap())
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                250,
+            )))
+            .add_message::<HomeEventMsg>()
+            .init_asset::<AudioSource>()
+            .init_asset::<Mesh>()
+            .init_resource::<Assets<WorldAsset>>()
+            .init_resource::<CityScale>();
+        city::stand_in::stream_into(&mut app, &scratch.0.join("city"));
+        add_nature(&mut app, &flags);
+        super::super::add(&mut app, &flags);
+        // Keep the stand-in city's log lines out of concurrent tests' captures.
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        let table = &app.world().resource::<HomeLook>().table;
+        assert!(table.root_height_m() > 1_000.);
+        let plot = plot_top(table, PLOT);
+        let orbit = OrbitView::default();
+        let eye = Transform::from_translation(plot + Vec3::new(0., 30., 30.))
+            .looking_at(orbit.focus().into(), Vec3::Y);
+        app.world_mut().spawn((HomeScene, orbit, eye));
+        run_for(&mut app, 3);
+        let world = app.world_mut();
+        let cover = world
+            .query_filtered::<Entity, With<HomeCover>>()
+            .single(world)
+            .unwrap();
+        world.despawn(cover);
+        let mut sim = testkit::home();
+        testkit::start_day1(&mut sim);
+        testkit::act(&mut sim, HomeAction::PlaceShelf { plot: PLOT });
+        testkit::run_to_tick(&mut sim, NOON);
+        let mut game = world.resource_mut::<HomeGame>();
+        game.sim = sim;
+        game.speed = HomeSpeed::One;
+
+        run_for(&mut app, 2);
+
+        assert!(app.world().resource::<Listening>().hearer().is_some());
+        assert!(heard(&mut app).iter().any(|&volume| volume > 0.5));
+        let world = app.world_mut();
+        let mut places = world.query_filtered::<&Transform, With<AtWork>>();
+        assert!(places.iter(world).all(|place| place.translation == plot));
     }
 
     #[test]
