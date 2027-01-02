@@ -350,7 +350,9 @@ pub(super) mod tests {
         app.edit_schedule(Update, |schedule| {
             schedule.set_executor(SingleThreadedExecutor::new());
         });
-        app.world_mut().spawn((HomeScene, OrbitCamera(orbit)));
+        // The rig gives the camera its place.
+        app.world_mut()
+            .spawn((HomeScene, OrbitCamera(orbit), Transform::default()));
         app
     }
 
