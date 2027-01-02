@@ -50,6 +50,7 @@ use super::{
     layout::TableLayout,
     month_window::MonthView,
     next_step_line::Hint,
+    pay_and_work::CostsHeard,
     pick::HomeSelection,
     save_folder, save_on_disk,
     save_slot::{
@@ -743,6 +744,7 @@ fn forget_the_old_month(world: &mut World) {
     reset::<FreeUseLater>(world);
     reset::<MonthView>(world);
     reset::<Hint>(world);
+    reset::<CostsHeard>(world);
 }
 
 fn reset<R: Resource<Mutability = Mutable> + Default>(world: &mut World) {

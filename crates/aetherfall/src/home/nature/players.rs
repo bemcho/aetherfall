@@ -88,6 +88,16 @@ impl View {
     }
 }
 
+/// Who hears the city: where the eye and the city's origin stand in the world, and when.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::home) struct Hearer {
+    pub(in crate::home) root: Vec3,
+    pub(in crate::home) eye: Vec3,
+    /// By the sun, from 5 to 29.
+    pub(in crate::home) hour: f32,
+    pub(in crate::home) clock_runs: bool,
+}
+
 #[derive(Resource)]
 pub(in crate::home) struct Listening {
     pub(super) table: Timetable,
@@ -221,6 +231,39 @@ impl Listening {
         self.view
             .filter(|_| self.visible)
             .map(|view| (view.focus, view.root, view.distance))
+    }
+
+    /// `None` while the city is not shown.
+    pub(in crate::home) fn hearer(&self) -> Option<Hearer> {
+        self.view.filter(|_| self.visible).map(|view| Hearer {
+            root: view.root,
+            eye: view.focus + view.rotation * Vec3::Z * view.distance,
+            hour: view.hour.0,
+            clock_runs: view.running,
+        })
+    }
+
+    #[cfg(test)]
+    pub(in crate::home) fn of(hearer: Hearer) -> Self {
+        Self {
+            table: Timetable::new(1),
+            view: Some(View {
+                root: hearer.root,
+                focus: hearer.eye,
+                rotation: Quat::IDENTITY,
+                distance: 0.,
+                hour: SolarHour(hearer.hour),
+                air: super::climate::air(SolarHour(hearer.hour), 0., 0.),
+                running: hearer.clock_runs,
+            }),
+            visible: true,
+            garden: None,
+            last_step: None,
+            singing: vec![],
+            clips: vec![],
+            ask_at: 0.,
+            fade: 0.,
+        }
     }
 
     pub(super) fn leave_room_for_bell(&mut self, now: f64) {

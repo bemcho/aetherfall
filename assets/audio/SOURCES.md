@@ -109,3 +109,29 @@ ambience made with OpenAI Sound for this game on 29/12/2026. See OpenAI's
 [Service Terms](https://openai.com/policies/service-terms/).
 They play near groups of residents. The
 Ambience volume adjusts these voices independently of Footsteps and Nature.
+
+## Payments and people at work
+
+The owner chose these by ear on 02/01/2027. `data/home/pay_and_work.ron` names the files in use.
+All are cut from Freesound's high-quality previews, at 48 kHz, and brought to −31 LUFS. Whoever
+is named has made the recording. The game shows the same list under Esc, Credits.
+
+| File | Recording | Recordist | Licence | Changes |
+|---|---|---|---|---|
+| `pay/pay-coins-1.ogg` | [Coins on a table](https://freesound.org/people/AardsReal/sounds/842173/) | AardsReal | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `pay/pay-coins-2.ogg` | [Coins from the hand](https://freesound.org/people/jankisjes/sounds/187144/) | jankisjes | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `pay/pay-coins-3.ogg` | [A few coins](https://freesound.org/people/moogleoftheages/sounds/561359/) | moogleoftheages | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `pay/pay-register-1.ogg` | [Old manual cash register](https://freesound.org/people/clubmydia+/sounds/584168/) | clubmydia+ | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `pay/pay-register-2.ogg` | [Antique cash register](https://freesound.org/people/deleted_user_96253/sounds/351304/) | deleted_user_96253 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `pay/pay-register-3.ogg` | [Cash register with a crank](https://freesound.org/people/Tompalompa/sounds/475915/) | Tompalompa | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, bell and drawer moved closer, made mono, low rumble filtered, level adjusted, faded |
+| `work/hammer-1.ogg` | [Hammer in a quarry](https://freesound.org/people/Artiom_Constantinov/sounds/841053/) | Artiom_Constantinov | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `work/hammer-2.ogg` | [Breaking stone](https://freesound.org/people/TRP/sounds/616812/) | TRP | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, strikes softened, faded |
+| `work/hammer-3.ogg` | [Two stonemasons in a street](https://freesound.org/people/mondofred/sounds/321571/) | mondofred | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `work/chisel-1.ogg` | [Chisel on marble](https://freesound.org/people/nicco33/sounds/486013/) | nicco33 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `work/chisel-2.ogg` | [Stonemason in the country](https://freesound.org/people/achats57/sounds/812116/) | achats57 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, strikes softened, faded |
+| `work/chisel-3.ogg` | [Single chisel strikes](https://freesound.org/people/15HPanskaSuchopar_Jakub/sounds/461441/) | 15HPanskaSuchopar_Jakub | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, strikes softened, faded |
+| `work/saw-1.ogg` | [Hand saw](https://freesound.org/people/deleted_user_7146007/sounds/383725/) | deleted_user_7146007 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `work/saw-2.ogg` | [Sawing a thin log](https://freesound.org/people/SoundsLikeYukon/sounds/760611/) | SoundsLikeYukon | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `work/saw-3.ogg` | [Four cuts through a beam](https://freesound.org/people/RdmnPrd/sounds/841708/) | RdmnPrd | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `work/voices-1.ogg` | [Building crew lifting together](https://freesound.org/people/RTB45/sounds/201190/) | RTB45 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
+| `work/voices-2.ogg` | [Ferry crew on the quay](https://freesound.org/people/suonidigenova/sounds/55052/) | suonidigenova | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | cut, made mono, low rumble filtered, level adjusted, faded |
