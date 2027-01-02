@@ -28,7 +28,7 @@ pub struct CarriedOver {
     pub month: NonZeroU16,
     /// The events the last Month had, in the order they were answered.
     pub last_events: Vec<String>,
-    /// 3x speed, once a Say has unlocked it.
+    /// Whether a Say has been held. It once unlocked 3x speed, which is free now: nothing reads it.
     pub fast_unlocked: bool,
     /// The discoveries proved so far; each is free in the new Month.
     pub findings: BTreeSet<String>,

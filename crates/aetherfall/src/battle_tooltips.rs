@@ -17,7 +17,7 @@ use gt_settings::{TOOLTIP_Z, Tooltip};
 use crate::{
     AppState, MatchSystems,
     args::Flags,
-    driver::{BattlePace, Match},
+    driver::Match,
     home::tooltips::{Pen, Tip, add_tooltips, fixed, fixed_pair, time_about, time_key},
     hud::{
         self, AttackMoveHintText, BattleTimeButton, CountdownBadge, CoverLabel, FloodBadge,
@@ -113,12 +113,12 @@ fn add_fixed_words(app: &mut App) {
 /// too, but lies over them, so no box shows there.
 fn describe_time_buttons(
     mut pen: Pen,
-    (game, pace): (Res<Match>, Res<BattlePace>),
+    game: Res<Match>,
     buttons: Query<(Entity, &BattleTimeButton)>,
 ) {
     let over = game.sim.outcome().is_some();
     for (node, &BattleTimeButton(button)) in &buttons {
-        let about = pen.about(time_about(button, pace.is_paused()));
+        let about = pen.about(time_about(button));
         let words = if over {
             about.with_detail(pen.line(Tip::BattleOver))
         } else {
@@ -539,7 +539,7 @@ mod tests {
     fn a_time_button_names_the_key_that_is_bound() {
         let scratch = Scratch::new("battle-tips-keys");
         let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
-        let pause = button_words(&mut app, TimeButton::PausePlay);
+        let pause = button_words(&mut app, TimeButton::Pause);
         assert_eq!(pause.detail.as_deref(), Some("Key: Space"));
 
         app.world_mut().write_message(Rebind {
@@ -548,7 +548,7 @@ mod tests {
         });
         settle(&mut app);
 
-        let pause = button_words(&mut app, TimeButton::PausePlay);
+        let pause = button_words(&mut app, TimeButton::Pause);
         assert_eq!(pause.detail.as_deref(), Some("Key: P"));
     }
 

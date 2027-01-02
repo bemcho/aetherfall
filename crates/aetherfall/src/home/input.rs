@@ -7,7 +7,6 @@
 use af_home::{
     command::{HomeAction, Prompt},
     ids::PlotId,
-    sim::HomeSim,
 };
 use bevy::{
     diagnostic::FrameCount,
@@ -37,10 +36,8 @@ use super::{
     hud::{self, enter_begins},
     hud_alerts::SELECTION_WINDOW,
     layout::Place,
-    month_words::words_of_day,
     pick::{HomeSelection, Solid, TableSolids, is_click},
     scene::{DrawnCase, PlaceLabel, show_armed_plots, show_selected_halls},
-    text::HomeText,
     tree_wall::{TREE_WALL_WINDOW, TreeWallOpen},
     ui_toggle::{OpenInFull, WindowsInFull, home_ui_shown},
     watch::WatchView,
@@ -478,8 +475,6 @@ fn read_home_keys(
     actions: Res<Actions<Action>>,
     mut game: ResMut<HomeGame>,
     mut previous: ResMut<PreviousSpeed>,
-    look: Res<HomeLook>,
-    mut notices: Query<&mut Text, With<hud::HomeNotice>>,
 ) {
     if actions.just_pressed(Action::Pause) {
         return;
@@ -491,35 +486,8 @@ fn read_home_keys(
     } else if actions.just_pressed(Action::HomeDouble) {
         set_speed(&mut game, &mut previous, HomeSpeed::Two);
     } else if actions.just_pressed(Action::HomeTriple) {
-        ask_for_fast(&mut game, &mut previous, &look.text, &mut notices);
+        set_speed(&mut game, &mut previous, HomeSpeed::Three);
     }
-}
-
-/// 3x once the Month has unlocked it. Before that nothing changes, and the log and the notice say
-/// from which day it works.
-pub(super) fn ask_for_fast(
-    game: &mut HomeGame,
-    previous: &mut PreviousSpeed,
-    text: &HomeText,
-    notices: &mut Query<&mut Text, With<hud::HomeNotice>>,
-) {
-    let Some(line) = fast_speed_lock_line(&game.sim) else {
-        set_speed(game, previous, HomeSpeed::Three);
-        return;
-    };
-    info!("{line}");
-    let from = words_of_day(game.sim.data().clock.fast_from_day, &game.sim, text);
-    let words = text.line("clock.fast_locked").replace("{date}", &from);
-    hud::show_in_notice(notices, &words);
-}
-
-pub(super) fn fast_speed_lock_line(sim: &HomeSim) -> Option<String> {
-    (!sim.fast_allowed()).then(|| {
-        format!(
-            "Home speed: 3x is locked until day {}",
-            sim.data().clock.fast_from_day
-        )
-    })
 }
 
 pub(super) fn toggle_pause(game: &mut HomeGame, previous: &mut PreviousSpeed) {
@@ -1005,23 +973,13 @@ mod tests {
         app.world().resource::<HomeGame>().speed
     }
 
-    /// M9's `=` rule is unchanged: refused until `fast_allowed()`, which the Say makes true (R10).
+    /// A Month of an older game keeps that it had not unlocked 3x; the key works in it all the same.
     #[test]
-    fn three_x_is_refused_on_day_15_and_accepted_after_the_say() {
+    fn three_x_works_in_a_saved_month_from_before_its_say() {
         let mut gate = speed_app("gate_planet");
-        assert_eq!(gate.world().resource::<HomeGame>().sim.ledger().day, 15);
+        assert!(!gate.world().resource::<HomeGame>().sim.fast_allowed());
         tap(&mut gate, KeyCode::Equal);
-        assert_eq!(speed(&gate), HomeSpeed::One);
-
-        let mut said = speed_app("say_people_win");
-        said.world_mut()
-            .resource_mut::<HomeGame>()
-            .outbox
-            .push(HomeAction::Dismiss(Prompt::Say));
-        said.update();
-        assert!(said.world().resource::<HomeGame>().sim.fast_allowed());
-        tap(&mut said, KeyCode::Equal);
-        assert_eq!(speed(&said), HomeSpeed::Three);
+        assert_eq!(speed(&gate), HomeSpeed::Three);
     }
 
     const LONG_COUNT_LOG: &str = concat!(

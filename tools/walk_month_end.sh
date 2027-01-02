@@ -47,9 +47,9 @@ bench_1_idle=640:219
 # Bench 2's first option once its list is scrolled to the end.
 bench_2_idle=640:214
 assign_benches=640:619
-pause_play=768:28
-two_times=816:28
-three_times=868:28
+pause=759:28
+two_times=827:28
+three_times=873:28
 close_the_month=640:517
 # The lit button at the foot of the closing page.
 start_a_new_month=640:549
@@ -138,7 +138,7 @@ plan_the_return() {
 
 plan_the_rest_of_the_month() {
     choose_speed "$two_times" 2x
-    choose_speed "$pause_play" paused
+    choose_speed "$pause" paused
     choose_speed "$three_times" 3x
     answer_card proof-hall-failure pay 640:360
     # Bench 2's nets are done on day 20, and the panel opens again for both.

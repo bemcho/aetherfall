@@ -2,7 +2,6 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use af_home::rate::HomeSpeed;
 use af_sim::{
     Cover, IslandId, Layer, Place, Pos3, SectionId, Sim, SimEvent, Squad, SquadId, TICK_HZ, Target,
     Tick, map::SectionState, tide,
@@ -34,8 +33,8 @@ use crate::{
     sync::{SelectionRing, SquadView, ViewSync},
     text,
     time_buttons::{
-        ButtonLight, ButtonRoom, LitButtons, TimeButton, TimeButtonNodes, TimeSigns, UnlitButtons,
-        button_row, light_buttons, spawn_time_button, speed_name,
+        BareButtons, ButtonRoom, ButtonStand, ClockMoves, DressedButtons, TimeButton,
+        TimeButtonNodes, TimeSigns, button_row, dress_buttons, spawn_time_button, speed_name,
     },
     ui_feedback::{ReduceMotion, UiFeedbackSystems},
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
@@ -476,7 +475,7 @@ pub fn add_hud(app: &mut App) {
         .add_systems(
             Update,
             (
-                light_time_buttons.before(UiFeedbackSystems::Animate),
+                dress_time_buttons.before(UiFeedbackSystems::Animate),
                 draw_time_signs.after(UiFeedbackSystems::Animate),
             )
                 .chain()
@@ -1435,7 +1434,7 @@ fn sync_unreachable_line(
     notice.pass(time.delta());
 }
 
-/// A press on the lit 2x or 3x goes back to normal speed, as beside Home's date.
+/// A press on the speed in effect changes nothing, as beside Home's date.
 fn press_time_button(
     activate: On<Activate>,
     buttons: Query<&BattleTimeButton>,
@@ -1445,36 +1444,35 @@ fn press_time_button(
         return;
     };
     match button {
-        TimeButton::PausePlay => pace.toggle_pause(),
-        lit if lit.speed() == pace.speed() => pace.run_at(HomeSpeed::One),
-        faster => pace.run_at(faster.speed()),
+        pressed if pressed.speed() == pace.speed() => {}
+        TimeButton::Pause => pace.toggle_pause(),
+        other => pace.run_at(other.speed()),
     }
 }
 
-/// Every button is grey once the battle has ended, and while the Pause menu or Settings hold it.
-fn light_time_buttons(
+/// The Pause menu and Settings hold the battle's clock, and its end stops it.
+fn dress_time_buttons(
     (game, pace): (Res<Match>, Res<BattlePace>),
     phase: Option<Res<State<MatchPhase>>>,
     settings: Option<Res<SettingsOpen>>,
-    mut buttons: UnlitButtons<BattleTimeButton>,
+    mut buttons: BareButtons<BattleTimeButton>,
     mut commands: Commands,
 ) {
-    let held = game.sim.outcome().is_some() || settings.is_some() || !pause_closed(phase);
-    light_buttons(&mut buttons, &mut commands, |&BattleTimeButton(button)| {
-        ButtonLight {
-            lit: !held && button.speed() == pace.speed(),
-            grey: held,
-        }
+    let clock = if game.sim.outcome().is_some() {
+        ClockMoves::NoMore
+    } else if settings.is_some() || !pause_closed(phase) {
+        ClockMoves::Later
+    } else {
+        ClockMoves::Now
+    };
+    dress_buttons(&mut buttons, &mut commands, |&BattleTimeButton(button)| {
+        ButtonStand::of(button, pace.speed(), clock)
     });
 }
 
-fn draw_time_signs(
-    pace: Res<BattlePace>,
-    buttons: LitButtons<BattleTimeButton>,
-    mut signs: TimeSigns,
-) {
-    for (entity, &BattleTimeButton(button), &skin, grey) in &buttons {
-        signs.draw(entity, button, pace.speed(), skin, grey);
+fn draw_time_signs(buttons: DressedButtons<BattleTimeButton>, mut signs: TimeSigns) {
+    for (entity, &BattleTimeButton(button), &skin, disabled) in &buttons {
+        signs.draw(entity, button, skin, disabled);
     }
 }
 
@@ -2155,6 +2153,7 @@ fn set_world_text_position(
 mod tests {
     use std::time::Duration;
 
+    use af_home::rate::HomeSpeed;
     use af_sim::{
         Action, AnchorId, Cell, Command, Dest, Layer, Order, Refusal, Seat, Sim, data::GameData,
         trace::SquadSpawn,
@@ -2193,7 +2192,7 @@ mod tests {
             rect_on_screen, release, resize_view,
         },
     };
-    use TimeButton::{Double, PausePlay, Triple};
+    use TimeButton::{Double, Pause, Play, Triple};
 
     const FALL_SCENARIO: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -4712,13 +4711,21 @@ mod tests {
         app.world().resource::<BattlePace>().speed()
     }
 
-    fn lit(app: &mut App) -> Vec<TimeButton> {
+    fn with_look(app: &mut App, look: ButtonLook) -> Vec<TimeButton> {
         let mut buttons = TimeButton::ALL.to_vec();
         buttons.retain(|&button| {
             let entity = time_button(app, button);
-            app.world().get::<Skin>(entity) == Some(&Skin::Button(ButtonLook::Brass))
+            app.world().get::<Skin>(entity) == Some(&Skin::Button(look))
         });
         buttons
+    }
+
+    fn in_effect(app: &mut App) -> Vec<TimeButton> {
+        with_look(app, ButtonLook::BrassIn)
+    }
+
+    fn going_on(app: &mut App) -> Vec<TimeButton> {
+        with_look(app, ButtonLook::BrassInDimmed)
     }
 
     fn grey(app: &mut App) -> Vec<TimeButton> {
@@ -4731,35 +4738,24 @@ mod tests {
     }
 
     #[test]
-    fn a_click_sets_the_battles_speed_and_a_press_on_the_lit_one_goes_back_to_normal() {
+    fn a_click_sets_the_battles_speed_and_a_second_one_changes_nothing() {
         let scratch = Scratch::new("battle-buttons");
         let (mut app, screen) = waiting_battle(&scratch);
-        assert_eq!(lit(&mut app), [PausePlay], "it opens paused");
-        let presses: [(TimeButton, HomeSpeed, &[TimeButton]); 11] = [
-            (PausePlay, HomeSpeed::One, &[]),
-            (Double, HomeSpeed::Two, &[Double]),
-            (Double, HomeSpeed::One, &[]),
-            (Triple, HomeSpeed::Three, &[Triple]),
-            (Triple, HomeSpeed::One, &[]),
-            (Double, HomeSpeed::Two, &[Double]),
-            (Triple, HomeSpeed::Three, &[Triple]),
-            (PausePlay, HomeSpeed::Paused, &[PausePlay]),
-            (PausePlay, HomeSpeed::Three, &[Triple]),
-            (PausePlay, HomeSpeed::Paused, &[PausePlay]),
-            (Double, HomeSpeed::Two, &[Double]),
-        ];
-        for (button, wanted, now_lit) in presses {
-            click(&mut app, screen, button);
-            assert_eq!(speed(&app), wanted, "after {button:?}");
-            assert_eq!(lit(&mut app), now_lit, "after {button:?}");
-            assert!(grey(&mut app).is_empty(), "3x is never locked in a battle");
+        assert_eq!(in_effect(&mut app), [Pause], "it opens paused");
+        for button in [Play, Double, Triple, Pause, Double, Play, Triple] {
+            for press in ["first", "second"] {
+                click(&mut app, screen, button);
+                assert_eq!(speed(&app), button.speed(), "{press} {button:?}");
+                assert_eq!(in_effect(&mut app), [button], "{press} {button:?}");
+                assert!(grey(&mut app).is_empty(), "3x is never locked in a battle");
+            }
         }
     }
 
     #[test]
     fn each_faster_button_starts_a_waiting_battle_at_its_own_speed() {
         for (name, button, steps) in [
-            ("battle-starts-play", PausePlay, 10),
+            ("battle-starts-play", Play, 10),
             ("battle-starts-2x", Double, 20),
             ("battle-starts-3x", Triple, 30),
         ] {
@@ -4777,7 +4773,7 @@ mod tests {
     fn a_click_on_the_strip_beside_the_buttons_reaches_the_world() {
         let scratch = Scratch::new("battle-buttons-strip");
         let (mut app, screen) = waiting_battle(&scratch);
-        let [play, double, _] = TimeButton::ALL.map(|button| {
+        let [_, play, double, _] = TimeButton::ALL.map(|button| {
             let entity = time_button(&mut app, button);
             rect_on_screen(&app, entity)
         });
@@ -5023,7 +5019,7 @@ mod tests {
     }
 
     #[test]
-    fn the_buttons_are_grey_behind_the_pause_menu_and_settings_and_lit_as_before_after_them() {
+    fn the_speed_that_goes_on_stays_dimmed_behind_the_pause_menu_and_settings() {
         let scratch = Scratch::new("battle-buttons-held");
         let (mut app, screen) = waiting_battle(&scratch);
         click(&mut app, screen, Triple);
@@ -5031,11 +5027,12 @@ mod tests {
         tap(&mut app, KeyCode::Escape);
         settle(&mut app);
         assert_eq!(grey(&mut app), TimeButton::ALL);
-        assert!(lit(&mut app).is_empty());
+        assert!(in_effect(&mut app).is_empty());
+        assert_eq!(going_on(&mut app), [Triple]);
         tap(&mut app, KeyCode::Escape);
         settle(&mut app);
         assert!(grey(&mut app).is_empty());
-        assert_eq!(lit(&mut app), [Triple]);
+        assert_eq!(in_effect(&mut app), [Triple]);
 
         app.world_mut().write_message(OpenSettings);
         settle(&mut app);
@@ -5043,7 +5040,7 @@ mod tests {
         tap(&mut app, KeyCode::Escape);
         settle(&mut app);
         assert!(grey(&mut app).is_empty());
-        assert_eq!(lit(&mut app), [Triple]);
+        assert_eq!(in_effect(&mut app), [Triple]);
     }
 
     #[test]
@@ -5056,7 +5053,7 @@ mod tests {
         let_time_run(&mut app, 5);
         assert!(app.world().resource::<Match>().sim.outcome().is_some());
         assert_eq!(grey(&mut app), TimeButton::ALL);
-        assert!(lit(&mut app).is_empty());
+        assert!(in_effect(&mut app).is_empty() && going_on(&mut app).is_empty());
 
         let before = *app.world().resource::<BattlePace>();
         for button in TimeButton::ALL {

@@ -1497,7 +1497,6 @@ mod tests {
             cards::card_homes::staged_at,
             cards::{CallBanner, StoryBox, WeighingNotFinishedCard},
             finished_months, home_app_with,
-            input::fast_speed_lock_line,
             library::question_homes::at_the_trial,
             reach_tick,
             save_slot::saved_line,
@@ -1788,16 +1787,13 @@ mod tests {
     }
 
     #[test]
-    fn the_faster_key_is_refused_before_day_16_without_home_debug() {
-        let scratch = Scratch::new("home-speed-locked");
+    fn a_new_month_runs_at_3x_from_its_first_day() {
+        let scratch = Scratch::new("home-speed-first-day");
         let mut app = home_app(&scratch, &[]);
         begin(&mut app);
+        assert_eq!(game(&app).sim.day(), 1);
         tap(&mut app, KeyCode::Equal);
-        assert_eq!(
-            fast_speed_lock_line(&game(&app).sim).as_deref(),
-            Some("Home speed: 3x is locked until day 16")
-        );
-        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert_eq!(game(&app).speed, HomeSpeed::Three);
     }
 
     #[test]

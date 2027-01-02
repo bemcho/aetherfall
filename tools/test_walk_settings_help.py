@@ -13,8 +13,8 @@ SIZES = ("1920x1080", "2560x1440")
 # and for the click, Headroom, a row of Display, Audio,
 # Graphics and Controls, the last row, a row of Game, and the right arrow of Clouds.
 POINTS = {
-    "1920x1080": ["1136:28", "1136:28", "80:67", "785:210", "785:160", "785:210", "785:157", "785:830", "785:360", "1188:210"],
-    "2560x1440": ["1456:28", "1456:28", "80:67", "1105:214", "1105:164", "1105:214", "1105:161", "1105:1169",
+    "1920x1080": ["1147:28", "1147:28", "80:67", "785:210", "785:160", "785:210", "785:157", "785:830", "785:360", "1188:210"],
+    "2560x1440": ["1467:28", "1467:28", "80:67", "1105:214", "1105:164", "1105:214", "1105:161", "1105:1169",
                   "1105:364", "1508:214"],
 }
 SHOTS = [
@@ -171,7 +171,7 @@ class SettingsHelpWalkTests(unittest.TestCase):
         self.assertEqual(self.walk().returncode, 0)
         steps = self.steps_of("1920x1080")
         after = steps[steps.index("shot:city-2x-away") + 1:]
-        self.assertEqual(after[:3], ["at:1136:28", "sleep:2.5", "drag:1:0:0:0.1"])
+        self.assertEqual(after[:3], ["at:1147:28", "sleep:2.5", "drag:1:0:0:0.1"])
         self.assertRegex(after[3], r"^waitlog:.*speed:\\s2x")
 
     def test_gives_a_slow_game_time_before_every_picture(self):

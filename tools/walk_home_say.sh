@@ -41,7 +41,7 @@ cp -- "$staged" "$save"
 # The save opens paused at tick 3601 with the Say card on top (cards.rs open_say_card). Enter
 # (Return) presses Continue: it dismisses the Say and opens the Bench panel, paused. A free Bench
 # opens on its first job that costs nothing, so a click leaves Bench 1 idle before Enter, which then
-# closes the panel with no command. `=` sets 3x, allowed from day 16. At --speed 4 and
+# closes the panel with no command. `=` sets 3x. At --speed 4 and
 # 3x a Home day lasts 5 s; the rings burn at the dawns of days 17 and 18 (ticks 3840 and 4080).
 # PLACE TO CHECK: shot bench-panel. Storm Salt's row now stands under this one; the panel was at its
 # full height before, so its first option should not have moved.
@@ -76,10 +76,6 @@ last_save() {
 log="$out/game.log"
 require_text "$log" "Home 3601: loaded $save hash "
 require_text "$log" 'Home speed: 3x'
-if grep -Fq 'Home speed: 3x is locked' "$log"; then
-    printf 'home-say: 3x was refused as locked in %s\n' "$log" >&2
-    exit 1
-fi
 require_text "$log" 'Home 3840: RingBurned { left: 29 }'
 require_text "$log" 'Home 4080: RingBurned { left: 28 }'
 # The F12 quit flushes the save last (driver.rs save_on_quit), so the last saved line is the quit save.
