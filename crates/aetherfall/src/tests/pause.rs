@@ -513,12 +513,14 @@ fn credits_list_every_recording_and_go_back_to_pause() {
         .iter(world)
         .find(|(_, dialog)| dialog.title == "Credits")
         .expect("credits over Pause");
-    assert_eq!(credits.rows.len(), 31);
+    assert_eq!(credits.rows.len(), 48);
     assert!(credits.rows[20].detail.contains("Ian Mason"));
     assert!(credits.rows[21].detail.contains("Fission9"));
     assert!(credits.rows[27].detail.contains("D-Ryro"));
     assert!(credits.rows[27].detail.contains("CC BY 4.0"));
     assert!(credits.rows[30].detail.contains("OpenAI Sound"));
+    assert!(credits.rows[31].detail.contains("AardsReal"));
+    assert!(credits.rows[47].detail.contains("suonidigenova"));
     assert!(credits.rows[0].detail.contains("W. J. Reynolds"));
     assert!(credits.rows[0].detail.contains("CC BY 4.0"));
     tap(&mut app, KeyCode::ArrowDown);
