@@ -911,7 +911,7 @@ pub(super) fn show_armed_plots(
     }
 }
 
-/// The middle of a Plot's top face, where its outline and its Garden shelf stand.
+/// The middle of a Plot's top face in the world, where its outline and its Garden shelf stand.
 pub(super) fn plot_top(table: &TableLayout, plot: PlotId) -> Vec3 {
     place_roof(table, table.place_box(Place::Plot(plot)))
 }

@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use af_home::{command::HomeEvent, time::tick_of_day};
 use bevy::{camera::primitives::Aabb, ecs::system::SystemParam, prelude::*};
-use gt_camera::OrbitView;
+use gt_camera::OrbitCamera;
 use serde::Deserialize;
 
 use self::{
@@ -132,7 +132,7 @@ struct CityView<'w, 's> {
     light: Option<Res<'w, TableLight>>,
     storm: Option<Res<'w, Storm>>,
     covers: Query<'w, 's, (), With<HomeCover>>,
-    cameras: Query<'w, 's, (&'static OrbitView, &'static Transform), With<HomeScene>>,
+    cameras: Query<'w, 's, (&'static OrbitCamera, &'static Transform), With<HomeScene>>,
 }
 
 impl CityView<'_, '_> {
@@ -143,7 +143,9 @@ impl CityView<'_, '_> {
         }
         let game = self.game.as_deref()?;
         let (orbit, camera) = self.cameras.single().ok()?;
-        let focus = Vec3::from(orbit.focus());
+        // `OrbitView` holds the focus as shown, which a walk leaves where it began. Home's camera eases
+        // no focus, so above the city both are the same.
+        let focus = Vec3::from(orbit.0.focus);
         let tick = if mode == HomeMode::Live {
             tick_of_day(game.sim.tick())
         } else {
@@ -161,7 +163,7 @@ impl CityView<'_, '_> {
             root,
             focus,
             rotation: camera.rotation,
-            distance: camera.translation.distance(focus),
+            eye: camera.translation,
             hour,
             air: air(hour, clouds, storm),
             running: mode == HomeMode::Live && game.speed != HomeSpeed::Paused,
@@ -276,10 +278,11 @@ fn installed_perches(singers: &[Singer]) -> Option<Perches> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use bevy::{ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy};
+    use gt_camera::Orbit;
 
     use super::*;
     use crate::{
@@ -321,9 +324,8 @@ mod tests {
         root
     }
 
-    #[test]
-    fn the_city_supplies_the_hour_and_only_the_shown_gardens_perches() {
-        let scratch = Scratch::new("nature-city");
+    /// Live Home in the made-up city under its loading cover, seen from `orbit`.
+    pub(in crate::home) fn covered_city(scratch: &Scratch, orbit: Orbit) -> App {
         let flags = args::parse(&[
             "--home".into(),
             "--new".into(),
@@ -331,7 +333,7 @@ mod tests {
             scratch.0.join("month.ron").to_str().unwrap().into(),
         ])
         .unwrap();
-        let mut app = base_app(&scratch, &[]);
+        let mut app = base_app(scratch, &[]);
         app.insert_state(AppState::Home)
             .insert_resource(HomeMode::Live)
             .insert_resource(build_home(&flags).unwrap())
@@ -348,12 +350,13 @@ mod tests {
         app.edit_schedule(Update, |schedule| {
             schedule.set_executor(SingleThreadedExecutor::new());
         });
-        app.world_mut().spawn((
-            HomeScene,
-            OrbitView::default(),
-            Transform::from_xyz(0., 40., 0.),
-        ));
-        let root = plant_test_garden(app.world_mut());
+        // The rig gives the camera its place.
+        app.world_mut()
+            .spawn((HomeScene, OrbitCamera(orbit), Transform::default()));
+        app
+    }
+
+    pub(in crate::home) fn uncover(app: &mut App) {
         for _ in 0..12 {
             app.update();
         }
@@ -365,13 +368,26 @@ mod tests {
             .single(world)
             .unwrap();
         world.despawn(cover);
+    }
+
+    #[test]
+    fn the_city_supplies_the_hour_and_only_the_shown_gardens_perches() {
+        let scratch = Scratch::new("nature-city");
+        let orbit = Orbit {
+            focus: [0.; 3],
+            distance: 40.,
+            ..default()
+        };
+        let mut app = covered_city(&scratch, orbit);
+        let root = plant_test_garden(app.world_mut());
+        uncover(&mut app);
         stand_the_clock_at(&mut app, 30);
         let listening = app.world().resource::<Listening>();
         assert!(listening.visible);
         let view = listening.view.unwrap();
         assert_eq!(view.hour, solar_hour(30));
         assert!(!view.running);
-        assert_eq!(view.distance, 40.);
+        assert!((view.distance() - 40.).abs() < 0.01);
         assert!(listening.garden.is_none());
 
         app.world_mut()

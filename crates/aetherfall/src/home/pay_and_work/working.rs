@@ -23,7 +23,7 @@ use crate::{
 
 const FADE_S: f32 = 1.;
 
-/// Something that is being built: where in the city, and the day at whose dawn it stands.
+/// Something that is being built: where in the world, and the day at whose dawn it stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Work {
     at: Vec3,
@@ -39,7 +39,8 @@ fn works(ledger: &Ledger, data: &HomeData, table: &TableLayout) -> Vec<Work> {
     shelves.filter(|work| ledger.day < work.stands_on).collect()
 }
 
-/// A sound of work that plays. Its level moves between 0 and 1 as the work is taken up or rests.
+/// A sound of work that plays at `at` in the world. Its level moves between 0 and 1 as the work is
+/// taken up or rests.
 #[derive(Component)]
 struct AtWork {
     at: Vec3,
@@ -140,9 +141,9 @@ impl Crews {
     }
 }
 
-/// How loud work at `at` is for `hearer`, from 0 to 1.
+/// How loud work at `at` in the world is for `hearer`, from 0 to 1.
 fn loudness(at: Vec3, hearer: &Hearer, reach: f32) -> f32 {
-    gain(hearer.eye.distance(hearer.root + at), reach)
+    gain(hearer.eye.distance(at), reach)
 }
 
 fn in_working_hours(hour: f32, (begin, end): (f32, f32)) -> bool {
@@ -223,7 +224,7 @@ fn mix(
             // Read only now, and let go when it ends: together the recordings take megabytes.
             let recording = server.load(path_of(&clip));
             heard.push(clip.clone());
-            commands.spawn(voice_of(clip, recording, at, &hearer, reach));
+            commands.spawn(voice_of(clip, recording, at, reach));
         }
     }
 }
@@ -244,13 +245,7 @@ fn fade(commands: &mut Commands, voices: &mut AtWorks, places: &[Vec3], step: f3
 }
 
 /// A sound that begins silent: `mix` brings it up.
-fn voice_of(
-    clip: String,
-    recording: Handle<AudioSource>,
-    at: Vec3,
-    hearer: &Hearer,
-    reach: f32,
-) -> impl Bundle {
+fn voice_of(clip: String, recording: Handle<AudioSource>, at: Vec3, reach: f32) -> impl Bundle {
     (
         AtWork {
             at,
@@ -259,25 +254,34 @@ fn voice_of(
         },
         HomeScene,
         AudioPlayer(recording),
-        // The gain is ours: within reach the scale leaves only the side it comes from.
+        // The gain is ours: while the ears, at the camera's focus, are within reach too, the scale
+        // leaves only the side it comes from. Farther off it takes some more away.
         PlaybackSettings::DESPAWN
             .with_spatial(true)
             .with_spatial_scale(SpatialScale::new(1. / reach)),
         VolumeChannel(AMBIENCE.into()),
         BaseVolume(0.),
-        Transform::from_translation(hearer.root + at),
+        Transform::from_translation(at),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, time::Duration};
+    use std::{collections::BTreeSet, f32::consts::FRAC_PI_2, time::Duration};
 
-    use af_home::{command::HomeAction, ids::PlotId, testkit, time::dawn_of};
+    use af_home::{command::HomeAction, ids::PlotId, rate::HomeSpeed, testkit, time::dawn_of};
     use bevy::time::TimeUpdateStrategy;
+    use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems};
 
     use super::*;
-    use crate::home::home_app_mounting;
+    use crate::{
+        home::{
+            home_app_mounting,
+            layout::builtin_table,
+            nature::tests::{covered_city, uncover},
+        },
+        tests::Scratch,
+    };
 
     const PLOT: PlotId = PlotId(0);
     const ENDED_S: f64 = 50.;
@@ -288,7 +292,6 @@ mod tests {
 
     fn hearer_at(eye: Vec3) -> Hearer {
         Hearer {
-            root: Vec3::ZERO,
             eye,
             hour: 12.,
             clock_runs: true,
@@ -393,6 +396,88 @@ mod tests {
             for (entity, _) in sounds {
                 world.despawn(entity);
             }
+        }
+    }
+
+    /// The made-up city, as high as the real one, at noon with a greenhouse being built, seen from
+    /// 40 units over the greenhouse's Plot.
+    fn greenhouse_in_the_city(scratch: &Scratch) -> (App, Vec3) {
+        const NOON: u32 = 120;
+        let table = builtin_table();
+        assert!(table.root_height_m() > 1_000.);
+        let plot = plot_top(&table, PLOT);
+        let orbit = Orbit {
+            focus: plot.to_array(),
+            distance: 40.,
+            ..default()
+        };
+        let mut app = covered_city(scratch, orbit);
+        app.init_resource::<CityScale>()
+            .insert_resource(PayAndWork::shipped());
+        add(&mut app);
+        uncover(&mut app);
+        let mut sim = testkit::home();
+        testkit::start_day1(&mut sim);
+        testkit::act(&mut sim, HomeAction::PlaceShelf { plot: PLOT });
+        testkit::run_to_tick(&mut sim, NOON);
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.sim = sim;
+        game.speed = HomeSpeed::One;
+        run_for(&mut app, 2);
+        (app, plot)
+    }
+
+    fn loudest(app: &mut App) -> f32 {
+        heard(app).into_iter().fold(0., f32::max)
+    }
+
+    fn ears(app: &mut App) -> Vec3 {
+        let world = app.world_mut();
+        let mut ears = world.query_filtered::<&Transform, With<SpatialListener>>();
+        ears.single(world).unwrap().translation
+    }
+
+    #[test]
+    fn whoever_looks_at_the_greenhouse_in_the_city_hears_the_work_from_there() {
+        let scratch = Scratch::new("work-in-the-city");
+        let (mut app, plot) = greenhouse_in_the_city(&scratch);
+        assert!(loudest(&mut app) > 0.5);
+        assert_eq!(ears(&mut app), plot);
+        let world = app.world_mut();
+        let mut places = world.query_filtered::<&Transform, With<AtWork>>();
+        assert!(places.iter(world).all(|place| place.translation == plot));
+    }
+
+    /// As `on_foot::eye` does it: the walk holds the rig and moves the camera itself, and
+    /// `OrbitView` keeps the focus from before.
+    fn walk_with_the_eye_at(app: &mut App, eye: Transform) {
+        let world = app.world_mut();
+        let mut cameras = world.query::<(&mut OrbitCamera, &mut Transform)>();
+        let (mut orbit, mut camera) = cameras.single_mut(world).unwrap();
+        orbit.0.focus = eye.translation.to_array();
+        *camera = eye;
+    }
+
+    #[test]
+    fn whoever_walks_by_the_greenhouse_hears_it_alike_whichever_way_they_look() {
+        let scratch = Scratch::new("work-on-foot");
+        let (mut app, plot) = greenhouse_in_the_city(&scratch);
+        let world = app.world_mut();
+        let mut cameras = world.query::<&mut OrbitCamera>();
+        cameras.single_mut(world).unwrap().0.focus = (plot + Vec3::Z * 500.).to_array();
+        run_for(&mut app, 1);
+        app.configure_sets(PostUpdate, OrbitCameraSystems.run_if(|| false));
+
+        let eyes = plot + Vec3::new(20., 5., 0.);
+        for quarters in 0..4 {
+            let turn = Quat::from_rotation_y(FRAC_PI_2 * quarters as f32);
+            walk_with_the_eye_at(
+                &mut app,
+                Transform::from_translation(eyes).with_rotation(turn),
+            );
+            run_for(&mut app, 2);
+            assert!(loudest(&mut app) > 0.99, "after {quarters} quarter turns");
+            assert_eq!(ears(&mut app), eyes);
         }
     }
 
