@@ -266,24 +266,20 @@ fn voice_of(clip: String, recording: Handle<AudioSource>, at: Vec3, reach: f32) 
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, time::Duration};
+    use std::{collections::BTreeSet, f32::consts::FRAC_PI_2, time::Duration};
 
     use af_home::{command::HomeAction, ids::PlotId, rate::HomeSpeed, testkit, time::dawn_of};
-    use bevy::{ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy};
-    use gt_camera::OrbitView;
+    use bevy::time::TimeUpdateStrategy;
+    use gt_camera::OrbitCamera;
 
     use super::*;
     use crate::{
-        args,
         home::{
-            HomeMode,
-            art::city,
-            driver::{HomeEventMsg, build_home},
             home_app_mounting,
-            nature::add_nature,
+            layout::builtin_table,
+            nature::tests::{covered_city, uncover},
         },
-        scene::HomeCover,
-        tests::{Scratch, base_app},
+        tests::Scratch,
     };
 
     const PLOT: PlotId = PlotId(0);
@@ -402,62 +398,70 @@ mod tests {
         }
     }
 
-    /// The whole way from the camera to the sound, in a city that lies as high as the real one.
-    #[test]
-    fn whoever_looks_at_the_greenhouse_in_the_city_hears_the_work_from_there() {
+    /// The made-up city, as high as the real one, at noon with a greenhouse being built, seen by a
+    /// camera at `eye` that looks at `focus`. Both are told from the middle of the greenhouse's Plot.
+    fn greenhouse_in_the_city(scratch: &Scratch, focus: Vec3, eye: Transform) -> (App, Vec3) {
         const NOON: u32 = 120;
-        let scratch = Scratch::new("work-in-the-city");
-        let save = scratch.0.join("month.ron");
-        let flags = ["--home", "--new", "--home-save", save.to_str().unwrap()].map(String::from);
-        let flags = args::parse(&flags).unwrap();
-        let mut app = base_app(&scratch, &[]);
-        app.insert_state(AppState::Home)
-            .insert_resource(HomeMode::Live)
-            .insert_resource(build_home(&flags).unwrap())
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                250,
-            )))
-            .add_message::<HomeEventMsg>()
-            .init_asset::<AudioSource>()
-            .init_asset::<Mesh>()
-            .init_resource::<Assets<WorldAsset>>()
-            .init_resource::<CityScale>();
-        city::stand_in::stream_into(&mut app, &scratch.0.join("city"));
-        add_nature(&mut app, &flags);
-        super::super::add(&mut app, &flags);
-        // Keep the stand-in city's log lines out of concurrent tests' captures.
-        app.edit_schedule(Update, |schedule| {
-            schedule.set_executor(SingleThreadedExecutor::new());
-        });
-        let table = &app.world().resource::<HomeLook>().table;
+        let table = builtin_table();
         assert!(table.root_height_m() > 1_000.);
-        let plot = plot_top(table, PLOT);
-        let orbit = OrbitView::default();
-        let eye = Transform::from_translation(plot + Vec3::new(0., 30., 30.))
-            .looking_at(orbit.focus().into(), Vec3::Y);
-        app.world_mut().spawn((HomeScene, orbit, eye));
-        run_for(&mut app, 3);
-        let world = app.world_mut();
-        let cover = world
-            .query_filtered::<Entity, With<HomeCover>>()
-            .single(world)
-            .unwrap();
-        world.despawn(cover);
+        let plot = plot_top(&table, PLOT);
+        let eye = eye.with_translation(plot + eye.translation);
+        let mut app = covered_city(scratch, plot + focus, eye);
+        app.init_resource::<CityScale>()
+            .insert_resource(PayAndWork::shipped());
+        add(&mut app);
+        uncover(&mut app);
         let mut sim = testkit::home();
         testkit::start_day1(&mut sim);
         testkit::act(&mut sim, HomeAction::PlaceShelf { plot: PLOT });
         testkit::run_to_tick(&mut sim, NOON);
-        let mut game = world.resource_mut::<HomeGame>();
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
         game.sim = sim;
         game.speed = HomeSpeed::One;
-
         run_for(&mut app, 2);
+        (app, plot)
+    }
 
-        assert!(app.world().resource::<Listening>().hearer().is_some());
-        assert!(heard(&mut app).iter().any(|&volume| volume > 0.5));
+    fn loudest(app: &mut App) -> f32 {
+        heard(app).into_iter().fold(0., f32::max)
+    }
+
+    fn ears(app: &mut App) -> Vec3 {
+        let world = app.world_mut();
+        let mut ears = world.query_filtered::<&Transform, With<SpatialListener>>();
+        ears.single(world).unwrap().translation
+    }
+
+    #[test]
+    fn whoever_looks_at_the_greenhouse_in_the_city_hears_the_work_from_there() {
+        let scratch = Scratch::new("work-in-the-city");
+        let eye = Transform::from_xyz(0., 30., 30.).looking_at(Vec3::ZERO, Vec3::Y);
+        let (mut app, plot) = greenhouse_in_the_city(&scratch, Vec3::ZERO, eye);
+        assert!(loudest(&mut app) > 0.5);
+        assert_eq!(ears(&mut app), plot);
         let world = app.world_mut();
         let mut places = world.query_filtered::<&Transform, With<AtWork>>();
         assert!(places.iter(world).all(|place| place.translation == plot));
+    }
+
+    /// A walk moves the camera and `OrbitCamera`; `OrbitView` keeps what was shown before it.
+    #[test]
+    fn whoever_walks_by_the_greenhouse_hears_it_alike_whichever_way_they_look() {
+        let scratch = Scratch::new("work-on-foot");
+        let eyes = Vec3::new(100., 5., 0.);
+        let (mut app, plot) =
+            greenhouse_in_the_city(&scratch, eyes, Transform::from_translation(eyes));
+        let level = loudest(&mut app);
+        assert!(level > 0.5, "{level}");
+        for quarters in 1..=4 {
+            let world = app.world_mut();
+            let mut cameras = world.query_filtered::<&mut Transform, With<OrbitCamera>>();
+            cameras.single_mut(world).unwrap().rotation =
+                Quat::from_rotation_y(FRAC_PI_2 * quarters as f32);
+            run_for(&mut app, 1);
+            assert!((loudest(&mut app) - level).abs() < 0.001, "{quarters}");
+            assert_eq!(ears(&mut app), plot + eyes);
+        }
     }
 
     #[test]

@@ -276,10 +276,11 @@ fn installed_perches(singers: &[Singer]) -> Option<Perches> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use bevy::{ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy};
+    use gt_camera::{Orbit, OrbitCamera};
 
     use super::*;
     use crate::{
@@ -321,9 +322,9 @@ mod tests {
         root
     }
 
-    #[test]
-    fn the_city_supplies_the_hour_and_only_the_shown_gardens_perches() {
-        let scratch = Scratch::new("nature-city");
+    /// Live Home in the made-up city under its loading cover, seen by a camera at `eye` that looks at
+    /// `focus`.
+    pub(in crate::home) fn covered_city(scratch: &Scratch, focus: Vec3, eye: Transform) -> App {
         let flags = args::parse(&[
             "--home".into(),
             "--new".into(),
@@ -331,7 +332,7 @@ mod tests {
             scratch.0.join("month.ron").to_str().unwrap().into(),
         ])
         .unwrap();
-        let mut app = base_app(&scratch, &[]);
+        let mut app = base_app(scratch, &[]);
         app.insert_state(AppState::Home)
             .insert_resource(HomeMode::Live)
             .insert_resource(build_home(&flags).unwrap())
@@ -348,12 +349,15 @@ mod tests {
         app.edit_schedule(Update, |schedule| {
             schedule.set_executor(SingleThreadedExecutor::new());
         });
-        app.world_mut().spawn((
-            HomeScene,
-            OrbitView::default(),
-            Transform::from_xyz(0., 40., 0.),
-        ));
-        let root = plant_test_garden(app.world_mut());
+        let orbit = Orbit {
+            focus: focus.to_array(),
+            ..default()
+        };
+        app.world_mut().spawn((HomeScene, OrbitCamera(orbit), eye));
+        app
+    }
+
+    pub(in crate::home) fn uncover(app: &mut App) {
         for _ in 0..12 {
             app.update();
         }
@@ -365,6 +369,14 @@ mod tests {
             .single(world)
             .unwrap();
         world.despawn(cover);
+    }
+
+    #[test]
+    fn the_city_supplies_the_hour_and_only_the_shown_gardens_perches() {
+        let scratch = Scratch::new("nature-city");
+        let mut app = covered_city(&scratch, Vec3::ZERO, Transform::from_xyz(0., 40., 0.));
+        let root = plant_test_garden(app.world_mut());
+        uncover(&mut app);
         stand_the_clock_at(&mut app, 30);
         let listening = app.world().resource::<Listening>();
         assert!(listening.visible);
