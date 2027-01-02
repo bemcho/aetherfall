@@ -76,6 +76,7 @@ pub mod ground;
 pub mod layout;
 mod light;
 mod look_out;
+mod pay_and_work;
 mod people_shadow;
 mod picture;
 #[cfg(test)]
@@ -314,6 +315,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
             on_foot::add(app);
         }
         audio::add_home_audio(app, flags);
+        pay_and_work::add(app, flags);
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {
             driver::add_save_writer(app);

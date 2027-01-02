@@ -143,7 +143,7 @@ case $pack_hash in
     '' | *[!0-9a-z:]*) fail "cannot read one content_hash from $pack_file" ;;
 esac
 
-# The start card holds the clock at tick 1. Debug unlocks 3x from the start.
+# The start card holds the clock at tick 1.
 # Preserve the fixture's other metadata and the single Begin command.
 if ! awk -v pack="pack=$pack_hash" '
     NR == 1 { pack_ok = sub(/pack=none$/, pack) }

@@ -248,11 +248,10 @@ The Tidewardens follow the simulation's idle combat rules.
 
 A launch without flags opens live Home play on the Table. `--home` means the
 same, and `--new` and `--continue` need no `--home` beside them. `--home --new`
-starts a new Month, with the day-1 start card holding the clock at tick 1. Add
-`--home-debug` to unlock 3× from the start.
+starts a new Month, with the day-1 start card holding the clock at tick 1.
 
 ```sh
-cargo run -p aetherfall -- --home --new --home-debug
+cargo run -p aetherfall -- --home --new
 ```
 
 `--home-script EVENTS` feeds Home actions at given home ticks, as
@@ -266,8 +265,7 @@ cargo run -p aetherfall -- --home --new --home-script '1 Dismiss(StartCard);1 As
 At Home, Enter presses the start card's Begin. At the Call on day 15, Enter
 passes Nadia's box, and Enter again on the Sealing banner answers the Call: Home
 runs to the Weighing gate, saves and holds there for the battle. Space pauses or
-plays, 0 sets normal speed, Minus 2× and Equal 3× (at Home locked before day 16
-without `--home-debug`), at Home and in a battle. Arrows,
+plays, 0 sets normal speed, Minus 2× and Equal 3×, at Home and in a battle. Arrows,
 the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 
 | Input | Action at Home |

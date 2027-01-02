@@ -520,7 +520,7 @@ fn free_benches(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEv
     }
 }
 
-/// 3x from day 16 (R10; owner call F12).
+/// 3x is free from day 1 (owner, 02/01/2027). The mark stays, as it is part of every save's hash.
 fn unlock_fast(state: &mut HomeState, _data: &HomeData, _events: &mut Vec<HomeEvent>) {
     state.ledger.fast_unlocked = true;
 }

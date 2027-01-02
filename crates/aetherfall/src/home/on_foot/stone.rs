@@ -360,6 +360,22 @@ impl Stone {
         }
     }
 
+    /// Whether what `paving` says of `ray` is the last word: no more stone on its way will be read,
+    /// or it meets no street.
+    pub(super) fn knows_the_sight(
+        &self,
+        ray: Ray3d,
+        rules: &WalkRules,
+        table: &TableLayout,
+        map: Option<&HeightMap>,
+    ) -> bool {
+        match self {
+            Self::City(ground) => sight_of_the_street(ray, rules, table, map, ground)
+                .is_none_or(|places| ground.is_settled_at(&places)),
+            Self::Square(_) => true,
+        }
+    }
+
     /// As `hold_around`, for what `paving` asks of the same ray.
     fn hold_in_sight(
         &mut self,
@@ -425,8 +441,8 @@ pub(super) fn take_in_the_greenhouses(stone: Option<ResMut<Stone>>, houses: Quer
     }
 }
 
-/// Before `Step`: the stone round the walker, or on the way of the pointer's ray while the start
-/// mark is out. Step, eye and mark of one picture then meet the same stone.
+/// Before `Step`: the stone round the walker, or on the way of the ray of a click that waits, else of
+/// the pointer's, while the start mark is out. Step, eye and mark of one picture then meet the same stone.
 pub(super) fn hold(
     stone: Option<ResMut<Stone>>,
     walk: Option<Res<OnFoot>>,
@@ -450,7 +466,7 @@ pub(super) fn hold(
     let ray = pointer
         .zip(cameras.single().ok())
         .and_then(|(at, (camera, eye))| camera.viewport_to_world(eye, at).ok());
-    if let Some(ray) = ray {
+    if let Some(ray) = trial.asked.or(ray) {
         stone.hold_in_sight(ray, &trial.rules, &look.table, cover.standing());
     }
 }

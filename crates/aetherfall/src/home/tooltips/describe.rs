@@ -24,7 +24,7 @@ use crate::{
             SayCard, SealColumn, StoryBox, StoryContinueButton, SummaryDialog,
             WeighingNotFinishedCard,
         },
-        driver::{HomeGame, HomeLook, HomeSpeed, HomeSystems, SaveWriter},
+        driver::{HomeGame, HomeLook, HomeSystems, SaveWriter},
         event_cards::{ChoiceButton, DismissEchoButton, EchoLine, EventCard},
         hud::{
             BoardCause, BoardLine, BoardValue, DateText, DocketDays, DocketPeg, DocketTitle,
@@ -43,7 +43,7 @@ use crate::{
             ShelfItem, SourceLink,
         },
         month_window::{CloseTheMonth, DayCell},
-        month_words::{date_words, words_of_day},
+        month_words::date_words,
         news_panel::{NewsButton, NewsClose, NewsOpen, NewsSwitchButton},
         next_step_line::NextStepLine,
         on_foot::{WALK_KEY, WalkButton},
@@ -52,7 +52,7 @@ use crate::{
         scene::{
             LampPlate, PlaceLabel, PropLabel, SilhouetteLabel, TallyName, TallyWallLine, VaultCard,
         },
-        text::{HomeText, Pick, faction_name},
+        text::{Pick, faction_name},
         time_buttons::{ClockHold, ClockHolds, TimeButton},
         travel::ResultCard,
         tree_wall::{CloseTreeWall, FieldColumn, HallTarget, QuestionTile, TagButton, TreeCard},
@@ -576,13 +576,12 @@ fn why_not(answer: Result<(), HomeRefusal>) -> Tip {
 fn describe_time_buttons(
     mut pen: Pen,
     game: Res<HomeGame>,
-    look: Res<HomeLook>,
     holds: ClockHolds,
     buttons: Query<(Entity, &TimeButton)>,
 ) {
     let hold = holds.hold(&game);
     for (node, &button) in &buttons {
-        let words = time_words(&pen, &game, &look.text, button, hold);
+        let words = time_words(&pen, button, hold);
         pen.put(node, words);
     }
 }
@@ -599,18 +598,8 @@ fn describe_walk_button(mut pen: Pen, bare: Query<Entity, (With<WalkButton>, Wit
 }
 
 /// What a time button does, and then why it is grey, or else its key.
-fn time_words(
-    pen: &Pen,
-    game: &HomeGame,
-    text: &HomeText,
-    button: TimeButton,
-    hold: Option<ClockHold>,
-) -> Tooltip {
-    let about = pen.about(time_about(button, game.speed == HomeSpeed::Paused));
-    if button == TimeButton::Triple && !game.sim.fast_allowed() {
-        let from = words_of_day(game.sim.data().clock.fast_from_day, &game.sim, text);
-        return about.with_detail(pen.filled(Tip::TimeLocked, &[("date", &from)]));
-    }
+fn time_words(pen: &Pen, button: TimeButton, hold: Option<ClockHold>) -> Tooltip {
+    let about = pen.about(time_about(button));
     if let Some(hold) = hold {
         return match held_tip(hold) {
             Some(held) => about.with_detail(pen.line(held)),
@@ -621,10 +610,10 @@ fn time_words(
 }
 
 /// What a press on a time button does.
-pub(crate) fn time_about(button: TimeButton, paused: bool) -> Tip {
+pub(crate) fn time_about(button: TimeButton) -> Tip {
     match button {
-        TimeButton::PausePlay if paused => Tip::TimePlay,
-        TimeButton::PausePlay => Tip::TimePause,
+        TimeButton::Pause => Tip::TimePause,
+        TimeButton::Play => Tip::TimePlay,
         TimeButton::Double => Tip::TimeDouble,
         TimeButton::Triple => Tip::TimeTriple,
     }
@@ -633,7 +622,8 @@ pub(crate) fn time_about(button: TimeButton, paused: bool) -> Tip {
 /// The action whose key does what a time button does.
 pub(crate) fn time_key(button: TimeButton) -> Action {
     match button {
-        TimeButton::PausePlay => Action::HomePause,
+        TimeButton::Pause => Action::HomePause,
+        TimeButton::Play => Action::HomeNormal,
         TimeButton::Double => Action::HomeDouble,
         TimeButton::Triple => Action::HomeTriple,
     }

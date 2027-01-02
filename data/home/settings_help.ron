@@ -326,7 +326,7 @@
     ),
     (
         row: Action("home_faster"),
-        about: "In Home and in battle, sets the clock to 3x and ends a pause. In Home this speed unlocks on day 16.",
+        about: "In Home and in battle, sets the clock to 3x and ends a pause.",
     ),
     (
         row: Action("watch_stair"),

@@ -317,7 +317,7 @@ class WalkMonthEndTest(unittest.TestCase):
 
     def test_the_player_presses_the_time_buttons_and_answers_each_card(self):
         steps = " ".join(Walk(self.scratch).call(MONTH)["steps"])
-        for button, speed in (("816:28", "2x"), ("768:28", "paused"), ("868:28", "3x")):
+        for button, speed in (("827:28", "2x"), ("759:28", "paused"), ("873:28", "3x")):
             self.assertIn(f"at:{button} drag:1:0:0:0.1 waitlog:Home\\sspeed:\\s{speed}$:15", steps)
         for event, choice in EVENTS:
             self.assertRegex(steps, rf"shot:card-{event} at:\d+:\d+ drag:1:0:0:0\.1 "

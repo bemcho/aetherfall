@@ -13,7 +13,7 @@ use crate::{
         cover_map::CoverMap,
         driver::{ChosenMonth, HomeGame, HomeSpeed},
         ground::StreetGrid,
-        hud::{ClockButtons, ClockPanel, DateText},
+        hud::{ClockButtons, ClockPanel, DateText, NoticeRow},
         hud_alerts::AlertButton,
         input::{ShelfTool, test_view},
         live_home_app, live_home_app_with,
@@ -1537,6 +1537,34 @@ fn the_walk_button_arms_a_mark_and_right_click_cancels_it() {
     assert!(!app.world().contains_resource::<OnFoot>());
 }
 
+#[test]
+fn f1_leaves_the_mark_and_its_words_in_sight_until_the_start_is_cancelled() {
+    let scratch = Scratch::new("foot-mark-f1");
+    let (mut app, _) = trial(&scratch);
+    tap(&mut app, KeyCode::F1);
+    assert_eq!(notice_row(&mut app), Visibility::Hidden);
+
+    tap(&mut app, KeyCode::KeyG);
+    app.update();
+    let mark = app.world().resource::<Trial>().mark.unwrap();
+    assert_eq!(
+        *app.world().get::<Visibility>(mark).unwrap(),
+        Visibility::Visible
+    );
+    assert_eq!(notice_row(&mut app), Visibility::Inherited);
+
+    tap(&mut app, KeyCode::KeyG);
+    app.update();
+    assert!(app.world().get_entity(mark).is_err());
+    assert_eq!(notice_row(&mut app), Visibility::Hidden);
+}
+
+fn notice_row(app: &mut App) -> Visibility {
+    let world = app.world_mut();
+    let mut rows = world.query_filtered::<&Visibility, With<NoticeRow>>();
+    *rows.single(world).unwrap()
+}
+
 fn click(app: &mut App) {
     for state in [Pressed, Released] {
         mouse(app, MouseButton::Left, state);
@@ -1567,6 +1595,7 @@ fn a_roof_and_a_steep_slope_are_no_place_to_start() {
         app.insert_resource(Stone::Square(wrong));
         click(&mut app);
         assert!(!app.world().contains_resource::<OnFoot>());
+        assert!(says(&mut app, NO_START_HERE));
     }
     app.insert_resource(Stone::Square(Square::flat(paving)));
     click(&mut app);
@@ -2125,8 +2154,8 @@ fn without_its_rooms_nobody_walks_through_the_shut_gate() {
 struct ClockRow {
     buttons: ClockButtons,
     date: Rect,
-    /// Pause/play, 2x and 3x.
-    time_buttons: [Rect; 3],
+    /// Pause, play, 2x and 3x.
+    time_buttons: [Rect; 4],
 }
 
 fn settle(app: &mut App) {
@@ -2189,7 +2218,7 @@ fn the_walk_button_stands_after_3x_and_moves_neither_the_date_nor_a_time_button(
         assert_eq!(with_it.buttons, ClockButtons::Full, "{size}");
         assert_eq!(with_it.date, without.date, "{size}");
         assert_eq!(with_it.time_buttons, without.time_buttons, "{size}");
-        let triple = with_it.time_buttons[2];
+        let triple = with_it.time_buttons[3];
         assert!(walk.min.x > triple.max.x, "{size}: {walk:?} {triple:?}");
         assert_eq!((walk.min.y, walk.max.y), (triple.min.y, triple.max.y));
         assert!(walk.max.x <= size.x as f32, "{size}: {walk:?}");
@@ -2201,11 +2230,11 @@ fn the_walk_button_stands_after_3x_and_moves_neither_the_date_nor_a_time_button(
 fn at_1280_by_720_the_time_buttons_are_where_the_walks_click_them() {
     let (row, walk, _) = with_and_without_the_walk_button(SCREEN);
     let middles = row.time_buttons.map(|button| button.center());
-    for (middle, x) in middles.into_iter().zip([768., 816., 868.]) {
+    for (middle, x) in middles.into_iter().zip([759., 789., 827., 873.]) {
         assert!(middle.distance(Vec2::new(x, 28.)) <= 1., "{middle}");
     }
     assert!(
-        walk.center().distance(Vec2::new(916., 28.)) <= 1.,
+        walk.center().distance(Vec2::new(918., 28.)) <= 1.,
         "{walk:?}"
     );
 }
@@ -2215,10 +2244,10 @@ fn in_a_low_window_the_row_with_the_walk_button_ends_where_it_ended_without_it()
     let (with_it, walk, without) = with_and_without_the_walk_button(UVec2::new(720, 400));
     assert_eq!(with_it.buttons, ClockButtons::Compact);
     assert!(
-        (walk.max.x - without.time_buttons[2].max.x).abs() <= 1.,
+        (walk.max.x - without.time_buttons[3].max.x).abs() <= 1.,
         "{walk:?}"
     );
-    let triple = with_it.time_buttons[2];
+    let triple = with_it.time_buttons[3];
     assert_eq!((walk.min.y, walk.max.y), (triple.min.y, triple.max.y));
     assert!(with_it.date.min.x >= 0. && with_it.date.max.x <= with_it.time_buttons[0].min.x);
 }
