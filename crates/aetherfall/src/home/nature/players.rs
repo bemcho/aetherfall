@@ -88,10 +88,9 @@ impl View {
     }
 }
 
-/// Who hears the city: where the eye and the city's origin stand in the world, and when.
+/// Who hears the city: where in the world the eye is, and when.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::home) struct Hearer {
-    pub(in crate::home) root: Vec3,
     pub(in crate::home) eye: Vec3,
     /// By the sun, from 5 to 29.
     pub(in crate::home) hour: f32,
@@ -236,7 +235,6 @@ impl Listening {
     /// `None` while the city is not shown.
     pub(in crate::home) fn hearer(&self) -> Option<Hearer> {
         self.view.filter(|_| self.visible).map(|view| Hearer {
-            root: view.root,
             eye: view.focus + view.rotation * Vec3::Z * view.distance,
             hour: view.hour.0,
             clock_runs: view.running,
@@ -248,7 +246,7 @@ impl Listening {
         Self {
             table: Timetable::new(1),
             view: Some(View {
-                root: hearer.root,
+                root: Vec3::ZERO,
                 focus: hearer.eye,
                 rotation: Quat::IDENTITY,
                 distance: 0.,

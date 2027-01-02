@@ -23,7 +23,7 @@ use crate::{
 
 const FADE_S: f32 = 1.;
 
-/// Something that is being built: where in the city, and the day at whose dawn it stands.
+/// Something that is being built: where in the world, and the day at whose dawn it stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Work {
     at: Vec3,
@@ -39,7 +39,8 @@ fn works(ledger: &Ledger, data: &HomeData, table: &TableLayout) -> Vec<Work> {
     shelves.filter(|work| ledger.day < work.stands_on).collect()
 }
 
-/// A sound of work that plays. Its level moves between 0 and 1 as the work is taken up or rests.
+/// A sound of work that plays at `at` in the world. Its level moves between 0 and 1 as the work is
+/// taken up or rests.
 #[derive(Component)]
 struct AtWork {
     at: Vec3,
@@ -140,9 +141,9 @@ impl Crews {
     }
 }
 
-/// How loud work at `at` is for `hearer`, from 0 to 1.
+/// How loud work at `at` in the world is for `hearer`, from 0 to 1.
 fn loudness(at: Vec3, hearer: &Hearer, reach: f32) -> f32 {
-    gain(hearer.eye.distance(hearer.root + at), reach)
+    gain(hearer.eye.distance(at), reach)
 }
 
 fn in_working_hours(hour: f32, (begin, end): (f32, f32)) -> bool {
@@ -223,7 +224,7 @@ fn mix(
             // Read only now, and let go when it ends: together the recordings take megabytes.
             let recording = server.load(path_of(&clip));
             heard.push(clip.clone());
-            commands.spawn(voice_of(clip, recording, at, &hearer, reach));
+            commands.spawn(voice_of(clip, recording, at, reach));
         }
     }
 }
@@ -244,13 +245,7 @@ fn fade(commands: &mut Commands, voices: &mut AtWorks, places: &[Vec3], step: f3
 }
 
 /// A sound that begins silent: `mix` brings it up.
-fn voice_of(
-    clip: String,
-    recording: Handle<AudioSource>,
-    at: Vec3,
-    hearer: &Hearer,
-    reach: f32,
-) -> impl Bundle {
+fn voice_of(clip: String, recording: Handle<AudioSource>, at: Vec3, reach: f32) -> impl Bundle {
     (
         AtWork {
             at,
@@ -265,7 +260,7 @@ fn voice_of(
             .with_spatial_scale(SpatialScale::new(1. / reach)),
         VolumeChannel(AMBIENCE.into()),
         BaseVolume(0.),
-        Transform::from_translation(hearer.root + at),
+        Transform::from_translation(at),
     )
 }
 
@@ -300,7 +295,6 @@ mod tests {
 
     fn hearer_at(eye: Vec3) -> Hearer {
         Hearer {
-            root: Vec3::ZERO,
             eye,
             hour: 12.,
             clock_runs: true,
