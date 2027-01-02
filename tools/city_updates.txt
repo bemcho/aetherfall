@@ -4,3 +4,4 @@ release-2c4e6706-r21 release-2c4e6706-r22 aetherfall-city-r21-to-r22.zip 2653991
 release-2c4e6706-r22 release-2c4e6706-r25 aetherfall-city-r22-to-r25.zip 812044064 649dee4e29c409a710a6045d30f0378ad6c277fa0c3b814aef156ee74d6fcd00
 release-2c4e6706-r22 release-2c4e6706-r26 aetherfall-city-r22-to-r26.zip 822886377 a3b57bef0dec49e0f53afad33cb5ba0afc18f1a0ce7ae7a8572e42faad5d3f2a
 release-2c4e6706-r22 release-2c4e6706-r27 aetherfall-city-r22-to-r27.zip 899802323 45d23911854731d5ffaaa5edcb108964363b5914ba675e156dd725388023ed9b
+release-2c4e6706-r22 release-2c4e6706-r28 aetherfall-city-r22-to-r28.zip 901430026 bee34b229f86de12a78b133bdfa6d938bdca0c7716b4d4836b09793f0b1ef3c9
